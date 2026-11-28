@@ -1,0 +1,195 @@
+"""Django settings for netrecon.
+
+Everything that varies per install comes from ``NETRECON_*`` environment
+variables; in a deployment, ``install.py`` writes them to
+``/etc/opt/netrecon/netrecon.env`` and Compose passes them to the containers.
+Nothing here may default to anything specific to a real network (see AGENTS.md).
+"""
+
+import os
+import secrets
+from pathlib import Path
+
+import django_stubs_ext
+from django.core.exceptions import ImproperlyConfigured
+
+# Make Django's generic classes (ModelAdmin, ModelForm, ...) subscriptable at
+# runtime, as django-stubs types them. Settings load before any app module.
+django_stubs_ext.monkeypatch()
+
+# The repository root (src/netrecon/settings.py is three levels down).
+BASE_DIR = Path(__file__).resolve().parent.parent.parent
+
+
+def _env_path(name: str) -> Path | None:
+    value = os.environ.get(name)
+    return Path(value) if value else None
+
+
+def _env_bool(name: str, default: bool) -> bool:
+    value = os.environ.get(name)
+    if value is None:
+        return default
+    normalized = value.lower()
+    if normalized in ("1", "true"):
+        return True
+    if normalized in ("0", "false"):
+        return False
+    raise ImproperlyConfigured(f"{name} must be 1/true or 0/false, not {value!r}.")
+
+
+def _env_list(name: str) -> list[str]:
+    items = (item.strip() for item in os.environ.get(name, "").split(","))
+    return [item for item in items if item]
+
+
+# The directory for the database and the secret key: /data in the containers
+# (the Dockerfile sets it), else the repository root, for local development.
+NETRECON_DATA_DIR = _env_path("NETRECON_DATA_DIR") or BASE_DIR
+
+
+def _write_new_file_private(path: Path, text: str) -> None:
+    """Create and write a text file readable only by its owner and group."""
+    fd = os.open(path, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o640)
+    with os.fdopen(fd, "w", encoding="utf-8") as f:
+        f.write(text)
+
+
+def _secret_key(path: Path) -> str:
+    """The key stored at ``path``, created there first if it's missing or empty."""
+    try:
+        stored = path.read_text(encoding="utf-8").strip() if path.exists() else ""
+    except OSError as e:
+        raise ImproperlyConfigured(f"Could not read secret key file {path}: {e}.") from e
+    if stored:
+        return stored
+    key = secrets.token_hex(50)
+    try:
+        path.parent.mkdir(parents=True, exist_ok=True)
+    except OSError as e:
+        raise ImproperlyConfigured(f"Could not write secret key file {path}: {e}.") from e
+    try:
+        _write_new_file_private(path, key + "\n")
+    except FileExistsError:
+        # Another container created it first: use theirs.
+        return path.read_text(encoding="utf-8").strip()
+    except OSError as e:
+        raise ImproperlyConfigured(f"Could not write secret key file {path}: {e}.") from e
+    return key
+
+
+SECRET_KEY = _secret_key(_env_path("NETRECON_SECRET_KEY_FILE") or NETRECON_DATA_DIR / "secret_key")
+
+# On for local development; the Docker image turns it off.
+DEBUG = _env_bool("NETRECON_DEBUG", True)
+
+# The UI is only ever reached on the host's loopback address, through an SSH
+# tunnel, so these defaults suit every install.
+ALLOWED_HOSTS = _env_list("NETRECON_ALLOWED_HOSTS") or ["localhost", "127.0.0.1", "[::1]"]
+
+# The commit the image was built from, shown in the admin header.
+NETRECON_COMMIT_ID = os.environ.get("NETRECON_COMMIT_ID", "").strip()
+NETRECON_COMMIT_URL_BASE = "https://github.com/skissane/netrecon/commit/"
+
+INSTALLED_APPS = [
+    # django.contrib.admin, with a custom admin.site (see admin_site.py).
+    "netrecon.apps.NetreconAdminConfig",
+    "django.contrib.auth",
+    "django.contrib.contenttypes",
+    "django.contrib.sessions",
+    "django.contrib.messages",
+    "django.contrib.staticfiles",
+    "netrecon.core",
+    "netrecon.inventory",
+    "netrecon.collector",
+]
+
+MIDDLEWARE = [
+    "django.middleware.security.SecurityMiddleware",
+    "whitenoise.middleware.WhiteNoiseMiddleware",
+    "django.contrib.sessions.middleware.SessionMiddleware",
+    "django.middleware.common.CommonMiddleware",
+    "django.middleware.csrf.CsrfViewMiddleware",
+    "django.contrib.auth.middleware.AuthenticationMiddleware",
+    "django.contrib.messages.middleware.MessageMiddleware",
+    "django.middleware.clickjacking.XFrameOptionsMiddleware",
+]
+
+ROOT_URLCONF = "netrecon.urls"
+
+TEMPLATES = [
+    {
+        "BACKEND": "django.template.backends.django.DjangoTemplates",
+        # Project-wide overrides, ahead of the apps' (and so the admin's own)
+        # templates.
+        "DIRS": [Path(__file__).resolve().parent / "templates"],
+        "APP_DIRS": True,
+        "OPTIONS": {
+            "context_processors": [
+                "django.template.context_processors.request",
+                "django.contrib.auth.context_processors.auth",
+                "django.contrib.messages.context_processors.messages",
+            ],
+        },
+    },
+]
+
+WSGI_APPLICATION = "netrecon.wsgi.application"
+
+DATABASES = {
+    "default": {
+        "ENGINE": "django.db.backends.sqlite3",
+        "NAME": _env_path("NETRECON_DB_PATH") or NETRECON_DATA_DIR / "netrecon.sqlite3",
+        # The web app and the collector write concurrently, from separate
+        # containers. IMMEDIATE takes the write lock when a transaction starts,
+        # so one that reads and then writes waits for the other writer (up to
+        # the timeout) instead of failing with "database is locked". WAL lets
+        # readers carry on while another connection writes. The mode is stored
+        # in the database file, so this only changes it on first connection.
+        "OPTIONS": {
+            "init_command": "PRAGMA journal_mode=WAL",
+            "transaction_mode": "IMMEDIATE",
+            "timeout": 30,
+        },
+    }
+}
+
+AUTH_PASSWORD_VALIDATORS = [
+    {"NAME": "django.contrib.auth.password_validation.UserAttributeSimilarityValidator"},
+    {"NAME": "django.contrib.auth.password_validation.MinimumLengthValidator"},
+    {"NAME": "django.contrib.auth.password_validation.CommonPasswordValidator"},
+    {"NAME": "django.contrib.auth.password_validation.NumericPasswordValidator"},
+]
+
+LANGUAGE_CODE = "en-au"
+# Times are stored in UTC; this is only how they're shown. install.py sets it
+# from the host's time zone.
+TIME_ZONE = os.environ.get("NETRECON_TIME_ZONE", "").strip() or "UTC"
+USE_I18N = True
+USE_TZ = True
+
+STATIC_URL = "static/"
+# Gunicorn doesn't serve static files, so WhiteNoise does. The Docker image
+# sets NETRECON_STATIC_ROOT and runs collectstatic into it at build time;
+# elsewhere WhiteNoise serves from the apps' static directories while DEBUG is on.
+STATIC_ROOT = os.environ.get("NETRECON_STATIC_ROOT")
+
+# Send Django's and the app's logs to stderr, where Docker (and so journald)
+# collects them. Docker's journald driver timestamps every line, so the
+# containers turn the timestamp off.
+_log_format = "{levelname} {name}: {message}"
+if _env_bool("NETRECON_LOG_TIMESTAMPS", True):
+    _log_format = "{asctime} " + _log_format
+
+LOGGING = {
+    "version": 1,
+    "disable_existing_loggers": False,
+    "formatters": {"stderr": {"format": _log_format, "style": "{"}},
+    "handlers": {"stderr": {"class": "logging.StreamHandler", "formatter": "stderr"}},
+    "loggers": {
+        "django": {"handlers": ["stderr"], "level": "INFO"},
+        "netrecon": {"handlers": ["stderr"], "level": "INFO"},
+    },
+}
+
+DEFAULT_AUTO_FIELD = "django.db.models.BigAutoField"

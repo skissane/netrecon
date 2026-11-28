@@ -1,0 +1,82 @@
+# The netrecon stack. Static: everything that varies per host comes from the
+# env file (in a deployment /etc/opt/netrecon/netrecon.env, written by
+# install.py; see example.env), e.g.
+#   docker compose --env-file /etc/opt/netrecon/netrecon.env up -d
+# PLAN.md section 3 explains the layout.
+name: netrecon
+
+x-hardening: &hardening
+  image: ${NETRECON_IMAGE:?set NETRECON_IMAGE}
+  cap_drop: [ALL]
+  security_opt: ["no-new-privileges:true"]
+  read_only: true
+  tmpfs: [/tmp]
+  environment: &environment
+    NETRECON_TIME_ZONE: ${NETRECON_TIME_ZONE:-UTC}
+    # Docker's journald driver timestamps every line already.
+    NETRECON_LOG_TIMESTAMPS: "0"
+  volumes:
+    - ${NETRECON_DATA_DIR:?set NETRECON_DATA_DIR}:/data
+  logging:
+    driver: ${NETRECON_LOG_DRIVER:-journald}
+
+services:
+  # Runs once on every `up`, before the other two start.
+  migrate:
+    <<: *hardening
+    user: "10001:10001"
+    command: ["sh", "-c", "umask 007 && python manage.py migrate --noinput && python manage.py ensure_superuser"]
+    environment:
+      <<: *environment
+      NETRECON_INITIAL_ADMIN_PASSWORD: ${NETRECON_INITIAL_ADMIN_PASSWORD:-}
+    restart: "no"
+
+  web:
+    <<: *hardening
+    user: "10001:10001"
+    # Only on the default network, so it has no LAN interface and binding to
+    # 0.0.0.0 is safe. Published on the host's loopback address only.
+    ports:
+      - "127.0.0.1:${NETRECON_WEB_PORT:-8000}:8000"
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/healthz/')"]
+      interval: 60s
+      timeout: 10s
+      start_period: 20s
+    depends_on:
+      migrate:
+        condition: service_completed_successfully
+    restart: unless-stopped
+
+  collector:
+    <<: *hardening
+    # Root, so Docker's cap_add applies, but with every capability except
+    # NET_RAW dropped (so no DAC_OVERRIDE: file permissions apply as for any
+    # user), and in the netrecon group so it can write the database.
+    user: "0:10001"
+    cap_add: [NET_RAW]
+    command: ["python", "manage.py", "collector"]
+    networks:
+      default: {}
+      lan: {}
+    depends_on:
+      migrate:
+        condition: service_completed_successfully
+    restart: unless-stopped
+
+networks:
+  # The LAN itself. The collector gets its own MAC and an address from
+  # NETRECON_LAN_IP_RANGE, which must be outside the router's DHCP pool. IPv6
+  # must be on: without it Docker disables IPv6 in the container, and NDP-based
+  # discovery can't work.
+  lan:
+    driver: macvlan
+    driver_opts:
+      parent: ${NETRECON_LAN_INTERFACE:?set NETRECON_LAN_INTERFACE}
+    enable_ipv6: true
+    ipam:
+      config:
+        - subnet: ${NETRECON_LAN_SUBNET:?set NETRECON_LAN_SUBNET}
+          gateway: ${NETRECON_LAN_GATEWAY:?set NETRECON_LAN_GATEWAY}
+          ip_range: ${NETRECON_LAN_IP_RANGE:?set NETRECON_LAN_IP_RANGE}
+        - subnet: ${NETRECON_LAN_SUBNET6:?set NETRECON_LAN_SUBNET6}

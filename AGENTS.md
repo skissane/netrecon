@@ -1,0 +1,53 @@
+# AGENTS.md
+
+This file provides guidance to AI coding assistants working with code in this repository.
+
+**`CLAUDE.md` is a symlink to this file**, not a separate file.
+Always edit `AGENTS.md` directly.
+
+This file and `README.md` are written one sentence per line, not wrapped at a fixed width (`just sentence-per-line-check` enforces it).
+Put each new sentence on its own line and don't rewrap neighbouring lines.
+
+## Privacy: this is a public repository about a private network
+
+The tool is developed against a real home network, but nothing from that network may ever be committed.
+This applies to code, tests, fixtures, documentation, commit messages, PR descriptions and issue comments.
+
+- Never commit real MAC addresses, IP addresses or prefixes, hostnames, mDNS or NetBIOS names, device or owner names, or raw output from scanning a real network.
+- Fixtures and examples use the documentation ranges `192.0.2.0/24`, `198.51.100.0/24` and `2001:db8::/32`, and made-up MACs, preferably locally administered ones such as `02:00:5e:00:00:01`.
+- Nothing about a particular network may be a default in code, Compose files or documentation: values come from detection, flags or the per-host env file.
+- Real scan output kept for debugging belongs under `/var/opt/netrecon` on the host, or in the gitignored `local/` directory, never in a tracked file.
+
+If you are handed real output to work from (for example to write a parser), replace every identifying value before it goes anywhere near a tracked file.
+
+## Commands
+
+CI (`.github/workflows/ci.yml`) runs the `justfile`'s recipes; `just ci` runs everything CI runs, and `just --list` shows the individual recipes.
+When you change the CI workflow's steps, change the `ci` recipe to match.
+
+- `just sync` installs the dependencies, including the dev group.
+- `just check` runs every check without fixing anything; `just fix` applies the automatic fixes.
+- `just test` runs the tests; `just coverage` runs them with a coverage report.
+- `just run` runs the development server against a database in the repository root.
+- `just docker-build` and `just docker-smoke` build the image and check it answers.
+- `just compose-check` validates `compose/compose.yaml` with the values in `compose/example.env`.
+
+## Layout
+
+- `src/netrecon/` is the Django project: `settings.py`, `urls.py` and the custom admin site (`admin_site.py`).
+- `src/netrecon/core/` holds shared pieces: the `/healthz/` view and management commands such as `ensure_superuser`.
+- `src/netrecon/inventory/` will hold the data model (devices, interfaces, address sightings, facts) and its admin.
+- `src/netrecon/collector/` is the long-running collector (`manage.py collector`) and, in time, its scheduler and discovery sources.
+- `compose/` holds the static Compose file and an example of the per-host env file.
+- `scripts/` holds the repository's own check scripts, which use only the standard library.
+- `PLAN.md` is the design; the GitHub issues track the work, labelled by phase.
+
+## Conventions
+
+- Python 3.14, formatted and linted with ruff, type-checked with strict mypy (with django-stubs).
+- Methods that override a base class method are marked with `@override`.
+- Imports are absolute (`from netrecon.core import health`), never relative.
+- Each discovery source keeps three layers apart: running the tool or socket I/O, parsing (a pure function from text or packets to dataclasses, unit-tested against synthetic fixtures), and ingesting into the database.
+- Settings come from `NETRECON_*` environment variables, read in `settings.py`.
+- Times are stored in UTC.
+- Tests warn-as-error (`filterwarnings = ["error"]`), so fix a warning rather than suppressing it.

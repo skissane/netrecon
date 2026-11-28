@@ -1,0 +1,52 @@
+name: CI
+
+on:
+  push:
+    branches: ["master"]
+  pull_request:
+    branches: ["**"]
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Install uv
+        uses: astral-sh/setup-uv@v10.3.3
+        with:
+          version: "0.13.5"
+
+      - name: Set up Python
+        run: uv python install 3.14.9
+
+      - name: Install just
+        uses: extractions/setup-just@v4.0.0
+        with:
+          just-version: "1.58.0"
+
+      - name: Check lockfile is up to date
+        run: just lock-check
+
+      - name: Install dependencies
+        run: just sync
+
+      - name: Run checks (whitespace, sentence per line, ruff, mypy, djlint, justfile format)
+        run: just check
+
+      - name: Run tests with coverage
+        run: just coverage
+
+      - name: Check the Compose file
+        run: just compose-check
+
+      - name: Build Docker image
+        run: just docker-build
+
+      - name: Smoke test Docker image
+        run: just docker-smoke

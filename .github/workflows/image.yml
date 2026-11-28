@@ -1,0 +1,48 @@
+# Builds the image and pushes it to GHCR, as ghcr.io/<owner>/netrecon:sha-<commit>
+# and :latest from master, and :<version> from v* tags. install.py pulls the
+# sha- tag it records in the host's env file, never :latest.
+name: Image
+
+on:
+  push:
+    branches: ["master"]
+    tags: ["v*"]
+
+permissions:
+  contents: read
+
+jobs:
+  publish:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      packages: write
+    steps:
+      - uses: actions/checkout@v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Log in to GHCR
+        uses: docker/login-action@v4.7.0
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Build, tag and push
+        env:
+          OWNER: ${{ github.repository_owner }}
+          SHA: ${{ github.sha }}
+          REF_TYPE: ${{ github.ref_type }}
+          REF_NAME: ${{ github.ref_name }}
+        run: |
+          image="ghcr.io/${OWNER,,}/netrecon"
+          docker build --build-arg NETRECON_COMMIT_ID="$SHA" -t "$image:sha-$SHA" .
+          docker push "$image:sha-$SHA"
+          if [ "$REF_TYPE" = tag ]; then
+            docker tag "$image:sha-$SHA" "$image:${REF_NAME#v}"
+            docker push "$image:${REF_NAME#v}"
+          else
+            docker tag "$image:sha-$SHA" "$image:latest"
+            docker push "$image:latest"
+          fi

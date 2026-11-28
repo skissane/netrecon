@@ -1,0 +1,10 @@
+{% extends "admin/base_site.html" %}
+
+{% comment %}
+  Extends the admin's own base_site.html (Django skips this file when resolving
+  the same name). The place for top bar links to pages that belong to no model,
+  such as the "Now" dashboard, once there are some.
+{% endcomment %}
+{% block userlinks %}
+  {{ block.super }}
+{% endblock userlinks %}

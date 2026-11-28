@@ -1,0 +1,115 @@
+[project]
+name = "netrecon"
+version = "0.1.0"
+description = "Home network reconnaissance: discovers devices on a dual-stack LAN and keeps their history"
+readme = "README.md"
+requires-python = "~=3.14.9"
+dependencies = [
+    "django>=6.1.2",
+    "django-stubs-ext>=6.1.2",
+    "gunicorn>=26.2.0",
+    "whitenoise>=6.12.0",
+]
+
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/netrecon"]
+
+[dependency-groups]
+dev = [
+    "coverage>=7.17.0",
+    "django-stubs[compatible-mypy]>=6.1.2",
+    "djlint>=1.49.2",
+    "pytest>=9.2.0",
+    "pytest-cov>=7.1.0",
+    "pytest-django>=4.14.0",
+    "pytest-xdist>=3.8.0",
+    "ruff>=0.17.3",
+]
+
+[tool.ruff]
+line-length = 120
+target-version = "py314"
+exclude = ["*/migrations/*.py"]
+
+[tool.ruff.lint]
+select = ["E", "F", "W", "I", "UP", "TID252", "PLC0415", "RUF100", "TC005"]
+ignore = []
+
+[tool.ruff.lint.flake8-tidy-imports]
+ban-relative-imports = "all"
+
+[tool.ruff.lint.per-file-ignores]
+"*/migrations/*.py" = ["E501"]
+
+[tool.djlint]
+profile = "django"
+indent = 2
+blank_line_after_tag = "load,extends"
+ignore = "H030,H031"
+
+[tool.pytest.ini_options]
+DJANGO_SETTINGS_MODULE = "netrecon.settings"
+pythonpath = ["src"]
+testpaths = ["tests"]
+python_files = ["tests.py", "test_*.py", "*_tests.py"]
+addopts = "-n auto"
+filterwarnings = ["error"]
+
+[tool.coverage.run]
+source = ["src/netrecon", "scripts"]
+branch = true
+omit = ["*/migrations/*"]
+parallel = true
+
+[tool.coverage.report]
+exclude_also = ['if __name__ == "__main__":']
+show_missing = true
+skip_covered = false
+
+[tool.uv]
+# Older uv writes uv.lock in an older format; keep CI's and the Dockerfile's pin
+# at or above this.
+required-version = ">=0.13.5"
+environments = [
+    "sys_platform == 'darwin'",
+    "sys_platform == 'linux' and (platform_machine == 'x86_64' or platform_machine == 'aarch64')",
+]
+
+[tool.mypy]
+plugins = ["mypy_django_plugin.main"]
+python_version = "3.14"
+strict = true
+files = ["src", "scripts", "tests", "manage.py"]
+# Resolve `netrecon` from src, and `scripts` and `tests` from the repo root, so
+# each file has one module name.
+mypy_path = "src"
+explicit_package_bases = true
+warn_unreachable = true
+disallow_any_unimported = true
+enable_error_code = [
+    "deprecated",
+    "exhaustive-match",
+    "explicit-override",
+    "ignore-without-code",
+    "possibly-undefined",
+    "redundant-expr",
+    "redundant-self",
+    "truthy-bool",
+    "truthy-iterable",
+    "unused-awaitable",
+]
+
+[[tool.mypy.overrides]]
+module = "*.migrations.*"
+ignore_errors = true
+
+[[tool.mypy.overrides]]
+module = ["gunicorn.*"]
+ignore_missing_imports = true
+
+[tool.django-stubs]
+django_settings_module = "netrecon.settings"

@@ -1,0 +1,37 @@
+# Python
+__pycache__/
+*.py[cod]
+*.so
+
+# Virtual environment
+.venv/
+
+# Django: the local development database and secret key
+*.sqlite3
+*.sqlite3-wal
+*.sqlite3-shm
+/secret_key
+/staticfiles/
+
+# Distribution / packaging
+build/
+dist/
+*.egg-info/
+
+# Coverage
+.coverage
+.coverage.*
+htmlcov/
+coverage.xml
+junit.xml
+
+# Per-host settings, and anything captured from a real network (see AGENTS.md)
+.env
+.env.*
+!compose/example.env
+/local/
+
+# IDE
+.idea/
+.vscode/
+*.swp
