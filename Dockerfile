@@ -15,10 +15,12 @@ COPY src ./src
 RUN uv sync --locked --no-dev
 
 # A throwaway secret key: settings.py needs one to import, but collectstatic
-# doesn't use it, and it mustn't be baked into the image.
+# doesn't use it, and it mustn't be baked into the image. manage.py's umask
+# (007) would leave the files unreadable to the netrecon user, hence the chmod.
 RUN NETRECON_STATIC_ROOT=/app/staticfiles NETRECON_SECRET_KEY_FILE=/tmp/secret_key \
     .venv/bin/python manage.py collectstatic --noinput \
-    && rm /tmp/secret_key
+    && rm /tmp/secret_key \
+    && chmod -R a+rX /app/staticfiles
 
 FROM python:3.14-slim
 
