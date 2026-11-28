@@ -4,6 +4,9 @@ FROM python:3.14-slim AS builder
 
 COPY --from=uv /uv /uvx /bin/
 
+# Use the base image's Python: one uv downloaded would stay behind in this stage.
+ENV UV_PYTHON_DOWNLOADS=never
+
 WORKDIR /app
 
 COPY pyproject.toml uv.lock manage.py README.md ./
@@ -59,4 +62,4 @@ EXPOSE 8000
 
 USER netrecon
 
-CMD ["gunicorn", "netrecon.wsgi", "--bind", "0.0.0.0:8000", "--workers", "2", "--worker-tmp-dir", "/dev/shm"]
+CMD ["gunicorn", "netrecon.wsgi", "--bind", "0.0.0.0:8000", "--workers", "2", "--worker-tmp-dir", "/dev/shm", "--no-control-socket"]
