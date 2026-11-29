@@ -1,0 +1,7 @@
+192.0.2.1	02:00:5e:00:00:01	(Unknown: locally administered)
+192.0.2.20	02:00:5e:00:00:14	(Unknown: locally administered)
+192.0.2.20	02:00:5e:00:00:14	(Unknown: locally administered) (DUP: 2)
+192.0.2.30	00:00:5e:00:53:1e	ICANN, IANA Department
+192.0.2.31	02:00:5e:00:00:1f
+192.0.2.40	02:00:5e:00:00:28	(Unknown: locally administered)
+192.0.2.40	02:00:5e:00:00:29	(Unknown: locally administered)
