@@ -41,4 +41,5 @@ just run
 
 ## Licence
 
-Not chosen yet.
+MIT No Attribution (`MIT-0`): see [`LICENSE`](LICENSE).
+You may use, copy, modify and distribute the code without keeping the copyright notice.
