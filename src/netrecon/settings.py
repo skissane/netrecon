@@ -15,6 +15,7 @@ from pathlib import Path
 import django_stubs_ext
 from django.core.exceptions import ImproperlyConfigured
 
+from netrecon.core.database import SharedConnection
 from netrecon.inventory.addresses import normalize_mac
 
 # Make Django's generic classes (ModelAdmin, ModelForm, ...) subscriptable at
@@ -195,6 +196,9 @@ DATABASES = {
         # readers carry on while another connection writes. The mode is stored
         # in the database file, so this only changes it on first connection.
         "OPTIONS": {
+            # Creates the database file group-writable, so every container can
+            # write to it.
+            "factory": SharedConnection,
             "init_command": "PRAGMA journal_mode=WAL",
             "transaction_mode": "IMMEDIATE",
             "timeout": 30,

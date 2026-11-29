@@ -65,17 +65,23 @@ services:
       NETRECON_HOST_MACS: ${NETRECON_HOST_MACS:-}
     networks:
       default: {}
-      lan: {}
+      lan:
+        # Fixed, so the collector stays the same device when it's recreated
+        # (Docker would pick a new MAC each time).
+        mac_address: ${NETRECON_LAN_MAC:?set NETRECON_LAN_MAC}
+        # Fixed, because otherwise Docker gives it the prefix's ::1, which
+        # routers often use, without duplicate address detection.
+        ipv6_address: ${NETRECON_LAN_IP6:?set NETRECON_LAN_IP6}
     depends_on:
       migrate:
         condition: service_completed_successfully
     restart: unless-stopped
 
 networks:
-  # The LAN itself. The collector gets its own MAC and an address from
-  # NETRECON_LAN_IP_RANGE, which must be outside the router's DHCP pool. IPv6
-  # must be on: without it Docker disables IPv6 in the container, and NDP-based
-  # discovery can't work.
+  # The LAN itself. The collector has its own MAC and addresses on it; its IPv4
+  # address comes from NETRECON_LAN_IP_RANGE, which must be outside the router's
+  # DHCP pool. IPv6 must be on: without it Docker disables IPv6 in the
+  # container, and NDP-based discovery can't work.
   lan:
     driver: macvlan
     driver_opts:

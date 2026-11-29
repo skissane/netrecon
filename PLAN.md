@@ -61,6 +61,7 @@ Out of scope for now: Wi-Fi hosts (ipvlan), blocking or pausing devices from the
 - Because of how macvlan works, `collector` can't see the host itself. The installer records the host's own MAC and IP addresses in the config, and the UI shows the host as a fixed "this machine" entry.
 - `collector` asks the kernel which of its interfaces is on the LAN subnet. It never assumes `eth0` or `eth1`.
 - **IPv6 must be enabled on the macvlan network.** Without it, Docker disables IPv6 inside the container and NDP-based discovery can't work. The installer puts the detected LAN /64 into the macvlan IPAM settings.
+- **The collector's MAC and IPv6 address are fixed in the env file.** Left to itself, Docker picks a new MAC each time the container is recreated, and gives it the prefix's `::1`, which routers often use, without duplicate address detection. The container also adds a SLAAC address derived from its MAC, and takes its IPv6 default route from router advertisements.
 
 ### File permissions on the shared database
 
@@ -68,9 +69,8 @@ Out of scope for now: Wi-Fi hosts (ipvlan), blocking or pausing devices from the
 
 - `/var/opt/netrecon/db` is owned by `10001:10001` with mode `2770` (setgid directory).
 - `web` and `migrate` run as `10001:10001`. `collector` runs as `0:10001`.
-- All processes use umask `0007`, so the SQLite `-wal`/`-shm` files stay group-writable.
-
-The Phase 0 spike checks this works.
+- All processes use umask `0007`.
+- The database connection class (`netrecon.core.database.SharedConnection`) creates an empty database file with mode `0660` before SQLite opens it. A umask alone isn't enough: SQLite creates files with mode `0644` less the umask, and the `-wal`/`-shm` files take the database file's mode.
 
 ## 4. Repository layout
 
@@ -190,13 +190,13 @@ Run it with `sudo ./install.py [options]` from a checkout of the repo. Running i
 1. **Preflight.** Check that Docker and the Compose plugin are present and the Docker daemon is running, then work out which interface carries the default route.
 2. **Detect the network:**
    - `ip -j route show default` gives the interface and gateway.
-   - `ip -j addr show dev <if>` gives the IPv4 subnet, the host's own addresses, and the IPv6 /64 from the global, non-temporary address. It warns if that address is marked `dynamic`.
+   - `ip -j addr show dev <if>` gives the IPv4 subnet, the host's own addresses, and the IPv6 /64 from the global, non-temporary address.
    - It refuses Wi-Fi interfaces (`/sys/class/net/<if>/wireless`) for now, with a message about ipvlan.
-   - The IP range for the container defaults to the top /29 of the IPv4 subnet. It checks that nothing in the range answers ARP and prompts unless `--yes` is given.
+   - The IP range for the container has no default, because the installer can't see the router's DHCP pool: the first install asks for it, or takes `--ip-range`. It checks that nothing in the range answers ARP and prompts unless `--yes` is given.
    - Flags override each detected value: `--interface`, `--ip-range`, `--ipv6-prefix`, `--gateway`.
 3. **Write files:**
    - `/opt/netrecon/compose.yaml` (copied from the repo; never contains anything specific to the host)
-   - `/etc/opt/netrecon/netrecon.env` (interface, subnets, gateway, IP range, host MAC and IPs, `IMAGE=ghcr.io/…:sha-<commit>`, Django secret key generated on first install). Kept on later runs unless `--reconfigure` is given.
+   - `/etc/opt/netrecon/netrecon.env` (interface, subnets, gateway, IP range, the collector's MAC and IPv6 address, host MAC and IPs, `IMAGE=ghcr.io/…:sha-<commit>`, Django secret key generated on first install). Kept on later runs unless `--reconfigure` is given. The collector's MAC (random, locally administered) and IPv6 address (the /64 with a random interface identifier) are generated on first install.
    - `/var/opt/netrecon/db/` and `/var/opt/netrecon/db/backups/`, with the ownership and mode from §3.
    - `/etc/systemd/system/netrecon.service`: `Type=oneshot`, `RemainAfterExit=yes`, `ExecStart=docker compose … up -d --remove-orphans`, `ExecStop=docker compose … down`, `After=docker.service network-online.target`.
 4. **Get the image:** pull the tag pinned in the env file (`--image` overrides it), or with `--build` build from the checkout and tag it `netrecon:local-<commit>`. Keep the three most recent images and prune older ones.
@@ -238,7 +238,7 @@ Run it with `sudo ./install.py [options]` from a checkout of the repo. Running i
 - **Parsers:** table-driven tests over synthetic output from `arp-scan`, `ip -j neigh`, `ping`, mDNS records, SSDP and WSD XML (based on the structure seen in the WSD exploration, but with values swapped out), and DHCP packets.
 - **Ingest:** interval coalescing at gap boundaries, automatic Device creation, IPv4/IPv6 correlation through the MAC, the IPv6-only rule, and merge and split.
 - **Scheduler:** jitter, timeouts, isolated failures and backoff, all tested with a fake clock.
-- **Installer:** detection from canned `ip -j` JSON (Ethernet, Wi-Fi, no IPv6, dynamic prefix), rendering of the env file and unit, and dry-run output. Kept in `install/` with its own tests and no Django import.
+- **Installer:** detection from canned `ip -j` JSON (Ethernet, Wi-Fi, no IPv6, SLAAC addresses), rendering of the env file and unit, and dry-run output. Kept in `install/` with its own tests and no Django import.
 - **Admin and views:** smoke tests for every admin page, the "Now" page and the merge action.
 - **On the real hardware:** the Phase 0 spike, then a short manual checklist after each phase.
 
@@ -270,12 +270,11 @@ Write the findings down in the repo. If anything fails, revisit §3 before build
 4. **Default intervals and windows** (`ONLINE_WINDOW` 10 min, arp-scan every 5 min, `IPV6_ONLY_WINDOW` 24 h): OK as starting values?
 5. **Owner and category:** free text, or a fixed list of family members and categories?
 6. **Notifications** in Phase 4: which channel, if any?
-7. **DHCP pool:** what range does Google Wifi hand out, so the container's /29 can be kept clear of it?
 
 ## 15. Risks
 
-- **macvlan with IPv6** in Docker may behave unexpectedly (extra SLAAC addresses, RA handling, IPAM requiring the /64). The Phase 0 spike covers this.
-- **Google Wifi mesh:** whether clients behind mesh points keep their real MACs as seen from the wired LAN. Expected yes; the spike should confirm with a known phone.
+- **macvlan with IPv6** in Docker may behave differently on other versions or networks. [The Phase 0 spike](docs/spike.md) records what it did.
+- **Google Wifi mesh:** whether clients behind mesh points keep their real MACs as seen from the wired LAN. Expected yes; the spike couldn't test it, with no working mesh points.
 - **Devices that don't answer** multicast echo or ARP while asleep. Phase 3's passive sniffer and MLD query are the mitigation, so expect the Phase 1 view to be incomplete for phones.
 - **A dynamic IPv6 prefix** would need the installer re-run. The prefix-mismatch event surfaces it.
-- **The installer's IP range** can't see the router's DHCP pool. Mitigated by the ARP check, the prompt, and open question 7.
+- **The installer's IP range** can't see the router's DHCP pool. Mitigated by asking for the range, and by the ARP check.
