@@ -3,6 +3,8 @@ name = "netrecon"
 version = "0.1.0"
 description = "Home network reconnaissance: discovers devices on a dual-stack LAN and keeps their history"
 readme = "README.md"
+license = "MIT-0"
+license-files = ["LICENSE"]
 requires-python = "~=3.14.9"
 dependencies = [
     "django>=6.1.2",
