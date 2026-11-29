@@ -1,32 +1,31 @@
-"""The collector's main loop.
+"""The collector: its jobs, and the scheduler that runs them.
 
-Each pass updates the heartbeat, finds the LAN interface, and reads the
-kernel's neighbour table into the inventory, recording a ScanRun. The loop
-stops cleanly on SIGTERM or SIGINT (as ``docker compose down`` sends). The
-scheduler from PLAN.md section 6 (issue #10) will replace this fixed loop
-once there are sources with different intervals.
+Each discovery source is a scheduler Job (see ``jobs``) that finds the LAN
+interface, runs the source's tool, and ingests what it parses into the
+inventory, recording a ScanRun. The scheduler updates the heartbeat on every
+pass and stops cleanly on SIGTERM or SIGINT (as ``docker compose down`` sends).
 """
 
 import logging
 import signal
 import threading
 from collections.abc import Callable
-from datetime import timedelta
+from datetime import datetime, timedelta
 from types import FrameType
 
 from django.conf import settings
 from django.utils import timezone
 
 from netrecon.collector import ingest, lan
+from netrecon.collector.scheduler import Job, Scheduler
 from netrecon.collector.sources import neigh
 from netrecon.collector.tools import ToolError
 from netrecon.inventory.models import CollectorHeartbeat, Event, ScanRun
 
 logger = logging.getLogger(__name__)
 
-# An address sighting stays open while observations keep coming within this
-# many passes of each other (PLAN.md section 5's GAP).
-GAP_INTERVALS = 3
+# How long the neighbour table may take to read (``ip`` answers at once).
+NEIGH_TIMEOUT = 30.0
 
 
 def beat() -> None:
@@ -43,62 +42,100 @@ def report_collector_error(detail: str) -> None:
         Event.objects.create(kind=kind, detail=detail, created=timezone.now())
 
 
-def scan_neighbours(interface: lan.Link, gap: timedelta) -> ScanRun:
-    """Read the neighbour table for ``interface`` into the inventory."""
-    scan = ScanRun.objects.create(source=neigh.SOURCE, started=timezone.now())
+def find_lan_interface() -> lan.Link | None:
+    """The LAN interface, or None (with a collector_error Event) if there isn't one."""
     try:
-        raw = neigh.run(interface.name)
+        return lan.detect_lan_interface(settings.NETRECON_LAN_SUBNETS)
+    except (lan.LanInterfaceNotFound, ToolError) as e:
+        report_collector_error(f"Could not find the LAN interface: {e}")
+        return None
+
+
+def scan(
+    source: str,
+    interface: lan.Link,
+    gap: timedelta,
+    run: Callable[[str], str],
+    parse: Callable[[str, datetime], list[ingest.Observation]],
+) -> ScanRun:
+    """Run one source on ``interface`` and ingest what it found, recording a
+    ScanRun. ``run`` takes the interface's name and returns the tool's output,
+    which ``parse`` turns into observations. A failure is recorded, not raised."""
+    scan = ScanRun.objects.create(source=source, started=timezone.now())
+    try:
+        raw = run(interface.name)
         scan.set_raw_output(raw)
         self_macs = set(settings.NETRECON_HOST_MACS)
         if interface.mac:
             self_macs.add(interface.mac)
-        result = ingest.ingest(neigh.parse(raw, scan.started), gap=gap, self_macs=self_macs)
+        result = ingest.ingest(parse(raw, scan.started), gap=gap, self_macs=self_macs)
     except Exception as e:
-        logger.exception("Source %s failed", neigh.SOURCE)
+        logger.exception("Source %s failed", source)
         scan.status = ScanRun.Status.FAILED
         scan.error = str(e) or type(e).__name__
     else:
         scan.status = ScanRun.Status.OK
         scan.observation_count = result.observations
         scan.new_interface_count = result.new_interfaces
-        logger.info(
-            "Source %s: %d observations, %d new interfaces", neigh.SOURCE, result.observations, result.new_interfaces
-        )
+        logger.info("Source %s: %d observations, %d new interfaces", source, result.observations, result.new_interfaces)
     scan.finished = timezone.now()
     scan.save()
     return scan
 
 
-def run_once(interval: float) -> None:
-    """One pass of the collector's work. ``interval`` is the time between
-    passes, which sets how long a gap still counts as one sighting."""
-    beat()
-    subnets = settings.NETRECON_LAN_SUBNETS
-    if not subnets:
+def neigh_job() -> Job:
+    """Read the kernel's neighbour table."""
+    interval = settings.NETRECON_NEIGH_INTERVAL
+    gap = interval * settings.NETRECON_GAP_INTERVALS
+
+    def run(timeout: float) -> bool:
+        interface = find_lan_interface()
+        if interface is None:
+            return False
+        result = scan(neigh.SOURCE, interface, gap, lambda name: neigh.run(name, timeout=timeout), neigh.parse)
+        return result.status == ScanRun.Status.OK
+
+    return Job(name=neigh.SOURCE, interval=interval.total_seconds(), timeout=NEIGH_TIMEOUT, run=run)
+
+
+def jobs() -> list[Job]:
+    """The jobs to run. Each new source (arp-scan #12, the IPv6 sweep #14)
+    adds a job here, with its interval from settings."""
+    if not settings.NETRECON_LAN_SUBNETS:
         logger.warning("Neither NETRECON_LAN_SUBNET nor NETRECON_LAN_SUBNET6 is set, so there's nothing to discover")
-        return
-    try:
-        interface = lan.detect_lan_interface(subnets)
-    except (lan.LanInterfaceNotFound, ToolError) as e:
-        report_collector_error(f"Could not find the LAN interface: {e}")
-        return
-    scan_neighbours(interface, timedelta(seconds=interval * GAP_INTERVALS))
+        return []
+    return [neigh_job()]
 
 
-def run(stop: threading.Event, interval: float, work: Callable[[], None] | None = None) -> None:
-    """Call ``work`` (by default ``run_once``) every ``interval`` seconds until
-    ``stop`` is set. An exception from one pass is logged, and doesn't stop the loop."""
-    if work is None:
-
-        def work() -> None:
-            run_once(interval)
-
-    while not stop.is_set():
+def run_once() -> None:
+    """Run every job once, one after the other (``collector --once``)."""
+    beat()
+    for job in jobs():
         try:
-            work()
+            job.run(job.timeout)
         except Exception:
-            logger.exception("Collector pass failed")
-        stop.wait(interval)
+            logger.exception("Job %s failed", job.name)
+
+
+def report_timeout(job: Job) -> None:
+    report_collector_error(f"Source {job.name} has run for over {job.timeout:g}s")
+
+
+def mark_unfinished_runs() -> None:
+    """Close the ScanRuns a previous collector left running when it stopped."""
+    count = ScanRun.objects.filter(status=ScanRun.Status.RUNNING).update(
+        status=ScanRun.Status.FAILED, error="The collector stopped before the run finished", finished=timezone.now()
+    )
+    if count:
+        logger.warning("Marked %d unfinished scan runs as failed", count)
+
+
+def run(stop: threading.Event, scheduler: Scheduler | None = None) -> None:
+    """Run the jobs on their schedule until ``stop`` is set."""
+    mark_unfinished_runs()
+    if scheduler is None:
+        scheduler = Scheduler(jobs(), on_tick=beat, on_timeout=report_timeout)
+    scheduler.run(stop)
     logger.info("Collector stopped")
 
 

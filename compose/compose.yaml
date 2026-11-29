@@ -63,6 +63,11 @@ services:
       NETRECON_LAN_SUBNET: ${NETRECON_LAN_SUBNET:?set NETRECON_LAN_SUBNET}
       NETRECON_LAN_SUBNET6: ${NETRECON_LAN_SUBNET6:?set NETRECON_LAN_SUBNET6}
       NETRECON_HOST_MACS: ${NETRECON_HOST_MACS:-}
+      # How often each source runs, and how many of its intervals may pass
+      # between sightings of an address before a new sighting starts. Unset,
+      # the collector uses its defaults (see settings.py).
+      NETRECON_NEIGH_INTERVAL_SECONDS: ${NETRECON_NEIGH_INTERVAL_SECONDS:-}
+      NETRECON_GAP_INTERVALS: ${NETRECON_GAP_INTERVALS:-}
     networks:
       default: {}
       lan:

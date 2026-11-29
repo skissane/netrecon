@@ -9,18 +9,17 @@ from netrecon.collector import runner
 
 
 class Command(BaseCommand):
-    help = "Run the collector until SIGTERM or SIGINT."
+    help = "Run the collector's discovery sources on their schedules until SIGTERM or SIGINT."
 
     @override
     def add_arguments(self, parser: CommandParser) -> None:
-        parser.add_argument("--interval", type=float, default=60.0, help="Seconds between passes (default: 60).")
-        parser.add_argument("--once", action="store_true", help="Run a single pass and exit.")
+        parser.add_argument("--once", action="store_true", help="Run every source once and exit.")
 
     @override
     def handle(self, *args: Any, **options: Any) -> None:
         if options["once"]:
-            runner.run_once(options["interval"])
+            runner.run_once()
             return
         stop = threading.Event()
         runner.stop_on_signals(stop)
-        runner.run(stop, options["interval"])
+        runner.run(stop)
