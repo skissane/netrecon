@@ -85,7 +85,7 @@ ENV_KEYS = (
     "NETRECON_HOST_MACS",
 )
 
-# Written on first install only, since the migrate service uses it only to create the admin user.
+# Written on first install only, since the migrate service uses it only to create the netadmin user.
 PASSWORD_KEY = "NETRECON_INITIAL_ADMIN_PASSWORD"
 
 # Probing more addresses than this for ARP replies would take too long, and a
@@ -708,7 +708,7 @@ def choose_ip_range(
 
 
 def generate_password() -> str:
-    """The admin user's initial password."""
+    """The netadmin user's initial password."""
     return secrets.token_urlsafe(16)
 
 
@@ -728,7 +728,7 @@ def build_env(
 
     An existing env file is kept, with only the values it's missing filled in, unless ``reconfigure`` is set.
     The image is always the one this run installs, since re-running install.py is the upgrade.
-    The admin user's initial password is generated on first install only: after that the user exists already.
+    The netadmin user's initial password is generated on first install only: after that the user exists already.
     """
     previous = existing or {}
     values = dict(previous) if existing is not None and not reconfigure else {}
@@ -919,7 +919,7 @@ def install(args: argparse.Namespace, system: System, paths: Paths, env_file: Pa
     system.make_dir(paths.compose_dir, 0o755)
     changed = system.write_file(paths.compose_file, compose, 0o644)
     system.make_dir(env_file.parent, 0o755)
-    # Only root reads it: it has the admin user's initial password.
+    # Only root reads it: it has the netadmin user's initial password.
     changed |= system.write_file(env_file, render_env_file(values), 0o600)
     data_dir = Path(values["NETRECON_DATA_DIR"])
     for directory in (data_dir, data_dir / "backups"):
@@ -948,9 +948,9 @@ def install(args: argparse.Namespace, system: System, paths: Paths, env_file: Pa
     system.say(f"netrecon is running: the web UI is at http://127.0.0.1:{values['NETRECON_WEB_PORT']}/ on this host")
     if settings.first_install and PASSWORD_KEY in values:
         system.say(
-            f"Log in as admin with the initial password {values[PASSWORD_KEY]} and change it then.\n"
+            f"Log in as netadmin with the initial password {values[PASSWORD_KEY]} and change it then.\n"
             f"It isn't printed again. {env_file} keeps it, readable only by root, but it's used only to create "
-            "the admin user, so changing the password in the web UI makes it useless."
+            "the netadmin user, so changing the password in the web UI makes it useless."
         )
 
 

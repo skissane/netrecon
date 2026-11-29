@@ -3,7 +3,7 @@
 Creates or repairs a superuser account non-interactively; the migrate service
 runs it after every migration.
 
-If the user (``--username``, default ``admin``) doesn't exist, it's created as
+If the user (``--username``, default ``netadmin``) doesn't exist, it's created as
 a superuser. Its password is ``$NETRECON_INITIAL_ADMIN_PASSWORD`` (stripped) if
 that's non-blank, else the contents (stripped) of
 ``$NETRECON_INITIAL_ADMIN_PASSWORD_FILE`` if that's set and the file is
@@ -28,7 +28,7 @@ class Command(BaseCommand):
 
     @override
     def add_arguments(self, parser: CommandParser) -> None:
-        parser.add_argument("--username", default="admin", help="Username of the superuser (default: admin).")
+        parser.add_argument("--username", default="netadmin", help="Username of the superuser (default: netadmin).")
         parser.add_argument("--email", default="", help="Email address (only used when creating a new user).")
 
     @override
