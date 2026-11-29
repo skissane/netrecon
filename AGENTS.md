@@ -36,7 +36,7 @@ When you change the CI workflow's steps, change the `ci` recipe to match.
 
 - `src/netrecon/` is the Django project: `settings.py`, `urls.py` and the custom admin site (`admin_site.py`).
 - `src/netrecon/core/` holds shared pieces: the `/healthz/` view and management commands such as `ensure_superuser`.
-- `src/netrecon/inventory/` will hold the data model (devices, interfaces, address sightings, facts) and its admin.
+- `src/netrecon/inventory/` holds the data model (devices, interfaces, address sightings, facts, scan runs, events) and its admin, which is the main UI.
 - `src/netrecon/collector/` is the long-running collector (`manage.py collector`) and, in time, its scheduler and discovery sources.
 - `compose/` holds the static Compose file and an example of the per-host env file.
 - `scripts/` holds the repository's own check scripts, which use only the standard library.

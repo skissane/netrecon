@@ -79,3 +79,16 @@ def test_wsgi_application() -> None:
         assert os.umask(0o022) == 0o007
     finally:
         os.umask(previous)
+
+
+def test_env_positive_int(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.delenv("NETRECON_TEST_INT", raising=False)
+    assert settings._env_positive_int("NETRECON_TEST_INT", 10) == 10
+    monkeypatch.setenv("NETRECON_TEST_INT", " ")
+    assert settings._env_positive_int("NETRECON_TEST_INT", 10) == 10
+    monkeypatch.setenv("NETRECON_TEST_INT", "15")
+    assert settings._env_positive_int("NETRECON_TEST_INT", 10) == 15
+    for bad in ("0", "-1", "ten"):
+        monkeypatch.setenv("NETRECON_TEST_INT", bad)
+        with pytest.raises(ImproperlyConfigured, match="positive whole number"):
+            settings._env_positive_int("NETRECON_TEST_INT", 10)
