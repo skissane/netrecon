@@ -26,14 +26,15 @@ Then open <http://localhost:8000>.
 
 ## Installing
 
-You need a Linux host with a wired connection to the LAN, Docker with the Compose plugin, Python 3.12 or later, and a few addresses on the LAN outside the router's DHCP pool for the collector.
+You need a Linux host with a wired connection to the LAN, Docker with the Compose plugin, Python 3.12 or later, and an address on the LAN, outside the router's DHCP pool, for the collector.
 From a checkout of this repository, run:
 
 ```bash
 sudo ./install/install.py
 ```
 
-It detects the LAN interface, its subnets and gateway, asks for the collector's IP range (or takes `--ip-range`), and checks that nothing in the range answers ARP.
+It detects the LAN interface, its subnets and gateway, asks for the collector's address (or takes `--ip-range`), and checks that nothing answers ARP on it.
+Give a single address, which install.py stores as a /32, or a CIDR block, in which Docker gives the collector the first free address.
 Then it writes the settings to `/etc/opt/netrecon/netrecon.env`, copies `compose/compose.yaml` to `/opt/netrecon/`, creates the database directory `/var/opt/netrecon/db`, pulls the image built from the checkout's commit, and starts the `netrecon` systemd service.
 On the first install it prints the `admin` user's initial password, once: change it after you first log in.
 `sudo ./install/install.py --dry-run` prints the settings it would write and changes nothing, and `--help` lists the other options.

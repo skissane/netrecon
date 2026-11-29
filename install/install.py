@@ -270,11 +270,16 @@ def detect_network(link: Link, route: Route | None, overrides: Overrides) -> Net
 
 
 def parse_ip_range(text: str, network: Network) -> ipaddress.IPv4Network:
-    """Check the collector's IP range (CIDR) fits the LAN and holds none of its known addresses."""
+    """Check the collector's IP range (CIDR, or one address as a /32) fits the LAN and holds no address in use.
+
+    Docker gives the collector the first free address in the range, so a /32 pins it to that address.
+    """
     try:
         ip_range = ipaddress.IPv4Network(text.strip())
     except ValueError as error:
-        raise InstallError(f"{text.strip()!r} isn't an IPv4 range in CIDR form, such as a /29: {error}") from None
+        raise InstallError(
+            f"{text.strip()!r} isn't an IPv4 address or range in CIDR form, such as a /32: {error}"
+        ) from None
     if not ip_range.subnet_of(network.subnet) or ip_range == network.subnet:
         raise InstallError(f"The IP range {ip_range} must be a smaller block inside the subnet {network.subnet}")
     if ip_range.num_addresses > MAX_RANGE_ADDRESSES:
@@ -670,11 +675,11 @@ def choose_ip_range(
         if not system.interactive():
             raise InstallError("Give the collector's IP range with --ip-range (there's no terminal to ask on)")
         print(
-            "The collector needs a small block of addresses for its own, outside the router's DHCP pool.\n"
+            "The collector needs an address of its own, outside the router's DHCP pool and unused by any device.\n"
             "install.py can't see the router's settings, so check them for the pool's range first.",
             file=sys.stderr,
         )
-        hint = f" [{previous}]" if previous else f" (a block inside {network.subnet}, such as a /29)"
+        hint = f" [{previous}]" if previous else f" (an address in {network.subnet}, or a /32)"
         given = system.ask(f"IP range for the collector{hint}: ").strip() or previous
         if not given:
             raise InstallError("No IP range given")

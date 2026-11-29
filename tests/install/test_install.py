@@ -294,13 +294,15 @@ def network() -> install.Network:
 
 def test_parse_ip_range() -> None:
     assert install.parse_ip_range(" 192.0.2.200/29 ", network()) == ipaddress.IPv4Network("192.0.2.200/29")
+    # A single address is a /32.
+    assert install.parse_ip_range("192.0.2.200", network()) == ipaddress.IPv4Network("192.0.2.200/32")
 
 
 @pytest.mark.parametrize(
     ("text", "message"),
     [
-        ("192.0.2.201/29", "isn't an IPv4 range"),
-        ("nonsense", "isn't an IPv4 range"),
+        ("192.0.2.201/29", "isn't an IPv4 address or range"),
+        ("nonsense", "isn't an IPv4 address or range"),
         ("198.51.100.0/29", "inside the subnet"),
         ("192.0.2.0/24", "inside the subnet"),
         ("192.0.2.128/25", "too big"),
@@ -488,7 +490,7 @@ def test_dry_run_first_install() -> None:
     assert ipaddress.IPv6Address(generated["NETRECON_LAN_IP6"]) in ipaddress.IPv6Network("2001:db8:0:1::/64")
     assert len(generated[install.PASSWORD_KEY]) >= 20
     assert system.probed == list(ipaddress.IPv4Network("192.0.2.200/29"))
-    assert "such as a /29" in system.prompts[0]
+    assert "an address in 192.0.2.0/24, or a /32" in system.prompts[0]
     assert "outside the router's DHCP pool? [y/N]" in system.prompts[1]
 
 
