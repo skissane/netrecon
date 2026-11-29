@@ -24,15 +24,54 @@ ssh -L 8000:127.0.0.1:8000 <host>
 
 Then open <http://localhost:8000>.
 
+## Installing
+
+You need a Linux host with a wired connection to the LAN, Docker with the Compose plugin, Python 3.12 or later, and a few addresses on the LAN outside the router's DHCP pool for the collector.
+From a checkout of this repository, run:
+
+```bash
+sudo ./install/install.py
+```
+
+It detects the LAN interface, its subnets and gateway, asks for the collector's IP range (or takes `--ip-range`), and checks that nothing in the range answers ARP.
+Then it writes the settings to `/etc/opt/netrecon/netrecon.env`, copies `compose/compose.yaml` to `/opt/netrecon/`, creates the database directory `/var/opt/netrecon/db`, pulls the image built from the checkout's commit, and starts the `netrecon` systemd service.
+On the first install it prints the `admin` user's initial password, once: change it after you first log in.
+`sudo ./install/install.py --dry-run` prints the settings it would write and changes nothing, and `--help` lists the other options.
+
+The image comes from GitHub's container registry, tagged with the commit (`sha-<commit>`), so CI must have built it first.
+To build it on the host instead, from the checkout, add `--build`.
+install.py keeps the three newest netrecon images and removes older ones.
+
+## Upgrading
+
+```bash
+git pull
+sudo ./install/install.py
+```
+
+The settings in `/etc/opt/netrecon/netrecon.env` are kept, except that the image becomes the new commit's, and any setting a newer version needs is added.
+To detect the network again and generate the collector's addresses afresh, add `--reconfigure`.
+If nothing has changed, the service is left running as it is.
+
 ## Rolling back an upgrade
 
 Before applying new migrations, `migrate` copies the database to `backups/pre-migrate-<UTC timestamp>-<commit>.sqlite3` in the data directory (`/var/opt/netrecon/db` on the host), keeping the five newest copies.
 To go back to the previous version:
 
 1. Stop the service: `sudo systemctl stop netrecon`.
-2. Set `NETRECON_IMAGE` in `/etc/opt/netrecon/netrecon.env` back to the previous tag.
-3. Delete `netrecon.sqlite3-wal` and `netrecon.sqlite3-shm` if they exist, and copy the newest backup over `netrecon.sqlite3` with `cp`, which keeps the original file's owner and mode.
-4. Start the service: `sudo systemctl start netrecon`.
+2. Delete `netrecon.sqlite3-wal` and `netrecon.sqlite3-shm` if they exist, and copy the newest backup over `netrecon.sqlite3` with `cp`, which keeps the original file's owner and mode.
+3. Start the previous version, either with `sudo ./install/install.py --image ghcr.io/skissane/netrecon:sha-<previous commit>`, or by checking out the previous commit and running `sudo ./install/install.py`.
+
+Setting `NETRECON_IMAGE` in `/etc/opt/netrecon/netrecon.env` back to the previous tag and running `sudo systemctl start netrecon` works too, but the next run of install.py sets it to the checkout's image again.
+
+## Uninstalling
+
+```bash
+sudo ./install/install.py --uninstall
+```
+
+This stops and removes the service and `/opt/netrecon`, but keeps the settings, the database and the images.
+`--uninstall --purge` deletes the settings and the database (`/etc/opt/netrecon` and `/var/opt/netrecon`) too, after asking.
 
 ## Development
 

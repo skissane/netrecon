@@ -1,8 +1,10 @@
 """Tests for install/install.py, which uses only the standard library, so these don't use Django either."""
 
 import contextlib
+import datetime
 import io
 import ipaddress
+import json
 import os
 import re
 import select
@@ -43,6 +45,11 @@ class FakeSystem(install.System):
         env_file: str | None = None,
         time_zone: str | None = "Etc/UTC",
         failing: Sequence[str] = (),
+        files: bool = False,
+        root: bool = True,
+        active: bool = False,
+        local_images: Sequence[str] = (),
+        images: str = "",
     ) -> None:
         self.routes = routes
         self.links = {"eth0": ETHERNET, "wlan0": WIFI} if links is None else links
@@ -57,13 +64,27 @@ class FakeSystem(install.System):
         self._time_zone = time_zone
         self.failing = set(failing)
         self.warnings: list[str] = []
+        self.files = files
+        self.root = root
+        self.active = active
+        self.local_images = set(local_images)
+        self.images = images
+        self.commands: list[str] = []
+        self.chowned: list[tuple[Path, int, int]] = []
 
     @override
-    def run(self, args: Sequence[str]) -> str:
-        command = " ".join(args)
+    def run(self, args: Sequence[str], *, timeout: float = 60, show_output: bool = False) -> str:
+        command = " ".join(args).removeprefix("/usr/bin/")
+        self.commands.append(command)
         if any(command.startswith(prefix) for prefix in self.failing):
             raise install.InstallError(f"`{command}` failed")
-        match list(args):
+        match command.split():
+            case ["systemctl", *_]:
+                return ""
+            case ["docker", "image", "ls", *_]:
+                return self.images
+            case ["docker", "image", "rm", *_] | ["docker", "pull" | "build", *_]:
+                return ""
             case ["docker", *_]:
                 return "29.1.3\n"
             case ["ip", "-j", "route", "show", "default"]:
@@ -87,7 +108,33 @@ class FakeSystem(install.System):
 
     @override
     def read_env_file(self, path: Path) -> dict[str, str] | None:
+        if self.files:
+            return super().read_env_file(path)
         return None if self.env_file is None else install.parse_env_file(self.env_file)
+
+    @override
+    def succeeds(self, args: Sequence[str]) -> bool:
+        command = " ".join(args).removeprefix("/usr/bin/")
+        self.commands.append(command)
+        match command.split():
+            case ["systemctl", "is-active", *_]:
+                return self.active
+            case ["docker", "image", "inspect", image]:
+                return image in self.local_images
+            case _:
+                raise AssertionError(command)
+
+    @override
+    def which(self, command: str) -> str | None:
+        return f"/usr/bin/{command}"
+
+    @override
+    def is_root(self) -> bool:
+        return self.root
+
+    @override
+    def chown(self, path: Path, uid: int, gid: int) -> None:
+        self.chowned.append((path, uid, gid))
 
     @override
     def arp_probe(
@@ -423,8 +470,8 @@ def test_dry_run_first_install() -> None:
     assert "outside the router's DHCP pool" in stderr
     assert stdout.startswith("# Would write /etc/opt/netrecon/netrecon.env:\n")
     values = env_values(stdout)
-    assert list(values) == list(install.ENV_KEYS)
-    generated = {key: values.pop(key) for key in ("NETRECON_LAN_MAC", "NETRECON_LAN_IP6")}
+    assert list(values) == [*install.ENV_KEYS, install.PASSWORD_KEY]
+    generated = {key: values.pop(key) for key in ("NETRECON_LAN_MAC", "NETRECON_LAN_IP6", install.PASSWORD_KEY)}
     assert values == {
         "NETRECON_IMAGE": f"ghcr.io/skissane/netrecon:sha-{COMMIT}",
         "NETRECON_DATA_DIR": "/var/opt/netrecon/db",
@@ -439,6 +486,7 @@ def test_dry_run_first_install() -> None:
     }
     assert int(generated["NETRECON_LAN_MAC"][:2], 16) & 0x03 == 0x02
     assert ipaddress.IPv6Address(generated["NETRECON_LAN_IP6"]) in ipaddress.IPv6Network("2001:db8:0:1::/64")
+    assert len(generated[install.PASSWORD_KEY]) >= 20
     assert system.probed == list(ipaddress.IPv4Network("192.0.2.200/29"))
     assert "such as a /29" in system.prompts[0]
     assert "outside the router's DHCP pool? [y/N]" in system.prompts[1]
@@ -490,6 +538,26 @@ def test_dry_run_keeps_the_existing_env_file() -> None:
     assert ipaddress.IPv6Address(values["NETRECON_LAN_IP6"]) in ipaddress.IPv6Network("2001:db8:0:1::/64")
     assert system.prompts == []
     assert system.probed == []
+    # The image is always this checkout's, since re-running install.py is the upgrade.
+    assert values["NETRECON_IMAGE"] == f"ghcr.io/skissane/netrecon:sha-{COMMIT}"
+    # The admin user exists already, so there's no initial password to add.
+    assert install.PASSWORD_KEY not in values
+
+
+def test_dry_run_reconfigure_keeps_the_initial_password() -> None:
+    env = existing_env() + f"{install.PASSWORD_KEY}=secret\n"
+    status, stdout, stderr = dry_run(FakeSystem(env_file=env), "--reconfigure", "--yes", "--ip-range=192.0.2.200/29")
+    assert status == 0, stderr
+    assert env_values(stdout)[install.PASSWORD_KEY] == "secret"
+
+
+def test_dry_run_image_flags() -> None:
+    status, stdout, stderr = dry_run(FakeSystem(env_file=existing_env()), "--image=ghcr.io/skissane/netrecon:sha-old")
+    assert status == 0, stderr
+    assert env_values(stdout)["NETRECON_IMAGE"] == "ghcr.io/skissane/netrecon:sha-old"
+    status, stdout, stderr = dry_run(FakeSystem(env_file=existing_env()), "--build")
+    assert status == 0, stderr
+    assert env_values(stdout)["NETRECON_IMAGE"] == f"netrecon:local-{COMMIT}"
 
 
 def test_dry_run_reconfigure() -> None:
@@ -549,13 +617,6 @@ def test_dry_run_errors(system: FakeSystem, args: list[str], message: str) -> No
     assert (status, stdout) == (1, "")
     assert "install.py: error: " in stderr
     assert re.search(message, stderr), stderr
-
-
-def test_only_dry_run_is_implemented() -> None:
-    stderr = io.StringIO()
-    with contextlib.redirect_stderr(stderr):
-        assert install.main([], FakeSystem()) == 1
-    assert "Only --dry-run is implemented" in stderr.getvalue()
 
 
 # --- The real System ----------------------------------------------------------------------------------------------
@@ -646,5 +707,393 @@ def test_build_env_knows_every_key() -> None:
             ip_range=None,
             yes=True,
             dry_run=True,
-            commit=COMMIT,
+            image="netrecon:test",
+            data_dir=Path("/var/opt/netrecon/db"),
         )
+
+
+# --- Compose, the unit and the images -----------------------------------------------------------------------------
+
+COMPOSE = (Path(__file__).resolve().parents[2] / "compose" / "compose.yaml").read_text()
+
+
+def test_required_variables() -> None:
+    assert install.required_variables("a: ${ONE:?set ONE}\nb: ${TWO:-x}\nc: ${THREE:?}\nd: $FOUR\n") == {"ONE", "THREE"}
+    # install.py writes everything compose.yaml can't do without.
+    assert install.required_variables(COMPOSE) <= set(install.ENV_KEYS)
+
+
+def test_render_unit() -> None:
+    unit = install.render_unit("/usr/bin/docker", install.Paths(), install.ENV_FILE)
+    compose = "/usr/bin/docker compose --env-file /etc/opt/netrecon/netrecon.env -f /opt/netrecon/compose.yaml"
+    assert f"ExecStart={compose} up -d --remove-orphans\n" in unit
+    assert f"ExecStop={compose} down\n" in unit
+    for line in ("Type=oneshot", "RemainAfterExit=yes", "After=docker.service network-online.target"):
+        assert f"\n{line}\n" in unit
+    assert unit.endswith("[Install]\nWantedBy=multi-user.target\n")
+
+
+def image_line(reference: str, created: str) -> str:
+    repository, tag = reference.rsplit(":", 1)
+    return json.dumps({"Repository": repository, "Tag": tag, "ID": "0123", "CreatedAt": f"{created} +0000 UTC"})
+
+
+IMAGES = "\n".join(
+    [
+        image_line("ghcr.io/skissane/netrecon:sha-5", "2026-11-29 10:00:00"),
+        image_line("ghcr.io/skissane/netrecon:latest", "2026-11-29 10:00:00"),
+        image_line("netrecon:local-4", "2026-11-28 10:00:00"),
+        image_line("ghcr.io/skissane/netrecon:sha-3", "2026-11-27 10:00:00"),
+        image_line("ghcr.io/skissane/netrecon:sha-2", "2026-11-26 10:00:00"),
+        image_line("netrecon:local-1", "2026-11-25 10:00:00"),
+        image_line("netrecon:latest", "2026-11-24 10:00:00"),
+        image_line("python:3.14-slim", "2026-01-01 10:00:00"),
+        "",
+        json.dumps({"Repository": "<none>", "Tag": "<none>", "ID": "4567", "CreatedAt": "x"}),
+        "",
+    ]
+)
+
+
+def test_parse_images() -> None:
+    images = install.parse_images(IMAGES)
+    assert len(images) == 8
+    assert images[0] == install.Image(
+        "ghcr.io/skissane/netrecon:sha-5", datetime.datetime(2026, 11, 29, 10, tzinfo=datetime.UTC)
+    )
+
+
+def test_images_to_prune() -> None:
+    images = install.parse_images(IMAGES)
+    # Only install.py's own images, and not the three newest of those.
+    assert install.images_to_prune(images, "ghcr.io/skissane/netrecon:sha-5") == [
+        "ghcr.io/skissane/netrecon:sha-2",
+        "netrecon:local-1",
+    ]
+    # Never the one in use, even when it's older (after a rollback).
+    assert install.images_to_prune(reversed(images), "ghcr.io/skissane/netrecon:sha-2") == ["netrecon:local-1"]
+
+
+# --- Installing, upgrading and uninstalling -----------------------------------------------------------------------
+
+
+def paths(root: Path) -> install.Paths:
+    return install.Paths(
+        compose_dir=root / "opt",
+        config_dir=root / "etc",
+        state_dir=root / "var",
+        unit_file=root / "systemd" / "netrecon.service",
+    )
+
+
+def run_main(system: FakeSystem, where: install.Paths, *args: str) -> tuple[int, str, str]:
+    stdout, stderr = io.StringIO(), io.StringIO()
+    with contextlib.redirect_stdout(stdout), contextlib.redirect_stderr(stderr):
+        status = install.main(list(args), system, where)
+    return status, stdout.getvalue(), stderr.getvalue()
+
+
+def mode(path: Path) -> int:
+    return path.stat().st_mode & 0o7777
+
+
+def test_first_install(tmp_path: Path) -> None:
+    where = paths(tmp_path)
+    system = FakeSystem(files=True, answers=["192.0.2.200/29"], images=IMAGES)
+    status, stdout, stderr = run_main(system, where, "--yes")
+    assert status == 0, stderr
+    image = f"ghcr.io/skissane/netrecon:sha-{COMMIT}"
+
+    assert where.compose_file.read_text() == COMPOSE
+    assert mode(where.compose_file) == 0o644
+    assert mode(where.env_file) == 0o600
+    values = install.parse_env_file(where.env_file.read_text())
+    assert values["NETRECON_IMAGE"] == image
+    assert values["NETRECON_DATA_DIR"] == str(where.data_dir)
+    assert values["NETRECON_LAN_IP_RANGE"] == "192.0.2.200/29"
+    password = values[install.PASSWORD_KEY]
+    assert f"Log in as admin with the initial password {password} and change it then." in stdout
+
+    for directory in (where.data_dir, where.data_dir / "backups"):
+        assert mode(directory) == 0o2770
+        assert (directory, 10001, 10001) in system.chowned
+    assert where.unit_file.read_text() == install.render_unit("/usr/bin/docker", where, where.env_file)
+    assert mode(where.unit_file) == 0o644
+
+    assert system.commands[-9:] == [
+        f"docker image inspect {image}",
+        f"docker pull {image}",
+        "systemctl daemon-reload",
+        "systemctl enable --quiet netrecon",
+        "systemctl is-active --quiet netrecon",
+        "systemctl start netrecon",
+        "docker image ls --format {{json .}}",
+        # The listing hasn't the new image in it, so it keeps three more.
+        "docker image rm ghcr.io/skissane/netrecon:sha-2",
+        "docker image rm netrecon:local-1",
+    ]
+    assert "Removed the old image netrecon:local-1" in stdout
+    assert "the web UI is at http://127.0.0.1:8000/" in stdout
+
+
+def upgrade_env(where: install.Paths) -> str:
+    values = {key: f"kept-{key}" for key in install.ENV_KEYS if key != "NETRECON_LAN_IP6"}
+    values["NETRECON_DATA_DIR"] = str(where.data_dir)
+    values["NETRECON_IMAGE"] = "ghcr.io/skissane/netrecon:sha-old"
+    values["NETRECON_WEB_PORT"] = "8001"
+    return install.render_env_file(values)
+
+
+def test_upgrade(tmp_path: Path) -> None:
+    where = paths(tmp_path)
+    where.config_dir.mkdir()
+    where.env_file.write_text(upgrade_env(where))
+    where.data_dir.mkdir(parents=True)
+    database = where.data_dir / "netrecon.sqlite3"
+    database.write_text("")
+    database.chmod(0o640)
+    (where.data_dir / "netrecon.sqlite3-wal").write_text("")
+    image = f"ghcr.io/skissane/netrecon:sha-{COMMIT}"
+    system = FakeSystem(files=True, active=True, local_images=[image])
+    status, stdout, stderr = run_main(system, where)
+    assert status == 0, stderr
+
+    values = install.parse_env_file(where.env_file.read_text())
+    # The new image, and the value the newer compose.yaml needs, but nothing else changed.
+    assert values["NETRECON_IMAGE"] == image
+    assert ipaddress.IPv6Address(values["NETRECON_LAN_IP6"]) in ipaddress.IPv6Network("2001:db8:0:1::/64")
+    assert values["NETRECON_LAN_MAC"] == "kept-NETRECON_LAN_MAC"
+    assert install.PASSWORD_KEY not in values
+    assert "initial password" not in stdout
+    assert mode(database) == 0o660
+    assert f"Made {database} writable by its group" in stdout
+    assert mode(where.data_dir / "netrecon.sqlite3-wal") == 0o660
+    # The image was here already, so it isn't pulled again.
+    assert f"docker pull {image}" not in system.commands
+    assert "systemctl restart netrecon" in system.commands
+    assert "http://127.0.0.1:8001/" in stdout
+
+    # Running it again changes nothing.
+    system = FakeSystem(files=True, active=True, local_images=[image])
+    status, stdout, stderr = run_main(system, where)
+    assert status == 0, stderr
+    assert "netrecon is running already, and nothing has changed" in stdout
+    assert not any(command.startswith(("systemctl restart", "systemctl start")) for command in system.commands)
+
+
+def test_install_with_an_earlier_image(tmp_path: Path) -> None:
+    where = paths(tmp_path)
+    where.config_dir.mkdir()
+    where.env_file.write_text(upgrade_env(where))
+    system = FakeSystem(files=True)
+    status, stdout, stderr = run_main(system, where, "--image=ghcr.io/skissane/netrecon:sha-older")
+    assert status == 0, stderr
+    assert install.parse_env_file(where.env_file.read_text())["NETRECON_IMAGE"] == "ghcr.io/skissane/netrecon:sha-older"
+    assert "docker pull ghcr.io/skissane/netrecon:sha-older" in system.commands
+    assert "systemctl start netrecon" in system.commands
+
+
+def test_install_with_build(tmp_path: Path) -> None:
+    where = paths(tmp_path)
+    where.config_dir.mkdir()
+    where.env_file.write_text(upgrade_env(where))
+    image = f"netrecon:local-{COMMIT}"
+    # Built every time, and restarted even if nothing else changed, since the build may have.
+    for _ in range(2):
+        system = FakeSystem(files=True, active=True, local_images=[image])
+        status, stdout, stderr = run_main(system, where, "--build")
+        assert status == 0, stderr
+        assert f"docker build --build-arg NETRECON_COMMIT_ID={COMMIT} -t {image} {install.REPO_DIR}" in system.commands
+        assert "systemctl restart netrecon" in system.commands
+    assert install.parse_env_file(where.env_file.read_text())["NETRECON_IMAGE"] == image
+
+
+def test_install_when_the_pull_fails(tmp_path: Path) -> None:
+    where = paths(tmp_path)
+    system = FakeSystem(files=True, failing=["docker pull"])
+    status, stdout, stderr = run_main(system, where, "--yes", "--ip-range=192.0.2.200/29")
+    assert status == 1
+    assert "build it here with --build" in stderr
+    # Nothing was written.
+    assert list(tmp_path.iterdir()) == []
+
+
+def test_install_when_the_service_fails(tmp_path: Path) -> None:
+    system = FakeSystem(files=True, failing=["systemctl start"])
+    status, stdout, stderr = run_main(system, paths(tmp_path), "--yes", "--ip-range=192.0.2.200/29")
+    assert status == 1
+    assert "See `journalctl -u netrecon` for why" in stderr
+
+
+def test_install_when_an_old_image_is_in_use(tmp_path: Path) -> None:
+    system = FakeSystem(files=True, images=IMAGES, failing=["docker image rm"])
+    status, stdout, stderr = run_main(system, paths(tmp_path), "--yes", "--ip-range=192.0.2.200/29")
+    assert status == 0, stderr
+    assert system.warnings == [
+        f"Couldn't remove the old image {image}: `docker image rm {image}` failed"
+        for image in ("ghcr.io/skissane/netrecon:sha-2", "netrecon:local-1")
+    ]
+
+
+def test_install_needs_everything_compose_needs(tmp_path: Path) -> None:
+    system = FakeSystem(files=True)
+    with mock.patch.object(install, "required_variables", return_value={"NETRECON_NEW", "NETRECON_IMAGE"}):
+        status, stdout, stderr = run_main(system, paths(tmp_path), "--yes", "--ip-range=192.0.2.200/29")
+    assert status == 1
+    assert "compose.yaml needs NETRECON_NEW, which install.py doesn't set" in stderr
+
+
+def test_install_needs_the_compose_file(tmp_path: Path) -> None:
+    system = FakeSystem(files=True)
+    with mock.patch.object(install, "REPO_DIR", tmp_path / "checkout"):
+        status, stdout, stderr = run_main(system, paths(tmp_path), "--yes", "--ip-range=192.0.2.200/29")
+    assert status == 1
+    assert "There's no compose/compose.yaml" in stderr
+
+
+def test_install_needs_docker_on_the_path(tmp_path: Path) -> None:
+    system = FakeSystem(files=True)
+    with mock.patch.object(system, "which", return_value=None):
+        status, stdout, stderr = run_main(system, paths(tmp_path), "--yes", "--ip-range=192.0.2.200/29")
+    assert status == 1
+    assert "docker isn't on the PATH" in stderr
+
+
+def installed(tmp_path: Path) -> install.Paths:
+    where = paths(tmp_path)
+    for directory in (where.compose_dir, where.config_dir, where.data_dir, where.unit_file.parent):
+        directory.mkdir(parents=True)
+    where.compose_file.write_text(COMPOSE)
+    where.env_file.write_text(upgrade_env(where))
+    (where.data_dir / "netrecon.sqlite3").write_text("")
+    where.unit_file.write_text("[Unit]\n")
+    return where
+
+
+def test_uninstall(tmp_path: Path) -> None:
+    where = installed(tmp_path)
+    system = FakeSystem(files=True)
+    status, stdout, stderr = run_main(system, where, "--uninstall")
+    assert status == 0, stderr
+    assert system.commands == ["systemctl disable --now --quiet netrecon", "systemctl daemon-reload"]
+    assert not where.unit_file.exists()
+    assert not where.compose_dir.exists()
+    assert where.env_file.exists()
+    assert (where.data_dir / "netrecon.sqlite3").exists()
+    assert "--purge removes them" in stdout
+
+
+def test_uninstall_without_the_unit(tmp_path: Path) -> None:
+    where = installed(tmp_path)
+    where.unit_file.unlink()
+    system = FakeSystem(files=True)
+    status, stdout, stderr = run_main(system, where, "--uninstall")
+    assert status == 0, stderr
+    assert system.commands == [
+        f"docker compose --env-file {where.env_file} -f {where.compose_file} down",
+    ]
+    # And again, with nothing left to do.
+    system = FakeSystem(files=True)
+    assert run_main(system, where, "--uninstall")[0] == 0
+    assert system.commands == []
+
+
+def test_purge(tmp_path: Path) -> None:
+    where = installed(tmp_path)
+    system = FakeSystem(files=True, answers=["y"])
+    status, stdout, stderr = run_main(system, where, "--uninstall", "--purge")
+    assert status == 0, stderr
+    assert "deletes netrecon's settings and database" in system.prompts[0]
+    assert sorted(path.name for path in tmp_path.iterdir()) == ["systemd"]
+    assert f"Removed {where.state_dir}" in stdout
+
+
+def test_purge_keeps_a_data_dir_elsewhere(tmp_path: Path) -> None:
+    where = installed(tmp_path)
+    elsewhere = tmp_path / "elsewhere"
+    elsewhere.mkdir()
+    where.env_file.write_text(f"NETRECON_DATA_DIR={elsewhere}\n")
+    system = FakeSystem(files=True)
+    status, stdout, stderr = run_main(system, where, "--uninstall", "--purge", "--yes")
+    assert status == 0, stderr
+    assert system.warnings == [f"Not removing the database directory {elsewhere}, which is outside {where.state_dir}"]
+    assert elsewhere.exists()
+
+
+@pytest.mark.parametrize(
+    ("system", "args", "message"),
+    [
+        (FakeSystem(interactive=False), ["--uninstall", "--purge"], "Confirm --purge with --yes"),
+        (FakeSystem(answers=["n"]), ["--uninstall", "--purge"], "Stopped"),
+        (FakeSystem(), ["--purge"], "--purge goes with --uninstall"),
+        (FakeSystem(), ["--uninstall", "--dry-run"], "--dry-run doesn't go with --uninstall"),
+        (FakeSystem(root=False), [], "run it with sudo"),
+        (FakeSystem(root=False), ["--uninstall"], "run it with sudo"),
+    ],
+)
+def test_install_errors(tmp_path: Path, system: FakeSystem, args: list[str], message: str) -> None:
+    where = installed(tmp_path)
+    status, stdout, stderr = run_main(system, where, *args)
+    assert status == 1
+    assert re.search(message, stderr), stderr
+    assert where.env_file.exists()
+
+
+def test_image_and_build_conflict() -> None:
+    with contextlib.redirect_stderr(io.StringIO()), pytest.raises(SystemExit):
+        install.parse_args(["--image=x", "--build"])
+
+
+# --- The real System's files and commands -------------------------------------------------------------------------
+
+
+def test_system_write_file(tmp_path: Path) -> None:
+    system = install.System()
+    path = tmp_path / "new" / "file"
+    assert system.read_text(path) is None
+    assert system.write_file(path, "one\n", 0o600) is True
+    assert (path.read_text(), mode(path)) == ("one\n", 0o600)
+    assert system.write_file(path, "one\n", 0o600) is False
+    assert system.write_file(path, "one\n", 0o644) is True
+    assert mode(path) == 0o644
+    assert system.write_file(path, "two\n", 0o644) is True
+    assert system.read_text(path) == "two\n"
+    assert [child.name for child in path.parent.iterdir()] == ["file"]
+
+
+def test_system_directories(tmp_path: Path) -> None:
+    system = install.System()
+    directory = tmp_path / "a" / "b"
+    with mock.patch.object(os, "chown") as chown:
+        system.make_dir(directory, 0o2770, owner=(10001, 10001))
+    chown.assert_called_once_with(directory, 10001, 10001)
+    assert mode(directory) == 0o2770
+    system.make_dir(directory, 0o755)
+    assert mode(directory) == 0o755
+    file = directory / "file"
+    assert system.chmod_if_exists(file, 0o660) is False
+    file.write_text("")
+    file.chmod(0o640)
+    assert system.chmod_if_exists(file, 0o660) is True
+    assert system.chmod_if_exists(file, 0o660) is False
+    assert system.exists(file)
+    assert system.remove(file) is True
+    assert system.remove(file) is False
+    assert system.remove(tmp_path / "a") is True
+    assert not system.exists(tmp_path / "a")
+
+
+def test_system_commands() -> None:
+    system = install.System()
+    assert system.succeeds([sys.executable, "-c", ""]) is True
+    assert system.succeeds([sys.executable, "-c", "import sys; sys.exit(1)"]) is False
+    assert system.succeeds(["no-such-command"]) is False
+    assert system.which("no-such-command") is None
+    assert system.is_root() == (os.geteuid() == 0)
+    with mock.patch.object(subprocess, "run", return_value=subprocess.CompletedProcess([], 0)) as run:
+        assert system.run(["true"], show_output=True) == ""
+    run.assert_called_once_with(["true"], capture_output=False, text=True, timeout=60)
+    stdout = io.StringIO()
+    with contextlib.redirect_stdout(stdout):
+        system.say("hello")
+    assert stdout.getvalue() == "hello\n"
