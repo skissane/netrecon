@@ -7,11 +7,22 @@ the open interval while observations keep arriving within a gap of its
 """
 
 import zlib
+from datetime import datetime
 from typing import override
 
+from django.conf import settings
 from django.db import models
+from django.utils import timezone
 
 from netrecon.inventory.addresses import Scope
+
+# Suggestions for Device.category in the admin, alongside the values in use.
+SUGGESTED_CATEGORIES = ("phone", "tablet", "computer", "TV", "speaker", "IoT", "infrastructure")
+
+
+def online_since(now: datetime | None = None) -> datetime:
+    """The earliest ``last_seen`` that still counts as online at ``now``."""
+    return (now or timezone.now()) - settings.NETRECON_ONLINE_WINDOW
 
 
 class Device(models.Model):
@@ -30,6 +41,9 @@ class Device(models.Model):
     @override
     def __str__(self) -> str:
         return self.friendly_name or f"Device {self.pk}"
+
+    def is_online(self, now: datetime | None = None) -> bool:
+        return self.last_seen >= online_since(now)
 
 
 class Interface(models.Model):
