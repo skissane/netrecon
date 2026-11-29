@@ -9,6 +9,7 @@ Nothing here may default to anything specific to a real network (see AGENTS.md).
 import ipaddress
 import os
 import secrets
+from datetime import timedelta
 from pathlib import Path
 
 import django_stubs_ext
@@ -39,6 +40,19 @@ def _env_bool(name: str, default: bool) -> bool:
     if normalized in ("0", "false"):
         return False
     raise ImproperlyConfigured(f"{name} must be 1/true or 0/false, not {value!r}.")
+
+
+def _env_positive_int(name: str, default: int) -> int:
+    value = os.environ.get(name)
+    if value is None or not value.strip():
+        return default
+    try:
+        number = int(value)
+    except ValueError:
+        number = 0
+    if number <= 0:
+        raise ImproperlyConfigured(f"{name} must be a positive whole number, not {value!r}.")
+    return number
 
 
 def _env_list(name: str) -> list[str]:
@@ -121,6 +135,9 @@ NETRECON_LAN_SUBNETS = [
 # The host's own MACs (install.py records them), marked as "self" when seen.
 # The collector's own MAC is added to these at run time.
 NETRECON_HOST_MACS = _env_macs("NETRECON_HOST_MACS")
+
+# A device or interface is online if it was last seen within this long.
+NETRECON_ONLINE_WINDOW = timedelta(minutes=_env_positive_int("NETRECON_ONLINE_WINDOW_MINUTES", 10))
 
 INSTALLED_APPS = [
     # django.contrib.admin, with a custom admin.site (see admin_site.py).
