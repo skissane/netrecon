@@ -22,7 +22,7 @@ def _no_initial_password(monkeypatch: pytest.MonkeyPatch) -> None:
 def test_creates_with_random_password() -> None:
     output = _run()
     password = output.split("with password: ")[1].split()[0]
-    user = User.objects.get(username="admin")
+    user = User.objects.get(username="netadmin")
     assert user.is_superuser and user.check_password(password)
 
 
@@ -31,7 +31,7 @@ def test_creates_with_password_from_env(monkeypatch: pytest.MonkeyPatch) -> None
     monkeypatch.setenv("NETRECON_INITIAL_ADMIN_PASSWORD", " from-env ")
     output = _run()
     assert "from-env" not in output
-    assert User.objects.get(username="admin").check_password("from-env")
+    assert User.objects.get(username="netadmin").check_password("from-env")
 
 
 @pytest.mark.django_db
@@ -40,7 +40,7 @@ def test_creates_with_password_from_file(monkeypatch: pytest.MonkeyPatch, tmp_pa
     path.write_text("from-file\n")
     monkeypatch.setenv("NETRECON_INITIAL_ADMIN_PASSWORD_FILE", str(path))
     assert str(path) in _run()
-    assert User.objects.get(username="admin").check_password("from-file")
+    assert User.objects.get(username="netadmin").check_password("from-file")
 
 
 @pytest.mark.django_db
@@ -51,14 +51,14 @@ def test_empty_or_missing_file_means_random_password(monkeypatch: pytest.MonkeyP
 
 @pytest.mark.django_db
 def test_repairs_existing_user_and_keeps_password() -> None:
-    User.objects.create_user(username="admin", password="kept", is_active=False)
+    User.objects.create_user(username="netadmin", password="kept", is_active=False)
     assert "Repaired" in _run()
-    user = User.objects.get(username="admin")
+    user = User.objects.get(username="netadmin")
     assert user.is_active and user.is_staff and user.is_superuser
     assert user.check_password("kept")
 
 
 @pytest.mark.django_db
 def test_leaves_healthy_superuser_alone() -> None:
-    User.objects.create_superuser(username="admin", password="kept")
+    User.objects.create_superuser(username="netadmin", password="kept")
     assert _run() == ""

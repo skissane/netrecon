@@ -36,7 +36,7 @@ sudo ./install/install.py
 It detects the LAN interface, its subnets and gateway, asks for the collector's address (or takes `--ip-range`), and checks that nothing answers ARP on it.
 Give a single address, which install.py stores as a /32, or a CIDR block, in which Docker gives the collector the first free address.
 Then it writes the settings to `/etc/opt/netrecon/netrecon.env`, copies `compose/compose.yaml` to `/opt/netrecon/`, creates the database directory `/var/opt/netrecon/db`, pulls the image built from the checkout's commit, and starts the `netrecon` systemd service.
-On the first install it prints the `admin` user's initial password, once: change it after you first log in.
+On the first install it prints the `netadmin` user's initial password, once: change it after you first log in.
 `sudo ./install/install.py --dry-run` prints the settings it would write and changes nothing, and `--help` lists the other options.
 
 The image comes from GitHub's container registry, tagged with the commit (`sha-<commit>`), so CI must have built it first.
@@ -86,7 +86,7 @@ just sync
 just run
 ```
 
-`just run` migrates a local database in the repository root, creates an `admin` superuser (printing its password the first time), and starts the development server.
+`just run` migrates a local database in the repository root, creates a `netadmin` superuser (printing its password the first time), and starts the development server.
 `just ci` runs everything CI runs, and `just --list` shows the other recipes.
 
 ## Licence
