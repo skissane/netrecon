@@ -21,11 +21,13 @@ x-hardening: &hardening
     driver: ${NETRECON_LOG_DRIVER:-journald}
 
 services:
-  # Runs once on every `up`, before the other two start.
+  # Runs once on every `up`, before the other two start. Backs the database up
+  # to /data/backups if migrations are pending, migrates, and makes sure the
+  # admin superuser exists.
   migrate:
     <<: *hardening
     user: "10001:10001"
-    command: ["sh", "-c", "umask 007 && python manage.py migrate --noinput && python manage.py ensure_superuser"]
+    command: ["python", "manage.py", "migrate_with_backup"]
     environment:
       <<: *environment
       NETRECON_INITIAL_ADMIN_PASSWORD: ${NETRECON_INITIAL_ADMIN_PASSWORD:-}

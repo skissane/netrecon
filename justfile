@@ -78,7 +78,7 @@ docker-smoke:
     name=netrecon-smoke
     docker rm -f "$name" >/dev/null 2>&1 || true
     docker run -d --name "$name" -p 127.0.0.1::8000 netrecon \
-      sh -c 'python manage.py migrate --noinput && exec gunicorn netrecon.wsgi --bind 0.0.0.0:8000 --worker-tmp-dir /dev/shm --no-control-socket' >/dev/null
+      sh -c 'python manage.py migrate_with_backup && exec gunicorn netrecon.wsgi --bind 0.0.0.0:8000 --worker-tmp-dir /dev/shm --no-control-socket' >/dev/null
     trap 'status=$?; [ "$status" -eq 0 ] || { docker logs "$name"; docker inspect -f "{{{{json .State}}" "$name"; }; docker rm -f "$name" >/dev/null' EXIT
     url="http://$(docker port "$name" 8000/tcp | head -n 1)/healthz/"
     i=0
