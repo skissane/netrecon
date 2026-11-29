@@ -79,3 +79,25 @@ def test_wsgi_application() -> None:
         assert os.umask(0o022) == 0o007
     finally:
         os.umask(previous)
+
+
+def test_env_network(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("NETRECON_TEST_NET", " 2001:db8:0:1::/64 ")
+    assert str(settings._env_network("NETRECON_TEST_NET")) == "2001:db8:0:1::/64"
+    monkeypatch.setenv("NETRECON_TEST_NET", "")
+    assert settings._env_network("NETRECON_TEST_NET") is None
+
+
+@pytest.mark.parametrize("value", ["192.0.2.1/24", "nonsense"])
+def test_env_network_invalid(monkeypatch: pytest.MonkeyPatch, value: str) -> None:
+    monkeypatch.setenv("NETRECON_TEST_NET", value)
+    with pytest.raises(ImproperlyConfigured, match="NETRECON_TEST_NET must be a network"):
+        settings._env_network("NETRECON_TEST_NET")
+
+
+def test_env_macs(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("NETRECON_TEST_MACS", "02:00:5E:00:00:01, 02-00-5e-00-00-02")
+    assert settings._env_macs("NETRECON_TEST_MACS") == {"02:00:5e:00:00:01", "02:00:5e:00:00:02"}
+    monkeypatch.setenv("NETRECON_TEST_MACS", "02:00:5e:00:00:01,nonsense")
+    with pytest.raises(ImproperlyConfigured, match="NETRECON_TEST_MACS must be"):
+        settings._env_macs("NETRECON_TEST_MACS")

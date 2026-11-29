@@ -1,2 +1,165 @@
-"""The inventory's models: Device, Interface, AddressSighting, Fact and so on,
-as PLAN.md section 5 describes. Not written yet (see the GitHub issues)."""
+"""The inventory's models, as PLAN.md section 5 describes.
+
+A Device is one real-world thing; it has one or more Interfaces (MACs). Address
+sightings and facts hang off an Interface and are intervals: ingest extends
+the open interval while observations keep arriving within a gap of its
+``last_seen``, and starts a new row otherwise. All times are UTC.
+"""
+
+import zlib
+from typing import override
+
+from django.db import models
+
+from netrecon.inventory.addresses import Scope
+
+
+class Device(models.Model):
+    """One real-world thing, which may have several interfaces (or several
+    randomised MACs, once they're merged)."""
+
+    friendly_name = models.CharField(max_length=200, blank=True)
+    owner = models.CharField(max_length=200, blank=True)
+    category = models.CharField(max_length=100, blank=True)
+    notes = models.TextField(blank=True)
+    ignored = models.BooleanField(default=False)
+    # Cached from the device's interfaces.
+    first_seen = models.DateTimeField()
+    last_seen = models.DateTimeField(db_index=True)
+
+    @override
+    def __str__(self) -> str:
+        return self.friendly_name or f"Device {self.pk}"
+
+
+class Interface(models.Model):
+    """A MAC address. Every new MAC gets a Device of its own."""
+
+    # Six lowercase, colon-separated octets (see addresses.normalize_mac).
+    mac = models.CharField(max_length=17, unique=True)
+    device = models.ForeignKey(Device, on_delete=models.CASCADE, related_name="interfaces")
+    vendor = models.CharField(max_length=200, blank=True)
+    # Set means the MAC is probably randomised.
+    locally_administered = models.BooleanField(default=False)
+    # The collector's own interface, or one of the host's.
+    is_self = models.BooleanField(default=False)
+    first_seen = models.DateTimeField()
+    last_seen = models.DateTimeField(db_index=True)
+
+    @override
+    def __str__(self) -> str:
+        return self.mac
+
+
+class AddressSighting(models.Model):
+    """An interval during which an interface had an address."""
+
+    class Family(models.IntegerChoices):
+        IPV4 = 4, "IPv4"
+        IPV6 = 6, "IPv6"
+
+    class AddressScope(models.TextChoices):
+        GLOBAL = Scope.GLOBAL, "Global"
+        LINK_LOCAL = Scope.LINK_LOCAL, "Link-local"
+        ULA = Scope.ULA, "Unique local"
+
+    interface = models.ForeignKey(Interface, on_delete=models.CASCADE, related_name="address_sightings")
+    family = models.PositiveSmallIntegerField(choices=Family)
+    address = models.GenericIPAddressField()
+    scope = models.CharField(max_length=10, choices=AddressScope)
+    first_seen = models.DateTimeField()
+    last_seen = models.DateTimeField(db_index=True)
+    # The names of the sources that saw it during the interval, sorted.
+    sources = models.JSONField(default=list)
+
+    class Meta:
+        indexes = [
+            models.Index(fields=["interface", "family"]),
+            models.Index(fields=["interface", "address", "last_seen"]),
+        ]
+
+    @override
+    def __str__(self) -> str:
+        return self.address
+
+
+class Fact(models.Model):
+    """An interval during which a source reported an attribute of an interface,
+    such as a hostname or a model."""
+
+    interface = models.ForeignKey(Interface, on_delete=models.CASCADE, related_name="facts")
+    source = models.CharField(max_length=50)
+    key = models.CharField(max_length=100)
+    value = models.TextField()
+    first_seen = models.DateTimeField()
+    last_seen = models.DateTimeField(db_index=True)
+
+    class Meta:
+        indexes = [models.Index(fields=["interface", "source", "key"])]
+
+    @override
+    def __str__(self) -> str:
+        return f"{self.key}={self.value}"
+
+
+class ScanRun(models.Model):
+    """One run of one discovery source."""
+
+    class Status(models.TextChoices):
+        RUNNING = "running"
+        OK = "ok"
+        FAILED = "failed"
+
+    source = models.CharField(max_length=50)
+    started = models.DateTimeField(db_index=True)
+    finished = models.DateTimeField(null=True, blank=True)
+    status = models.CharField(max_length=10, choices=Status, default=Status.RUNNING)
+    error = models.TextField(blank=True)
+    observation_count = models.PositiveIntegerField(default=0)
+    new_interface_count = models.PositiveIntegerField(default=0)
+    # zlib-compressed UTF-8, kept for debugging and re-parsing.
+    raw_output = models.BinaryField(blank=True, default=b"")
+
+    @override
+    def __str__(self) -> str:
+        return f"{self.source} at {self.started:%Y-%m-%d %H:%M:%S}"
+
+    def set_raw_output(self, text: str) -> None:
+        self.raw_output = zlib.compress(text.encode()) if text else b""
+
+    def get_raw_output(self) -> str:
+        return zlib.decompress(bytes(self.raw_output)).decode() if self.raw_output else ""
+
+
+class Event(models.Model):
+    """Something to tell the user about, until they acknowledge it."""
+
+    class Kind(models.TextChoices):
+        NEW_INTERFACE = "new_interface", "New interface"
+        IPV6_ONLY = "ipv6_only", "IPv6-only interface"
+        PREFIX_MISMATCH = "prefix_mismatch", "IPv6 prefix mismatch"
+        COLLECTOR_ERROR = "collector_error", "Collector error"
+
+    kind = models.CharField(max_length=20, choices=Kind)
+    interface = models.ForeignKey(Interface, on_delete=models.CASCADE, null=True, blank=True, related_name="events")
+    device = models.ForeignKey(Device, on_delete=models.CASCADE, null=True, blank=True, related_name="events")
+    detail = models.TextField(blank=True)
+    created = models.DateTimeField(db_index=True)
+    acknowledged = models.BooleanField(default=False)
+
+    @override
+    def __str__(self) -> str:
+        return f"{self.get_kind_display()} at {self.created:%Y-%m-%d %H:%M:%S}"
+
+
+class CollectorHeartbeat(models.Model):
+    """A single row (pk 1) the collector updates on every pass."""
+
+    last_alive = models.DateTimeField()
+
+    class Meta:
+        constraints = [models.CheckConstraint(condition=models.Q(pk=1), name="single_collector_heartbeat")]
+
+    @override
+    def __str__(self) -> str:
+        return f"Collector last alive at {self.last_alive:%Y-%m-%d %H:%M:%S}"

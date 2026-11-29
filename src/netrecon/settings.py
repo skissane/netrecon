@@ -6,12 +6,15 @@ variables; in a deployment, ``install.py`` writes them to
 Nothing here may default to anything specific to a real network (see AGENTS.md).
 """
 
+import ipaddress
 import os
 import secrets
 from pathlib import Path
 
 import django_stubs_ext
 from django.core.exceptions import ImproperlyConfigured
+
+from netrecon.inventory.addresses import normalize_mac
 
 # Make Django's generic classes (ModelAdmin, ModelForm, ...) subscriptable at
 # runtime, as django-stubs types them. Settings load before any app module.
@@ -90,6 +93,34 @@ ALLOWED_HOSTS = _env_list("NETRECON_ALLOWED_HOSTS") or ["localhost", "127.0.0.1"
 # The commit the image was built from, shown in the admin header.
 NETRECON_COMMIT_ID = os.environ.get("NETRECON_COMMIT_ID", "").strip()
 NETRECON_COMMIT_URL_BASE = "https://github.com/skissane/netrecon/commit/"
+
+
+def _env_network(name: str) -> ipaddress.IPv4Network | ipaddress.IPv6Network | None:
+    value = os.environ.get(name, "").strip()
+    if not value:
+        return None
+    try:
+        return ipaddress.ip_network(value)
+    except ValueError as e:
+        raise ImproperlyConfigured(f"{name} must be a network such as 192.0.2.0/24, not {value!r}.") from e
+
+
+def _env_macs(name: str) -> frozenset[str]:
+    try:
+        return frozenset(normalize_mac(mac) for mac in _env_list(name))
+    except ValueError as e:
+        raise ImproperlyConfigured(f"{name} must be a comma-separated list of MAC addresses: {e}.") from e
+
+
+# The LAN's subnets. The collector finds its LAN interface by looking for an
+# address in one of them, and does no discovery if neither is set.
+NETRECON_LAN_SUBNETS = [
+    subnet for subnet in (_env_network("NETRECON_LAN_SUBNET"), _env_network("NETRECON_LAN_SUBNET6")) if subnet
+]
+
+# The host's own MACs (install.py records them), marked as "self" when seen.
+# The collector's own MAC is added to these at run time.
+NETRECON_HOST_MACS = _env_macs("NETRECON_HOST_MACS")
 
 INSTALLED_APPS = [
     # django.contrib.admin, with a custom admin.site (see admin_site.py).

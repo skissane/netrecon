@@ -1,0 +1,16 @@
+[
+  {"ifindex": 1, "ifname": "lo", "flags": ["LOOPBACK", "UP", "LOWER_UP"], "mtu": 65536, "link_type": "loopback",
+   "address": "00:00:00:00:00:00", "broadcast": "00:00:00:00:00:00",
+   "addr_info": [{"family": "inet", "local": "127.0.0.1", "prefixlen": 8, "scope": "host"},
+                 {"family": "inet6", "local": "::1", "prefixlen": 128, "scope": "host"}]},
+  {"ifindex": 7, "link_index": 8, "ifname": "eth0", "flags": ["BROADCAST", "MULTICAST", "UP", "LOWER_UP"],
+   "mtu": 1500, "link_type": "ether", "address": "02:42:c6:33:64:02", "broadcast": "ff:ff:ff:ff:ff:ff",
+   "link_netnsid": 0,
+   "addr_info": [{"family": "inet", "local": "198.51.100.2", "prefixlen": 24, "scope": "global"}]},
+  {"ifindex": 9, "link_index": 2, "ifname": "eth1", "flags": ["BROADCAST", "MULTICAST", "UP", "LOWER_UP"],
+   "mtu": 1500, "link_type": "ether", "address": "02:00:5E:00:00:F8", "broadcast": "ff:ff:ff:ff:ff:ff",
+   "link_netnsid": 0,
+   "addr_info": [{"family": "inet", "local": "192.0.2.248", "prefixlen": 24, "scope": "global"},
+                 {"family": "inet6", "local": "2001:db8:0:1::f8", "prefixlen": 64, "scope": "global"},
+                 {"family": "inet6", "local": "fe80::f8", "prefixlen": 64, "scope": "link"}]}
+]

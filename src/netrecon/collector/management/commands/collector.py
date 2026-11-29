@@ -19,7 +19,7 @@ class Command(BaseCommand):
     @override
     def handle(self, *args: Any, **options: Any) -> None:
         if options["once"]:
-            runner.run_once()
+            runner.run_once(options["interval"])
             return
         stop = threading.Event()
         runner.stop_on_signals(stop)
