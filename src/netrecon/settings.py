@@ -142,12 +142,29 @@ NETRECON_ONLINE_WINDOW = timedelta(minutes=_env_positive_int("NETRECON_ONLINE_WI
 
 # How often the collector runs each discovery source (the defaults are the
 # starting values from issue #44, to be tuned once Phase 1 runs on a host).
-# arp-scan (#12) and the IPv6 sweep (#14) will add theirs here.
 NETRECON_NEIGH_INTERVAL = timedelta(seconds=_env_positive_int("NETRECON_NEIGH_INTERVAL_SECONDS", 60))
+NETRECON_ARP_SCAN_INTERVAL = timedelta(seconds=_env_positive_int("NETRECON_ARP_SCAN_INTERVAL_SECONDS", 300))
+NETRECON_IPV6_SWEEP_INTERVAL = timedelta(seconds=_env_positive_int("NETRECON_IPV6_SWEEP_INTERVAL_SECONDS", 300))
 
 # An address sighting stays open while a source keeps seeing the address within
 # this many of its intervals (PLAN.md section 5's GAP).
 NETRECON_GAP_INTERVALS = _env_positive_int("NETRECON_GAP_INTERVALS", 3)
+
+# The collector's own global IPv6 address on the LAN, which the IPv6 sweep also
+# pings from. Unset, the sweep uses the LAN interface's first global IPv6 address.
+
+
+def _env_ipv6_address(name: str) -> ipaddress.IPv6Address | None:
+    value = os.environ.get(name, "").strip()
+    if not value:
+        return None
+    try:
+        return ipaddress.IPv6Address(value)
+    except ValueError as e:
+        raise ImproperlyConfigured(f"{name} must be an IPv6 address such as 2001:db8::1, not {value!r}.") from e
+
+
+NETRECON_LAN_IP6 = _env_ipv6_address("NETRECON_LAN_IP6")
 
 INSTALLED_APPS = [
     # django.contrib.admin, with a custom admin.site (see admin_site.py).

@@ -67,7 +67,12 @@ services:
       # between sightings of an address before a new sighting starts. Unset,
       # the collector uses its defaults (see settings.py).
       NETRECON_NEIGH_INTERVAL_SECONDS: ${NETRECON_NEIGH_INTERVAL_SECONDS:-}
+      NETRECON_ARP_SCAN_INTERVAL_SECONDS: ${NETRECON_ARP_SCAN_INTERVAL_SECONDS:-}
+      NETRECON_IPV6_SWEEP_INTERVAL_SECONDS: ${NETRECON_IPV6_SWEEP_INTERVAL_SECONDS:-}
       NETRECON_GAP_INTERVALS: ${NETRECON_GAP_INTERVALS:-}
+      # The collector's fixed IPv6 address (below), which the IPv6 sweep also
+      # pings from.
+      NETRECON_LAN_IP6: ${NETRECON_LAN_IP6:?set NETRECON_LAN_IP6}
     networks:
       default: {}
       lan:
