@@ -149,6 +149,24 @@ NETRECON_NEIGH_INTERVAL = timedelta(seconds=_env_positive_int("NETRECON_NEIGH_IN
 # this many of its intervals (PLAN.md section 5's GAP).
 NETRECON_GAP_INTERVALS = _env_positive_int("NETRECON_GAP_INTERVALS", 3)
 
+# How often the collector pings all IPv6 nodes on the LAN (issue #14), and the
+# collector's own global IPv6 address there, which the sweep pings from as well.
+# Unset, the sweep uses the LAN interface's first global IPv6 address.
+NETRECON_IPV6_SWEEP_INTERVAL = timedelta(seconds=_env_positive_int("NETRECON_IPV6_SWEEP_INTERVAL_SECONDS", 300))
+
+
+def _env_ipv6_address(name: str) -> ipaddress.IPv6Address | None:
+    value = os.environ.get(name, "").strip()
+    if not value:
+        return None
+    try:
+        return ipaddress.IPv6Address(value)
+    except ValueError as e:
+        raise ImproperlyConfigured(f"{name} must be an IPv6 address such as 2001:db8::1, not {value!r}.") from e
+
+
+NETRECON_LAN_IP6 = _env_ipv6_address("NETRECON_LAN_IP6")
+
 INSTALLED_APPS = [
     # django.contrib.admin, with a custom admin.site (see admin_site.py).
     "netrecon.apps.NetreconAdminConfig",

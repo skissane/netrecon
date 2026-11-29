@@ -74,3 +74,7 @@ def test_run_tool_missing() -> None:
 def test_run_tool_timeout() -> None:
     with pytest.raises(tools.ToolError, match="timed out"):
         tools.run_tool(["sleep", "5"], timeout=0.1)
+
+
+def test_run_tool_accepts_other_statuses() -> None:
+    assert tools.run_tool(["sh", "-c", "echo partial; exit 1"], timeout=10, ok_returncodes=(0, 1)) == "partial\n"

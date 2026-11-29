@@ -114,3 +114,17 @@ def test_env_positive_int(monkeypatch: pytest.MonkeyPatch) -> None:
         monkeypatch.setenv("NETRECON_TEST_INT", bad)
         with pytest.raises(ImproperlyConfigured, match="positive whole number"):
             settings._env_positive_int("NETRECON_TEST_INT", 10)
+
+
+def test_env_ipv6_address(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("NETRECON_TEST_IP6", " 2001:db8:0:1::f8 ")
+    assert str(settings._env_ipv6_address("NETRECON_TEST_IP6")) == "2001:db8:0:1::f8"
+    monkeypatch.setenv("NETRECON_TEST_IP6", "")
+    assert settings._env_ipv6_address("NETRECON_TEST_IP6") is None
+
+
+@pytest.mark.parametrize("value", ["192.0.2.1", "2001:db8::/64", "nonsense"])
+def test_env_ipv6_address_invalid(monkeypatch: pytest.MonkeyPatch, value: str) -> None:
+    monkeypatch.setenv("NETRECON_TEST_IP6", value)
+    with pytest.raises(ImproperlyConfigured, match="NETRECON_TEST_IP6 must be an IPv6 address"):
+        settings._env_ipv6_address("NETRECON_TEST_IP6")
