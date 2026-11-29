@@ -2,8 +2,11 @@
 """Install netrecon on this host (PLAN.md section 9).
 
 Run it as ``sudo ./install/install.py`` from a checkout of the repository.
-So far it only detects the network and, with ``--dry-run``, prints the env file
-it would write; writing files and starting the service come next (issue #18).
+It detects the network, writes the env file, the Compose file and the systemd
+unit, creates the data directories, gets the image and starts the service.
+Running it again after ``git pull`` is the upgrade; ``--dry-run`` prints the
+env file it would write and changes nothing, and ``--uninstall`` (with
+``--purge``) removes it again.
 
 It uses only the standard library and runs on the host's own Python, so it must
 keep working on Python 3.12 (Ubuntu 24.04's): ruff checks it against 3.12.
@@ -14,22 +17,57 @@ import dataclasses
 import ipaddress
 import json
 import os
+import re
 import secrets
 import select
+import shutil
 import socket
 import struct
 import subprocess
 import sys
 import time
 from collections.abc import Callable, Iterable, Mapping, Sequence
+from datetime import datetime
 from pathlib import Path
 from typing import Any
 
 REPO_DIR = Path(__file__).resolve().parent.parent
-ENV_FILE = Path("/etc/opt/netrecon/netrecon.env")
-DATA_DIR = "/var/opt/netrecon/db"
 IMAGE_REPOSITORY = "ghcr.io/skissane/netrecon"
+# What --build tags its images as, followed by ``:local-<commit>``.
+LOCAL_IMAGE_REPOSITORY = "netrecon"
 WEB_PORT = 8000
+SERVICE = "netrecon"
+# The netrecon user and group inside the image (see the Dockerfile).
+APP_UID = 10001
+APP_GID = 10001
+# How many of netrecon's images to keep when pruning older ones.
+IMAGES_KEPT = 3
+DATABASE_NAME = "netrecon.sqlite3"
+
+
+@dataclasses.dataclass(frozen=True)
+class Paths:
+    """Where install.py puts things on the host (PLAN.md section 3); tests point them somewhere else."""
+
+    compose_dir: Path = Path("/opt/netrecon")
+    config_dir: Path = Path("/etc/opt/netrecon")
+    state_dir: Path = Path("/var/opt/netrecon")
+    unit_file: Path = Path(f"/etc/systemd/system/{SERVICE}.service")
+
+    @property
+    def compose_file(self) -> Path:
+        return self.compose_dir / "compose.yaml"
+
+    @property
+    def env_file(self) -> Path:
+        return self.config_dir / "netrecon.env"
+
+    @property
+    def data_dir(self) -> Path:
+        return self.state_dir / "db"
+
+
+ENV_FILE = Paths().env_file
 
 # The env file's keys, in the order install.py writes them.
 ENV_KEYS = (
@@ -46,6 +84,9 @@ ENV_KEYS = (
     "NETRECON_LAN_IP6",
     "NETRECON_HOST_MACS",
 )
+
+# Written on first install only, since the migrate service uses it only to create the admin user.
+PASSWORD_KEY = "NETRECON_INITIAL_ADMIN_PASSWORD"
 
 # Probing more addresses than this for ARP replies would take too long, and a
 # range this big is almost certainly a mistake.
@@ -229,11 +270,16 @@ def detect_network(link: Link, route: Route | None, overrides: Overrides) -> Net
 
 
 def parse_ip_range(text: str, network: Network) -> ipaddress.IPv4Network:
-    """Check the collector's IP range (CIDR) fits the LAN and holds none of its known addresses."""
+    """Check the collector's IP range (CIDR, or one address as a /32) fits the LAN and holds no address in use.
+
+    Docker gives the collector the first free address in the range, so a /32 pins it to that address.
+    """
     try:
         ip_range = ipaddress.IPv4Network(text.strip())
     except ValueError as error:
-        raise InstallError(f"{text.strip()!r} isn't an IPv4 range in CIDR form, such as a /29: {error}") from None
+        raise InstallError(
+            f"{text.strip()!r} isn't an IPv4 address or range in CIDR form, such as a /32: {error}"
+        ) from None
     if not ip_range.subnet_of(network.subnet) or ip_range == network.subnet:
         raise InstallError(f"The IP range {ip_range} must be a smaller block inside the subnet {network.subnet}")
     if ip_range.num_addresses > MAX_RANGE_ADDRESSES:
@@ -365,8 +411,9 @@ def render_env_file(values: Mapping[str, str]) -> str:
         "# netrecon's settings for this host, written by install.py.",
         "# Kept on later runs unless install.py is given --reconfigure; see compose/example.env.",
     ]
-    known = [key for key in ENV_KEYS if key in values]
-    extra = sorted(key for key in values if key not in ENV_KEYS)
+    ordered = (*ENV_KEYS, PASSWORD_KEY)
+    known = [key for key in ordered if key in values]
+    extra = sorted(key for key in values if key not in ordered)
     lines.extend(f"{key}={values[key]}" for key in [*known, *extra])
     return "\n".join(lines) + "\n"
 
@@ -379,24 +426,117 @@ def time_zone_from_localtime(target: str) -> str | None:
     return target.split(marker, 1)[1].removeprefix("posix/") or None
 
 
+def required_variables(compose: str) -> set[str]:
+    """The variables a Compose file can't do without: those it uses as ``${NAME:?message}``."""
+    return set(re.findall(r"\$\{(\w+):\?", compose))
+
+
+# --- The systemd unit and the images ------------------------------------------------------------------------------
+
+
+def compose_command(docker: str, paths: Paths, env_file: Path) -> list[str]:
+    """The start of every ``docker compose`` command for the installed stack."""
+    return [docker, "compose", "--env-file", str(env_file), "-f", str(paths.compose_file)]
+
+
+def render_unit(docker: str, paths: Paths, env_file: Path) -> str:
+    """The systemd unit that starts the Compose stack at boot and stops it at shutdown."""
+    compose = " ".join(compose_command(docker, paths, env_file))
+    return f"""# Written by netrecon's install.py; it's replaced on every run.
+[Unit]
+Description=netrecon home network reconnaissance
+Requires=docker.service
+Wants=network-online.target
+After=docker.service network-online.target
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+WorkingDirectory={paths.compose_dir}
+ExecStart={compose} up -d --remove-orphans
+ExecStop={compose} down
+
+[Install]
+WantedBy=multi-user.target
+"""
+
+
+@dataclasses.dataclass(frozen=True)
+class Image:
+    """One line of ``docker image ls --format '{{json .}}'``."""
+
+    reference: str
+    created: datetime
+
+
+def parse_images(text: str) -> list[Image]:
+    """Parse ``docker image ls --format '{{json .}}'`` output, skipping untagged images."""
+    images = []
+    for line in text.splitlines():
+        if not line.strip():
+            continue
+        entry: dict[str, Any] = json.loads(line)
+        repository, tag = entry.get("Repository", ""), entry.get("Tag", "")
+        if "<none>" in (repository, tag):
+            continue
+        # Such as "2026-11-29 10:00:00 +0000 UTC": the zone's name at the end is redundant.
+        created = datetime.strptime(entry["CreatedAt"].rsplit(" ", 1)[0], "%Y-%m-%d %H:%M:%S %z")
+        images.append(Image(f"{repository}:{tag}", created))
+    return images
+
+
+def is_netrecon_image(reference: str) -> bool:
+    """Whether install.py pulled or built the image: a ``sha-`` tag from GHCR or a ``local-`` one from --build."""
+    repository, _, tag = reference.rpartition(":")
+    return (repository == IMAGE_REPOSITORY and tag.startswith("sha-")) or (
+        repository == LOCAL_IMAGE_REPOSITORY and tag.startswith("local-")
+    )
+
+
+def images_to_prune(images: Iterable[Image], current: str, keep: int = IMAGES_KEPT) -> list[str]:
+    """netrecon's images other than the ``keep`` newest, never including the one in use."""
+    ours = sorted(
+        (image for image in images if is_netrecon_image(image.reference)), key=lambda image: image.created, reverse=True
+    )
+    return [image.reference for image in ours[keep:] if image.reference != current]
+
+
 # --- Talking to the host ------------------------------------------------------------------------------------------
 
 
 class System:
     """Everything install.py reads from or does to the host, so tests can replace it."""
 
-    def run(self, args: Sequence[str]) -> str:
-        """Run a command and return its output, raising InstallError if it can't run or fails."""
+    def run(self, args: Sequence[str], *, timeout: float = 60, show_output: bool = False) -> str:
+        """Run a command and return its output, raising InstallError if it can't run or fails.
+
+        With ``show_output``, the command writes to the terminal instead (for progress, such as a pull's), and
+        this returns "".
+        """
+        capture = not show_output
         try:
-            result = subprocess.run(list(args), capture_output=True, text=True, timeout=60)
+            result = subprocess.run(list(args), capture_output=capture, text=True, timeout=timeout)
         except FileNotFoundError:
             raise InstallError(f"{args[0]} isn't installed") from None
         except subprocess.TimeoutExpired:
             raise InstallError(f"`{' '.join(args)}` took too long") from None
         if result.returncode != 0:
-            detail = result.stderr.strip() or f"exit status {result.returncode}"
+            detail = (result.stderr or "").strip() or f"exit status {result.returncode}"
             raise InstallError(f"`{' '.join(args)}` failed: {detail}")
-        return result.stdout
+        return result.stdout or ""
+
+    def succeeds(self, args: Sequence[str]) -> bool:
+        """Whether a command runs and exits with status 0, such as ``systemctl is-active``."""
+        try:
+            return subprocess.run(list(args), capture_output=True, timeout=60).returncode == 0
+        except (OSError, subprocess.TimeoutExpired):
+            return False
+
+    def which(self, command: str) -> str | None:
+        return shutil.which(command)
+
+    def is_root(self) -> bool:
+        return os.geteuid() == 0
 
     def is_wireless(self, interface: str) -> bool:
         return Path("/sys/class/net", interface, "wireless").exists()
@@ -439,6 +579,69 @@ class System:
     def warn(self, message: str) -> None:
         print(f"install.py: warning: {message}", file=sys.stderr)
 
+    def say(self, message: str) -> None:
+        print(message, flush=True)
+
+    # Files and directories. Tests use these as they are, on a temporary directory, except for chown.
+
+    def read_text(self, path: Path) -> str | None:
+        try:
+            return path.read_text()
+        except FileNotFoundError:
+            return None
+
+    def write_file(self, path: Path, text: str, mode: int) -> bool:
+        """Write ``text`` to ``path`` with ``mode`` (atomically, by renaming), unless it's there already.
+
+        Returns whether anything changed.
+        """
+        if self.read_text(path) == text and (path.stat().st_mode & 0o7777) == mode:
+            return False
+        path.parent.mkdir(parents=True, exist_ok=True)
+        temporary = path.with_name(f".{path.name}.tmp")
+        fd = os.open(temporary, os.O_CREAT | os.O_TRUNC | os.O_WRONLY, mode)
+        with os.fdopen(fd, "w") as file:
+            file.write(text)
+        os.chmod(temporary, mode)
+        os.replace(temporary, path)
+        return True
+
+    def make_dir(self, path: Path, mode: int, owner: tuple[int, int] | None = None) -> None:
+        """Create ``path`` if it's missing, and set its owner and mode (with no umask) either way."""
+        path.mkdir(parents=True, exist_ok=True)
+        if owner is not None:
+            # Before the mode, so changing the owner can't clear the setgid bit.
+            self.chown(path, *owner)
+        os.chmod(path, mode)
+
+    def chown(self, path: Path, uid: int, gid: int) -> None:
+        os.chown(path, uid, gid)
+
+    def chmod_if_exists(self, path: Path, mode: int) -> bool:
+        """Set ``path``'s mode if it exists and has another, returning whether it did."""
+        try:
+            current = path.stat().st_mode & 0o7777
+        except FileNotFoundError:
+            return False
+        if current == mode:
+            return False
+        os.chmod(path, mode)
+        return True
+
+    def exists(self, path: Path) -> bool:
+        return path.exists()
+
+    def remove(self, path: Path) -> bool:
+        """Remove a file or a whole directory, returning whether there was one."""
+        if path.is_dir() and not path.is_symlink():
+            shutil.rmtree(path)
+            return True
+        try:
+            path.unlink()
+        except FileNotFoundError:
+            return False
+        return True
+
 
 # --- Putting it together ------------------------------------------------------------------------------------------
 
@@ -472,11 +675,11 @@ def choose_ip_range(
         if not system.interactive():
             raise InstallError("Give the collector's IP range with --ip-range (there's no terminal to ask on)")
         print(
-            "The collector needs a small block of addresses for its own, outside the router's DHCP pool.\n"
+            "The collector needs an address of its own, outside the router's DHCP pool and unused by any device.\n"
             "install.py can't see the router's settings, so check them for the pool's range first.",
             file=sys.stderr,
         )
-        hint = f" [{previous}]" if previous else f" (a block inside {network.subnet}, such as a /29)"
+        hint = f" [{previous}]" if previous else f" (an address in {network.subnet}, or a /32)"
         given = system.ask(f"IP range for the collector{hint}: ").strip() or previous
         if not given:
             raise InstallError("No IP range given")
@@ -504,6 +707,11 @@ def choose_ip_range(
     return ip_range
 
 
+def generate_password() -> str:
+    """The admin user's initial password."""
+    return secrets.token_urlsafe(16)
+
+
 def build_env(
     system: System,
     network: Network,
@@ -513,22 +721,28 @@ def build_env(
     ip_range: str | None,
     yes: bool,
     dry_run: bool,
-    commit: str,
+    image: str,
+    data_dir: Path,
 ) -> dict[str, str]:
     """The env file's values.
 
     An existing env file is kept, with only the values it's missing filled in, unless ``reconfigure`` is set.
+    The image is always the one this run installs, since re-running install.py is the upgrade.
+    The admin user's initial password is generated on first install only: after that the user exists already.
     """
     previous = existing or {}
     values = dict(previous) if existing is not None and not reconfigure else {}
+    values["NETRECON_IMAGE"] = image
+    if existing is None:
+        values[PASSWORD_KEY] = generate_password()
+    elif PASSWORD_KEY in previous:
+        values[PASSWORD_KEY] = previous[PASSWORD_KEY]
     for key in ENV_KEYS:
         if key in values:
             continue
         match key:
-            case "NETRECON_IMAGE":
-                values[key] = f"{IMAGE_REPOSITORY}:sha-{commit}"
             case "NETRECON_DATA_DIR":
-                values[key] = DATA_DIR
+                values[key] = str(data_dir)
             case "NETRECON_TIME_ZONE":
                 zone = system.time_zone()
                 if zone is None:
@@ -561,7 +775,7 @@ def build_env(
 def parse_args(argv: Sequence[str]) -> argparse.Namespace:
     parser = argparse.ArgumentParser(
         prog="install.py",
-        description="Install netrecon on this host. So far only --dry-run is implemented.",
+        description="Install or upgrade netrecon on this host, or with --uninstall remove it.",
     )
     parser.add_argument("--dry-run", action="store_true", help="print the env file it would write, and change nothing")
     parser.add_argument("--yes", action="store_true", help="don't ask for confirmation")
@@ -577,21 +791,44 @@ def parse_args(argv: Sequence[str]) -> argparse.Namespace:
         help="the collector's IPv4 range in CIDR form, outside the router's DHCP pool (asked for if not given)",
     )
     parser.add_argument("--ipv6-prefix", help="the LAN's IPv6 /64 (default: from the interface's global address)")
-    parser.add_argument("--env-file", type=Path, default=ENV_FILE, help=f"the env file (default: {ENV_FILE})")
+    image = parser.add_mutually_exclusive_group()
+    image.add_argument(
+        "--image",
+        help=f"the image to run (default: {IMAGE_REPOSITORY}:sha-<the checkout's commit>), such as an earlier one",
+    )
+    image.add_argument(
+        "--build",
+        action="store_true",
+        help=f"build the image from the checkout, as {LOCAL_IMAGE_REPOSITORY}:local-<commit>, instead of pulling it",
+    )
+    parser.add_argument("--uninstall", action="store_true", help="stop and remove the service and /opt/netrecon")
+    parser.add_argument(
+        "--purge",
+        action="store_true",
+        help="with --uninstall, also delete the settings and the database (/etc/opt/netrecon and /var/opt/netrecon)",
+    )
+    parser.add_argument("--env-file", type=Path, help=f"the env file (default: {ENV_FILE})")
     return parser.parse_args(argv)
 
 
-def run(args: argparse.Namespace, system: System) -> str:
-    """Do what the arguments ask, returning the env file's text."""
-    if not args.dry_run:
-        raise InstallError("Only --dry-run is implemented so far: installing comes with issue #18")
-    existing = system.read_env_file(args.env_file)
+@dataclasses.dataclass(frozen=True)
+class Settings:
+    """What a run works out before it changes anything."""
+
+    values: dict[str, str]
+    first_install: bool
+    commit: str
+
+
+def settle(args: argparse.Namespace, system: System, paths: Paths, env_file: Path) -> Settings:
+    """Check the arguments and the host, and work out the env file's values."""
+    existing = system.read_env_file(env_file)
     overridden = [flag for flag in ("interface", "gateway", "ipv6_prefix") if getattr(args, flag)]
     if existing is not None and "NETRECON_LAN_IP_RANGE" in existing and args.ip_range:
         overridden.append("ip_range")
     if existing is not None and not args.reconfigure and overridden:
         flags = ", ".join("--" + flag.replace("_", "-") for flag in overridden)
-        raise InstallError(f"{args.env_file} already exists, so {flags} need --reconfigure too")
+        raise InstallError(f"{env_file} already exists, so {flags} need --reconfigure too")
     try:
         gateway = ipaddress.IPv4Address(args.gateway) if args.gateway else None
     except ValueError as error:
@@ -604,6 +841,12 @@ def run(args: argparse.Namespace, system: System) -> str:
     preflight(system)
     network = find_network(system, overrides)
     commit = system.run(["git", "-C", str(REPO_DIR), "rev-parse", "HEAD"]).strip()
+    if args.image:
+        image = args.image
+    elif args.build:
+        image = f"{LOCAL_IMAGE_REPOSITORY}:local-{commit}"
+    else:
+        image = f"{IMAGE_REPOSITORY}:sha-{commit}"
     values = build_env(
         system,
         network,
@@ -612,20 +855,172 @@ def run(args: argparse.Namespace, system: System) -> str:
         ip_range=args.ip_range,
         yes=args.yes,
         dry_run=args.dry_run,
-        commit=commit,
+        image=image,
+        data_dir=paths.data_dir,
     )
-    return render_env_file(values)
+    return Settings(values=values, first_install=existing is None, commit=commit)
 
 
-def main(argv: Sequence[str] | None = None, system: System | None = None) -> int:
+def find_docker(system: System) -> str:
+    """The docker command's full path, for the systemd unit."""
+    docker = system.which("docker")
+    if docker is None:
+        raise InstallError("docker isn't on the PATH")
+    return docker
+
+
+def get_image(system: System, docker: str, image: str, *, build: bool, commit: str) -> None:
+    """Build the image from the checkout, or pull it unless it's here already (its tag names one commit)."""
+    if build:
+        system.say(f"Building {image} from {REPO_DIR}")
+        system.run(
+            [docker, "build", "--build-arg", f"NETRECON_COMMIT_ID={commit}", "-t", image, str(REPO_DIR)],
+            timeout=3600,
+            show_output=True,
+        )
+        return
+    if system.succeeds([docker, "image", "inspect", image]):
+        return
+    system.say(f"Pulling {image}")
+    try:
+        system.run([docker, "pull", image], timeout=1800, show_output=True)
+    except InstallError as error:
+        raise InstallError(
+            f"{error}. If CI hasn't published this commit's image (yet), build it here with --build"
+        ) from None
+
+
+def prune_images(system: System, docker: str, current: str) -> None:
+    """Remove netrecon's images other than the newest few, never the one in use."""
+    listing = system.run([docker, "image", "ls", "--format", "{{json .}}"])
+    for reference in images_to_prune(parse_images(listing), current):
+        try:
+            system.run([docker, "image", "rm", reference])
+        except InstallError as error:
+            system.warn(f"Couldn't remove the old image {reference}: {error}")
+        else:
+            system.say(f"Removed the old image {reference}")
+
+
+def install(args: argparse.Namespace, system: System, paths: Paths, env_file: Path, settings: Settings) -> None:
+    """Write the files, get the image and (re)start the service."""
+    values = settings.values
+    compose = system.read_text(REPO_DIR / "compose" / "compose.yaml")
+    if compose is None:
+        raise InstallError(f"There's no compose/compose.yaml in {REPO_DIR}")
+    missing = sorted(required_variables(compose) - set(values))
+    if missing:
+        raise InstallError(f"compose.yaml needs {', '.join(missing)}, which install.py doesn't set")
+    docker = find_docker(system)
+    image = values["NETRECON_IMAGE"]
+    # First, so a failed pull leaves the host as it was.
+    get_image(system, docker, image, build=args.build, commit=settings.commit)
+
+    system.make_dir(paths.compose_dir, 0o755)
+    changed = system.write_file(paths.compose_file, compose, 0o644)
+    system.make_dir(env_file.parent, 0o755)
+    # Only root reads it: it has the admin user's initial password.
+    changed |= system.write_file(env_file, render_env_file(values), 0o600)
+    data_dir = Path(values["NETRECON_DATA_DIR"])
+    for directory in (data_dir, data_dir / "backups"):
+        system.make_dir(directory, 0o2770, owner=(APP_UID, APP_GID))
+    # Databases created before the group could write them (PR #40) are 0640.
+    for suffix in ("", "-wal", "-shm"):
+        database_file = data_dir / f"{DATABASE_NAME}{suffix}"
+        if system.chmod_if_exists(database_file, 0o660):
+            system.say(f"Made {database_file} writable by its group")
+    changed |= system.write_file(paths.unit_file, render_unit(docker, paths, env_file), 0o644)
+
+    system.run(["systemctl", "daemon-reload"])
+    system.run(["systemctl", "enable", "--quiet", SERVICE])
+    running = system.succeeds(["systemctl", "is-active", "--quiet", SERVICE])
+    if running and not (changed or args.build):
+        system.say(f"{SERVICE} is running already, and nothing has changed")
+    else:
+        action = "restart" if running else "start"
+        system.say(f"{'Restarting' if running else 'Starting'} {SERVICE} with {image}")
+        try:
+            system.run(["systemctl", action, SERVICE], timeout=1800)
+        except InstallError as error:
+            raise InstallError(f"{error}\nSee `journalctl -u {SERVICE}` for why") from None
+    prune_images(system, docker, image)
+
+    system.say(f"netrecon is running: the web UI is at http://127.0.0.1:{values['NETRECON_WEB_PORT']}/ on this host")
+    if settings.first_install and PASSWORD_KEY in values:
+        system.say(
+            f"Log in as admin with the initial password {values[PASSWORD_KEY]} and change it then.\n"
+            f"It isn't printed again. {env_file} keeps it, readable only by root, but it's used only to create "
+            "the admin user, so changing the password in the web UI makes it useless."
+        )
+
+
+def confirm(system: System, question: str, *, yes: bool, flag: str) -> None:
+    """Ask a yes/no question unless ``yes``, stopping the install unless the answer's yes."""
+    if yes:
+        return
+    if not system.interactive():
+        raise InstallError(f"Confirm {flag} with --yes (there's no terminal to ask on)")
+    if system.ask(f"{question} [y/N] ").strip().lower() not in ("y", "yes"):
+        raise InstallError("Stopped")
+
+
+def uninstall(args: argparse.Namespace, system: System, paths: Paths, env_file: Path) -> None:
+    """Stop and remove the service and the Compose file; with ``--purge``, the settings and data too."""
+    values = system.read_env_file(env_file) or {}
+    if args.purge:
+        confirm(
+            system,
+            f"This deletes netrecon's settings and database ({paths.config_dir} and {paths.state_dir}). Continue?",
+            yes=args.yes,
+            flag="--purge",
+        )
+    if system.exists(paths.unit_file):
+        system.say(f"Stopping and disabling {SERVICE}")
+        system.run(["systemctl", "disable", "--now", "--quiet", SERVICE], timeout=600)
+        system.remove(paths.unit_file)
+        system.run(["systemctl", "daemon-reload"])
+    elif system.exists(paths.compose_file) and system.exists(env_file):
+        system.run([*compose_command(find_docker(system), paths, env_file), "down"], timeout=600)
+    for path in (paths.compose_dir, *((env_file, paths.config_dir, paths.state_dir) if args.purge else ())):
+        if system.remove(path):
+            system.say(f"Removed {path}")
+    data_dir = values.get("NETRECON_DATA_DIR")
+    if args.purge and data_dir and not Path(data_dir).is_relative_to(paths.state_dir) and system.exists(Path(data_dir)):
+        system.warn(f"Not removing the database directory {data_dir}, which is outside {paths.state_dir}")
+    if not args.purge:
+        system.say(
+            f"Kept the settings in {paths.config_dir} and the database in {paths.state_dir}: --purge removes them"
+        )
+    system.say("The images are kept too: `docker image ls` lists them, and `docker image rm` removes one")
+
+
+def run(args: argparse.Namespace, system: System, paths: Paths) -> None:
+    """Do what the arguments ask."""
+    env_file = args.env_file or paths.env_file
+    if args.purge and not args.uninstall:
+        raise InstallError("--purge goes with --uninstall")
+    if args.uninstall and args.dry_run:
+        raise InstallError("--dry-run doesn't go with --uninstall")
+    if not args.dry_run and not system.is_root():
+        raise InstallError("install.py changes the host's files and services: run it with sudo")
+    if args.uninstall:
+        uninstall(args, system, paths, env_file)
+        return
+    settings = settle(args, system, paths, env_file)
+    if args.dry_run:
+        system.say(f"# Would write {env_file}:")
+        system.say(render_env_file(settings.values).removesuffix("\n"))
+        return
+    install(args, system, paths, env_file, settings)
+
+
+def main(argv: Sequence[str] | None = None, system: System | None = None, paths: Paths | None = None) -> int:
     args = parse_args(sys.argv[1:] if argv is None else argv)
     try:
-        text = run(args, system or System())
+        run(args, system or System(), paths or Paths())
     except InstallError as error:
         print(f"install.py: error: {error}", file=sys.stderr)
         return 1
-    print(f"# Would write {args.env_file}:")
-    print(text, end="")
     return 0
 
 
