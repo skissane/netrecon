@@ -19,7 +19,7 @@ from django.utils import timezone
 
 from netrecon.collector import ingest, lan
 from netrecon.collector.scheduler import Job, Scheduler
-from netrecon.collector.sources import ipv6_sweep, neigh
+from netrecon.collector.sources import arp_scan, ipv6_sweep, neigh
 from netrecon.collector.tools import ToolError
 from netrecon.inventory.addresses import Scope, address_scope
 from netrecon.inventory.models import CollectorHeartbeat, Event, ScanRun
@@ -28,6 +28,10 @@ logger = logging.getLogger(__name__)
 
 # How long the neighbour table may take to read (``ip`` answers at once).
 NEIGH_TIMEOUT = 30.0
+
+# How long arp-scan may take: a few seconds for a /24 at its default rate and
+# retries, but longer for a bigger subnet.
+ARP_SCAN_TIMEOUT = 120.0
 
 # How long the IPv6 sweep may take (two 2-second pings, then the neighbour table).
 IPV6_SWEEP_TIMEOUT = 30.0
@@ -103,6 +107,21 @@ def neigh_job() -> Job:
     return Job(name=neigh.SOURCE, interval=interval.total_seconds(), timeout=NEIGH_TIMEOUT, run=run)
 
 
+def arp_scan_job() -> Job:
+    """Send ARP requests to every address in the LAN's IPv4 subnet."""
+    interval = settings.NETRECON_ARP_SCAN_INTERVAL
+    gap = interval * settings.NETRECON_GAP_INTERVALS
+
+    def run(timeout: float) -> bool:
+        interface = find_lan_interface()
+        if interface is None:
+            return False
+        result = scan(arp_scan.SOURCE, interface, gap, lambda name: arp_scan.run(name, timeout=timeout), arp_scan.parse)
+        return result.status == ScanRun.Status.OK
+
+    return Job(name=arp_scan.SOURCE, interval=interval.total_seconds(), timeout=ARP_SCAN_TIMEOUT, run=run)
+
+
 def sweep_source_address(interface: lan.Link) -> ipaddress.IPv6Address | None:
     """The address the IPv6 sweep pings from the second time: NETRECON_LAN_IP6,
     else the LAN interface's first global IPv6 address, else None."""
@@ -137,12 +156,12 @@ def ipv6_sweep_job() -> Job:
 
 
 def jobs() -> list[Job]:
-    """The jobs to run. Each new source (arp-scan #12, the IPv6 sweep #14)
-    adds a job here, with its interval from settings."""
+    """The jobs to run. Each new source adds a job here, with its interval
+    from settings."""
     if not settings.NETRECON_LAN_SUBNETS:
         logger.warning("Neither NETRECON_LAN_SUBNET nor NETRECON_LAN_SUBNET6 is set, so there's nothing to discover")
         return []
-    return [neigh_job(), ipv6_sweep_job()]
+    return [neigh_job(), arp_scan_job(), ipv6_sweep_job()]
 
 
 def run_once() -> None:
