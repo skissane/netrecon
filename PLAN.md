@@ -185,7 +185,7 @@ A small loop that runs in the same process as the collector. Each job has an int
 
 ## 9. Host installer (`install.py`)
 
-Run it with `sudo ./install.py [options]` from a checkout of the repo. Running it again changes nothing unless something has changed.
+Run it with `sudo ./install/install.py [options]` from a checkout of the repo. Running it again changes nothing unless something has changed.
 
 1. **Preflight.** Check that Docker and the Compose plugin are present and the Docker daemon is running, then work out which interface carries the default route.
 2. **Detect the network:**

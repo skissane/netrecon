@@ -1,0 +1,17 @@
+[
+  {"ifindex": 2, "ifname": "eth0", "flags": ["BROADCAST", "MULTICAST", "UP", "LOWER_UP"], "mtu": 1500, "qdisc": "fq_codel",
+   "operstate": "UP", "group": "default", "txqlen": 1000, "link_type": "ether", "address": "02:00:5E:00:00:01",
+   "broadcast": "ff:ff:ff:ff:ff:ff",
+   "addr_info": [
+     {"family": "inet", "local": "192.0.2.10", "prefixlen": 24, "broadcast": "192.0.2.255", "scope": "global",
+      "dynamic": true, "noprefixroute": true, "label": "eth0", "valid_life_time": 80000, "preferred_life_time": 80000},
+     {"family": "inet6", "local": "fd00:db8:1::10", "prefixlen": 64, "scope": "global", "dynamic": true,
+      "noprefixroute": true, "valid_life_time": 1800, "preferred_life_time": 1800},
+     {"family": "inet6", "local": "2001:db8:0:1:3c4d:5e6f:7a8b:9c0d", "prefixlen": 64, "scope": "global",
+      "temporary": true, "dynamic": true, "valid_life_time": 86000, "preferred_life_time": 14000},
+     {"family": "inet6", "local": "2001:db8:0:1:0:5eff:fe00:1", "prefixlen": 64, "scope": "global", "dynamic": true,
+      "mngtmpaddr": true, "noprefixroute": true, "valid_life_time": 86000, "preferred_life_time": 14000},
+     {"family": "inet6", "local": "fe80::5eff:fe00:1", "prefixlen": 64, "scope": "link", "noprefixroute": true,
+      "valid_life_time": 4294967295, "preferred_life_time": 4294967295}
+   ]}
+]

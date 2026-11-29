@@ -61,7 +61,7 @@ test:
 
 # Run the test suite, print a coverage report, and write coverage.xml and junit.xml
 coverage:
-    uv run --group dev pytest --cov=src/netrecon --cov=scripts --cov-report=term --cov-report=xml --junitxml=junit.xml -o junit_family=legacy
+    uv run --group dev pytest --cov=src/netrecon --cov=scripts --cov=install --cov-report=term --cov-report=xml --junitxml=junit.xml -o junit_family=legacy
 
 # Check that compose/compose.yaml is valid with compose/example.env's values
 compose-check:
