@@ -13,7 +13,7 @@ from pytest_django.fixtures import Settings
 
 from netrecon.collector import lan, runner
 from netrecon.collector.scheduler import Job, Scheduler
-from netrecon.collector.sources import neigh
+from netrecon.collector.sources import arp_scan, neigh
 from netrecon.collector.tools import ToolError
 from netrecon.inventory.models import AddressSighting, CollectorHeartbeat, Event, Interface, ScanRun
 from tests.fixtures import read_fixture
@@ -60,7 +60,7 @@ def test_run_schedules_the_jobs(monkeypatch: pytest.MonkeyPatch, settings: Setti
 
     monkeypatch.setattr(runner, "Scheduler", FakeScheduler)
     runner.run(stop)
-    assert [job.name for job in created[0].jobs] == ["neigh"]
+    assert [job.name for job in created[0].jobs] == ["neigh", "arp-scan"]
 
 
 @pytest.mark.django_db
@@ -92,6 +92,8 @@ def lan_found(monkeypatch: pytest.MonkeyPatch, settings: Settings) -> None:
     settings.NETRECON_LAN_SUBNETS = SUBNETS
     settings.NETRECON_HOST_MACS = frozenset({"02:00:5e:00:00:01"})
     monkeypatch.setattr(lan, "detect_lan_interface", lambda subnets: LAN)
+    # arp-scan finds nothing, unless a test says otherwise.
+    monkeypatch.setattr(arp_scan, "run", lambda interface, timeout: "")
 
 
 @pytest.mark.django_db
@@ -103,7 +105,7 @@ def test_run_once_discovers_neighbours(monkeypatch: pytest.MonkeyPatch) -> None:
     runner.run_once()
 
     assert CollectorHeartbeat.objects.get().last_alive is not None
-    first, second = ScanRun.objects.order_by("started", "pk")
+    first, second = ScanRun.objects.filter(source="neigh").order_by("started", "pk")
     assert (first.status, first.observation_count, first.new_interface_count) == ("ok", 6, 2)
     assert (second.status, second.new_interface_count) == ("ok", 0)
     assert first.get_raw_output() == raw
@@ -134,10 +136,42 @@ def test_run_once_records_a_failed_source(monkeypatch: pytest.MonkeyPatch) -> No
 
     monkeypatch.setattr(neigh, "run", fail)
     runner.run_once()
-    scan = ScanRun.objects.get()
+    scan = ScanRun.objects.get(source="neigh")
     assert (scan.status, scan.error) == ("failed", "ip exited with status 1: nope")
     assert scan.finished is not None
     assert not Interface.objects.exists()
+    # The other sources still ran.
+    assert ScanRun.objects.get(source="arp-scan").status == "ok"
+
+
+@pytest.mark.django_db
+@pytest.mark.usefixtures("lan_found")
+def test_run_once_discovers_arp_scan_replies(monkeypatch: pytest.MonkeyPatch) -> None:
+    raw = read_fixture("arp_scan.txt")
+    monkeypatch.setattr(neigh, "run", lambda interface, timeout: "[]")
+    monkeypatch.setattr(arp_scan, "run", lambda interface, timeout: raw)
+    runner.run_once()
+
+    scan = ScanRun.objects.get(source="arp-scan")
+    assert (scan.status, scan.observation_count, scan.new_interface_count) == ("ok", 6, 6)
+    assert scan.get_raw_output() == raw
+    assert Interface.objects.get(mac="02:00:5e:00:00:01").is_self
+    sighting = AddressSighting.objects.get(interface__mac="02:00:5e:00:00:14")
+    assert (sighting.address, sighting.sources) == ("192.0.2.20", ["arp-scan"])
+
+
+@pytest.mark.django_db
+@pytest.mark.usefixtures("lan_found")
+def test_run_once_records_arp_scans_error(monkeypatch: pytest.MonkeyPatch) -> None:
+    def fail(interface: str, *, timeout: float) -> str:
+        raise ToolError("arp-scan exited with status 1: pcap_activate: You don't have permission")
+
+    monkeypatch.setattr(neigh, "run", lambda interface, timeout: "[]")
+    monkeypatch.setattr(arp_scan, "run", fail)
+    runner.run_once()
+    scan = ScanRun.objects.get(source="arp-scan")
+    assert scan.status == "failed"
+    assert scan.error == "arp-scan exited with status 1: pcap_activate: You don't have permission"
 
 
 @pytest.mark.django_db
@@ -211,6 +245,44 @@ def test_neigh_job_fails_without_lan_interface(monkeypatch: pytest.MonkeyPatch, 
 
 @pytest.mark.django_db
 @pytest.mark.usefixtures("lan_found")
+def test_arp_scan_job(monkeypatch: pytest.MonkeyPatch, settings: Settings) -> None:
+    settings.NETRECON_ARP_SCAN_INTERVAL = timedelta(seconds=240)
+    calls: list[tuple[str, float]] = []
+
+    def fake_run(interface: str, *, timeout: float = 120) -> str:
+        calls.append((interface, timeout))
+        return read_fixture("arp_scan.txt")
+
+    monkeypatch.setattr(arp_scan, "run", fake_run)
+    job = runner.arp_scan_job()
+    assert (job.name, job.interval, job.timeout) == ("arp-scan", 240, runner.ARP_SCAN_TIMEOUT)
+    assert job.run(7)
+    assert calls == [("eth1", 7)]
+
+
+@pytest.mark.django_db
+@pytest.mark.usefixtures("lan_found")
+def test_arp_scan_job_fails_when_its_source_does(monkeypatch: pytest.MonkeyPatch) -> None:
+    def fail(interface: str, *, timeout: float = 120) -> str:
+        raise ToolError("arp-scan timed out after 120s")
+
+    monkeypatch.setattr(arp_scan, "run", fail)
+    assert not runner.arp_scan_job().run(120)
+
+
+@pytest.mark.django_db
+def test_arp_scan_job_fails_without_lan_interface(monkeypatch: pytest.MonkeyPatch, settings: Settings) -> None:
+    settings.NETRECON_LAN_SUBNETS = SUBNETS
+
+    def not_found(subnets: object) -> lan.Link:
+        raise lan.LanInterfaceNotFound("nope")
+
+    monkeypatch.setattr(lan, "detect_lan_interface", not_found)
+    assert not runner.arp_scan_job().run(120)
+
+
+@pytest.mark.django_db
+@pytest.mark.usefixtures("lan_found")
 def test_run_once_survives_a_job_that_raises(monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture) -> None:
     def boom(timeout: float) -> bool:
         raise RuntimeError("boom")
@@ -240,4 +312,6 @@ def test_gap_is_a_multiple_of_the_interval(monkeypatch: pytest.MonkeyPatch, sett
 
     monkeypatch.setattr(runner, "scan", fake_scan)
     assert runner.neigh_job().run(10)
-    assert gaps == [timedelta(minutes=4)]
+    settings.NETRECON_ARP_SCAN_INTERVAL = timedelta(seconds=300)
+    assert runner.arp_scan_job().run(10)
+    assert gaps == [timedelta(minutes=4), timedelta(minutes=20)]

@@ -142,8 +142,9 @@ NETRECON_ONLINE_WINDOW = timedelta(minutes=_env_positive_int("NETRECON_ONLINE_WI
 
 # How often the collector runs each discovery source (the defaults are the
 # starting values from issue #44, to be tuned once Phase 1 runs on a host).
-# arp-scan (#12) and the IPv6 sweep (#14) will add theirs here.
+# The IPv6 sweep (#14) will add its own here.
 NETRECON_NEIGH_INTERVAL = timedelta(seconds=_env_positive_int("NETRECON_NEIGH_INTERVAL_SECONDS", 60))
+NETRECON_ARP_SCAN_INTERVAL = timedelta(seconds=_env_positive_int("NETRECON_ARP_SCAN_INTERVAL_SECONDS", 300))
 
 # An address sighting stays open while a source keeps seeing the address within
 # this many of its intervals (PLAN.md section 5's GAP).
