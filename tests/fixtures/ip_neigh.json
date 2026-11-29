@@ -1,0 +1,12 @@
+[
+  {"dst": "192.0.2.1", "lladdr": "02:00:5e:00:00:01", "router": null, "state": ["REACHABLE"]},
+  {"dst": "192.0.2.20", "lladdr": "02:00:5e:00:00:14", "state": ["STALE"]},
+  {"dst": "192.0.2.30", "state": ["FAILED"]},
+  {"dst": "192.0.2.31", "state": ["INCOMPLETE"]},
+  {"dst": "2001:db8:0:1::20", "lladdr": "02:00:5e:00:00:14", "state": ["DELAY"]},
+  {"dst": "fe80::14", "lladdr": "02:00:5e:00:00:14", "state": ["STALE"]},
+  {"dst": "fd00:db8::14", "lladdr": "02:00:5e:00:00:14", "state": ["PERMANENT"]},
+  {"dst": "fe80::1", "lladdr": "02:00:5e:00:00:01", "router": null, "state": ["REACHABLE"]},
+  {"dst": "192.0.2.40", "lladdr": "01:00:5e:00:00:fb", "state": ["NOARP"]},
+  {"dst": "192.0.2.41", "lladdr": "ff:ff:ff:ff:ff:ff", "state": ["PERMANENT"]}
+]

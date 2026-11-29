@@ -56,6 +56,13 @@ services:
     user: "0:10001"
     cap_add: [NET_RAW]
     command: ["python", "manage.py", "collector"]
+    environment:
+      <<: *environment
+      # The collector finds its LAN interface by these, and marks the host's
+      # own MACs (comma-separated) as "self".
+      NETRECON_LAN_SUBNET: ${NETRECON_LAN_SUBNET:?set NETRECON_LAN_SUBNET}
+      NETRECON_LAN_SUBNET6: ${NETRECON_LAN_SUBNET6:?set NETRECON_LAN_SUBNET6}
+      NETRECON_HOST_MACS: ${NETRECON_HOST_MACS:-}
     networks:
       default: {}
       lan: {}
