@@ -35,7 +35,7 @@ When you change the CI workflow's steps, change the `ci` recipe to match.
 ## Layout
 
 - `src/netrecon/` is the Django project: `settings.py`, `urls.py` and the custom admin site (`admin_site.py`).
-- `src/netrecon/core/` holds shared pieces: the `/healthz/` view, the SQLite connection class (`database.py`, which creates the database file group-writable) and management commands such as `ensure_superuser`.
+- `src/netrecon/core/` holds shared pieces: the `/healthz/` view, the SQLite connection class (`database.py`, which creates the database file group-writable) and management commands: `ensure_superuser`, and `migrate_with_backup`, which the `migrate` service runs.
 - `src/netrecon/inventory/` holds the data model (devices, interfaces, address sightings, facts, scan runs, events) and its admin, plus pure MAC and IP helpers in `addresses.py`.
 - `src/netrecon/collector/` is the long-running collector (`manage.py collector`): `scheduler.py` runs jobs on their intervals, `runner.py` defines the jobs (one per source) and starts the scheduler, `lan.py` finds the LAN interface, `ingest.py` writes observations to the inventory, and `sources/` holds one module per discovery source.
 - `install/install.py` is the host installer: standard library only, run by the host's own Python (3.12 or later), and tested in `tests/install/` without Django.
