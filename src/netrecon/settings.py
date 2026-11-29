@@ -140,6 +140,15 @@ NETRECON_HOST_MACS = _env_macs("NETRECON_HOST_MACS")
 # A device or interface is online if it was last seen within this long.
 NETRECON_ONLINE_WINDOW = timedelta(minutes=_env_positive_int("NETRECON_ONLINE_WINDOW_MINUTES", 10))
 
+# How often the collector runs each discovery source (the defaults are the
+# starting values from issue #44, to be tuned once Phase 1 runs on a host).
+# arp-scan (#12) and the IPv6 sweep (#14) will add theirs here.
+NETRECON_NEIGH_INTERVAL = timedelta(seconds=_env_positive_int("NETRECON_NEIGH_INTERVAL_SECONDS", 60))
+
+# An address sighting stays open while a source keeps seeing the address within
+# this many of its intervals (PLAN.md section 5's GAP).
+NETRECON_GAP_INTERVALS = _env_positive_int("NETRECON_GAP_INTERVALS", 3)
+
 INSTALLED_APPS = [
     # django.contrib.admin, with a custom admin.site (see admin_site.py).
     "netrecon.apps.NetreconAdminConfig",
