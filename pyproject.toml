@@ -36,6 +36,8 @@ dev = [
 line-length = 120
 target-version = "py314"
 exclude = ["*/migrations/*.py"]
+# install.py runs on the host's own Python, not the image's.
+per-file-target-version = { "install/*.py" = "py312" }
 
 [tool.ruff.lint]
 select = ["E", "F", "W", "I", "UP", "TID252", "PLC0415", "RUF100", "TC005"]
@@ -62,7 +64,7 @@ addopts = "-n auto"
 filterwarnings = ["error"]
 
 [tool.coverage.run]
-source = ["src/netrecon", "scripts"]
+source = ["src/netrecon", "scripts", "install"]
 branch = true
 omit = ["*/migrations/*"]
 parallel = true
@@ -85,8 +87,8 @@ environments = [
 plugins = ["mypy_django_plugin.main"]
 python_version = "3.14"
 strict = true
-files = ["src", "scripts", "tests", "manage.py"]
-# Resolve `netrecon` from src, and `scripts` and `tests` from the repo root, so
+files = ["src", "scripts", "install", "tests", "manage.py"]
+# Resolve `netrecon` from src, and `scripts`, `install` and `tests` from the repo root, so
 # each file has one module name.
 mypy_path = "src"
 explicit_package_bases = true
