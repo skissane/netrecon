@@ -81,7 +81,7 @@ def test_up_to_date_database_is_not_backed_up() -> None:
     output = _run()
     assert "No migrations pending" in output
     assert _backups() == []
-    assert User.objects.filter(username="admin", is_superuser=True).exists()
+    assert User.objects.filter(username="netadmin", is_superuser=True).exists()
 
 
 @pytest.mark.django_db(transaction=True)
@@ -101,7 +101,7 @@ def test_pending_migrations_are_backed_up_first() -> None:
     assert not any(table.startswith("inventory_") for table in tables)
     # And then the migrations ran, and the superuser was created.
     assert Device.objects.count() == 0
-    assert User.objects.filter(username="admin", is_superuser=True).exists()
+    assert User.objects.filter(username="netadmin", is_superuser=True).exists()
 
 
 @pytest.mark.django_db(transaction=True)

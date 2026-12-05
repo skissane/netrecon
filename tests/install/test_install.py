@@ -542,7 +542,7 @@ def test_dry_run_keeps_the_existing_env_file() -> None:
     assert system.probed == []
     # The image is always this checkout's, since re-running install.py is the upgrade.
     assert values["NETRECON_IMAGE"] == f"ghcr.io/skissane/netrecon:sha-{COMMIT}"
-    # The admin user exists already, so there's no initial password to add.
+    # The netadmin user exists already, so there's no initial password to add.
     assert install.PASSWORD_KEY not in values
 
 
@@ -814,7 +814,7 @@ def test_first_install(tmp_path: Path) -> None:
     assert values["NETRECON_DATA_DIR"] == str(where.data_dir)
     assert values["NETRECON_LAN_IP_RANGE"] == "192.0.2.200/29"
     password = values[install.PASSWORD_KEY]
-    assert f"Log in as admin with the initial password {password} and change it then." in stdout
+    assert f"Log in as netadmin with the initial password {password} and change it then." in stdout
 
     for directory in (where.data_dir, where.data_dir / "backups"):
         assert mode(directory) == 0o2770

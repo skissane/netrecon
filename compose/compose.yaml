@@ -23,7 +23,7 @@ x-hardening: &hardening
 services:
   # Runs once on every `up`, before the other two start. Backs the database up
   # to /data/backups if migrations are pending, migrates, and makes sure the
-  # admin superuser exists.
+  # netadmin superuser exists.
   migrate:
     <<: *hardening
     user: "10001:10001"
