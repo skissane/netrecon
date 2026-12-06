@@ -114,6 +114,9 @@ def test_run_once_discovers_neighbours(monkeypatch: pytest.MonkeyPatch) -> None:
     assert (second.status, second.new_interface_count) == ("ok", 0)
     assert first.get_raw_output() == raw
     assert first.finished is not None
+    assert set(first.interfaces.values_list("mac", flat=True)) == {"02:00:5e:00:00:01", "02:00:5e:00:00:14"}
+    assert set(second.interfaces.values_list("mac", flat=True)) == {"02:00:5e:00:00:01", "02:00:5e:00:00:14"}
+    assert not ScanRun.objects.filter(source="arp-scan", interfaces__isnull=False).exists()
     assert dict(Interface.objects.values_list("mac", "is_self")) == {
         "02:00:5e:00:00:01": True,
         "02:00:5e:00:00:14": False,
@@ -143,6 +146,7 @@ def test_run_once_records_a_failed_source(monkeypatch: pytest.MonkeyPatch) -> No
     scan = ScanRun.objects.get(source="neigh")
     assert (scan.status, scan.error) == ("failed", "ip exited with status 1: nope")
     assert scan.finished is not None
+    assert not scan.interfaces.exists()
     assert not Interface.objects.exists()
     # The other sources still ran.
     assert ScanRun.objects.get(source="arp-scan").status == "ok"

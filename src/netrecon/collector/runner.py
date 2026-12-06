@@ -87,6 +87,8 @@ def scan(
         scan.status = ScanRun.Status.OK
         scan.observation_count = result.observations
         scan.new_interface_count = result.new_interfaces
+        if result.interface_ids:
+            scan.interfaces.set(result.interface_ids)
         logger.info("Source %s: %d observations, %d new interfaces", source, result.observations, result.new_interfaces)
     scan.finished = timezone.now()
     scan.save()

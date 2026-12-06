@@ -39,6 +39,7 @@ class Observation:
 class IngestResult:
     observations: int
     new_interfaces: int
+    interface_ids: frozenset[int] = frozenset()
 
 
 def _within(seen: datetime, first: datetime, last: datetime, gap: timedelta) -> bool:
@@ -187,13 +188,19 @@ def ingest(
     lookup = oui.default_database().lookup
     count = 0
     new_interfaces = 0
+    seen_interfaces: set[int] = set()
     with transaction.atomic():
         for observation in observations:
             count += 1
             interface, created = _interface(observation, self_macs, lookup)
             new_interfaces += created
+            seen_interfaces.add(interface.pk)
             if observation.address is not None:
                 _address(interface, observation, observation.address, gap)
             for key, value in observation.facts:
                 _fact(interface, observation, key, value, gap)
-    return IngestResult(observations=count, new_interfaces=new_interfaces)
+    return IngestResult(
+        observations=count,
+        new_interfaces=new_interfaces,
+        interface_ids=frozenset(seen_interfaces),
+    )

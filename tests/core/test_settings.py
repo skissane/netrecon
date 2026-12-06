@@ -61,6 +61,20 @@ def test_env_list(monkeypatch: pytest.MonkeyPatch) -> None:
     assert settings._env_list("NETRECON_TEST_LIST") == ["a", "b"]
 
 
+def test_env_hostnames(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("NETRECON_TEST_HOSTS", "Netrecon.Example.com, localhost,")
+    assert settings._env_hostnames("NETRECON_TEST_HOSTS") == ["netrecon.example.com", "localhost"]
+
+
+@pytest.mark.parametrize(
+    "value", ["https://netrecon.example.com", "netrecon.example.com:443", "-bad.example.com", "a..b"]
+)
+def test_env_hostnames_invalid(monkeypatch: pytest.MonkeyPatch, value: str) -> None:
+    monkeypatch.setenv("NETRECON_TEST_HOSTS", value)
+    with pytest.raises(ImproperlyConfigured, match="must be hostnames"):
+        settings._env_hostnames("NETRECON_TEST_HOSTS")
+
+
 def test_secret_key_write_fails(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     def fail(target: Path, text: str) -> None:
         raise PermissionError(target)

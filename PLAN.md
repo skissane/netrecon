@@ -26,7 +26,7 @@ Out of scope for now: Wi-Fi hosts (ipvlan), blocking or pausing devices from the
 | Background work | A long-running `manage.py collector` daemon with a simple in-process scheduler. No Celery, no broker |
 | Deployment | Docker Compose with three services: `migrate` (runs once and exits), `web`, `collector` |
 | Network | `collector` on a **macvlan** network attached to the LAN interface, plus the project's default network. `web` on the default network only |
-| Web access | Published on `127.0.0.1:8000` on the host and reached through an SSH tunnel. Django login is still required |
+| Web access | Published on `127.0.0.1:8000` on the host and reached through an SSH tunnel, or an HTTPS reverse proxy at the hostnames in `NETRECON_PUBLIC_HOSTS`. Django login is still required |
 | Privileges | `collector` drops every capability and adds back only `NET_RAW`. `web` runs as a non-root user with no capabilities |
 | Host integration | `install.py` (Python standard library only) detects the network, lays down files and installs a systemd unit |
 | Upgrades | Re-running `install.py` is the upgrade. Migrations run in the `migrate` service, which backs up the database first |
@@ -180,7 +180,8 @@ A small loop that runs in the same process as the collector. Each job has an int
 - **Additions per service:**
   - `collector`: `cap_add: [NET_RAW]`, `user: "0:10001"`.
   - `web` and `migrate`: `user: "10001:10001"`.
-- **Logging:** the `journald` logging driver, so `journalctl -u netrecon` (or filtering by container name) shows logs from all three services.
+- **Logging:** the `journald` logging driver, so `journalctl CONTAINER_NAME=netrecon-web-1` (and so on) shows each service's logs.
+  `web` logs every request in combined format, with the client from `Cf-Connecting-IP` or `X-Forwarded-For` and the Cloudflare Access user, if any (`src/netrecon/gunicorn_conf.py`).
 - **Restarts:** `restart: unless-stopped` on `web` and `collector`, `restart: "no"` on `migrate`.
 
 ## 9. Host installer (`install.py`)

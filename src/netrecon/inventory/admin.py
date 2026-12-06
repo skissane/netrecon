@@ -10,16 +10,22 @@ from typing import Any, override
 
 from django import forms
 from django.conf import settings
-from django.contrib import admin
-from django.db.models import F, Model, Prefetch, QuerySet
+from django.contrib import admin, messages
+from django.core.exceptions import PermissionDenied
+from django.db import transaction
+from django.db.models import Count, F, Model, Prefetch, QuerySet
 from django.forms.renderers import BaseRenderer
 from django.forms.widgets import TextInput
-from django.http import HttpRequest
+from django.http import HttpRequest, HttpResponse, HttpResponseRedirect
+from django.shortcuts import get_object_or_404
+from django.template.response import TemplateResponse
+from django.urls import URLPattern, path, reverse
 from django.utils import timezone
 from django.utils.html import format_html, format_html_join
 from django.utils.safestring import SafeString, mark_safe
 
 from netrecon.inventory.addresses import address_sort_key
+from netrecon.inventory.merge import merge_devices, order_devices_for_merge, split_interface, suggest_merges
 from netrecon.inventory.models import (
     SUGGESTED_CATEGORIES,
     AddressSighting,
@@ -110,23 +116,89 @@ class OnlineFilter(admin.SimpleListFilter):
         return queryset
 
 
+def _parse_device_ids(raw: str) -> list[int]:
+    ids: list[int] = []
+    seen: set[int] = set()
+    for part in raw.split(","):
+        token = part.strip()
+        if not token:
+            continue
+        try:
+            pk = int(token)
+        except ValueError:
+            continue
+        if pk > 0 and pk not in seen:
+            seen.add(pk)
+            ids.append(pk)
+    return ids
+
+
+def _device_row(device: Device) -> dict[str, Any]:
+    interfaces = list(device.interfaces.all())
+    macs = sorted(interface.mac for interface in interfaces)
+    vendors = sorted({interface.vendor for interface in interfaces if interface.vendor})
+    return {
+        "device": device,
+        "macs": macs,
+        "vendors": vendors,
+        "last_seen": _format_time(device.last_seen),
+    }
+
+
+class MergeDevicesForm(forms.Form):
+    device_ids = forms.CharField(widget=forms.HiddenInput)
+
+    def __init__(self, *args: Any, devices: Sequence[Device], **kwargs: Any) -> None:
+        super().__init__(*args, **kwargs)
+        self.fields["target"] = forms.TypedChoiceField(
+            choices=[(device.pk, str(device)) for device in devices],
+            coerce=int,
+            widget=forms.RadioSelect,
+            label="Keep device",
+        )
+
+
 class InterfaceInline(admin.TabularInline[Interface, Device]):
     model = Interface
     extra = 0
     can_delete = False
     show_change_link = True
-    fields = ("mac", "vendor", "locally_administered", "is_self", "first_seen", "last_seen")
+    fields = ("mac", "vendor", "locally_administered", "is_self", "first_seen", "last_seen", "split_action")
     readonly_fields = fields
+
+    @override
+    def get_queryset(self, request: HttpRequest) -> QuerySet[Interface]:
+        return super().get_queryset(request).annotate(device_interface_count=Count("device__interfaces"))
 
     @override
     def has_add_permission(self, request: HttpRequest, obj: Device | None = None) -> bool:
         return False
 
+    @admin.display(description="split")
+    def split_action(self, interface: Interface) -> str:
+        count: int | None = getattr(interface, "device_interface_count", None)
+        if count is None:
+            count = interface.device.interfaces.count()
+        if count <= 1:
+            return ""
+        return format_html('<a href="{}">Split</a>', reverse("admin:inventory_device_split", args=[interface.pk]))
+
 
 @admin.register(Device)
 class DeviceAdmin(admin.ModelAdmin[Device]):
-    list_display = ("name", "friendly_name", "owner", "category", "vendors", "addresses", "last_seen", "online")
-    list_display_links = ("name",)
+    actions = ("merge_devices_action",)
+    list_display = (
+        "name",
+        "friendly_name",
+        "owner",
+        "category",
+        "vendors",
+        "addresses",
+        "last_seen",
+        "online",
+    )
+    # The name links to the detail page, which links to the change form.
+    list_display_links = None
     list_editable = ("friendly_name", "owner", "category")
     list_filter = (
         OnlineFilter,
@@ -183,11 +255,13 @@ class DeviceAdmin(admin.ModelAdmin[Device]):
         return super().get_form(request, obj, change, **kwargs)
 
     @admin.display(description="device", ordering="friendly_name")
-    def name(self, device: Device) -> str:
+    def name(self, device: Device) -> SafeString:
         if device.friendly_name:
-            return device.friendly_name
-        macs = [interface.mac for interface in device.interfaces.all()]
-        return f"(unnamed) {', '.join(macs)}" if macs else str(device)
+            label = device.friendly_name
+        else:
+            macs = [interface.mac for interface in device.interfaces.all()]
+            label = f"(unnamed) {', '.join(macs)}" if macs else str(device)
+        return format_html('<a href="{}">{}</a>', device.get_absolute_url(), label)
 
     @admin.display(description="vendor")
     def vendors(self, device: Device) -> str:
@@ -227,6 +301,170 @@ class DeviceAdmin(admin.ModelAdmin[Device]):
             for s in sightings
         )
         return _table(("Address", "Scope", "MAC", "Sources", "First seen", "Last seen"), rows)
+
+    @override
+    def get_urls(self) -> list[URLPattern]:
+        custom = [
+            path("merge/", self.admin_site.admin_view(self.merge_view), name="inventory_device_merge"),
+            path(
+                "split/<int:interface_id>/",
+                self.admin_site.admin_view(self.split_view),
+                name="inventory_device_split",
+            ),
+            path(
+                "merge-suggestions/",
+                self.admin_site.admin_view(self.merge_suggestions_view),
+                name="inventory_device_merge_suggestions",
+            ),
+        ]
+        return custom + super().get_urls()
+
+    @override
+    def changelist_view(self, request: HttpRequest, extra_context: dict[str, Any] | None = None) -> HttpResponse:
+        context = dict(extra_context or {})
+        if self.has_change_permission(request) and self.has_delete_permission(request):
+            context["merge_suggestion_count"] = len(suggest_merges())
+        return super().changelist_view(request, extra_context=context)
+
+    @admin.action(description="Merge selected devices into one")
+    def merge_devices_action(self, request: HttpRequest, queryset: QuerySet[Device]) -> HttpResponse | None:
+        if not (self.has_change_permission(request) and self.has_delete_permission(request)):
+            raise PermissionDenied
+        ids = list(queryset.order_by("pk").values_list("pk", flat=True))
+        if len(ids) < 2:
+            self.message_user(request, "Select at least two devices to merge.", level=messages.WARNING)
+            return None
+        url = f"{reverse('admin:inventory_device_merge')}?ids={','.join(str(pk) for pk in ids)}"
+        return HttpResponseRedirect(url)
+
+    def merge_view(self, request: HttpRequest) -> HttpResponse:
+        if not (self.has_change_permission(request) and self.has_delete_permission(request)):
+            raise PermissionDenied
+        raw_ids = request.POST.get("device_ids", "") if request.method == "POST" else request.GET.get("ids", "")
+        ids = _parse_device_ids(raw_ids)
+        devices = order_devices_for_merge(list(Device.objects.filter(pk__in=ids).prefetch_related("interfaces")))
+        if len(devices) < 2:
+            self.message_user(request, "Select at least two existing devices to merge.", level=messages.WARNING)
+            return HttpResponseRedirect(reverse("admin:inventory_device_changelist"))
+
+        if request.method == "POST":
+            form = MergeDevicesForm(request.POST, devices=devices)
+            if form.is_valid():
+                target_id: int = form.cleaned_data["target"]
+                target = next(device for device in devices if device.pk == target_id)
+                sources = [device for device in devices if device.pk != target_id]
+                source_qs = Device.objects.filter(pk__in=[device.pk for device in sources])
+                try:
+                    with transaction.atomic():
+                        self.log_deletions(request, source_qs)
+                        result = merge_devices(target, sources, actor=request.user.get_username())
+                        merged_list = ", ".join(str(pk) for pk in result.merged_device_ids)
+                        self.log_change(request, result.target, f"Merged devices {merged_list}.")
+                except (Device.DoesNotExist, ValueError) as exc:
+                    self.message_user(request, str(exc), level=messages.WARNING)
+                    return HttpResponseRedirect(reverse("admin:inventory_device_changelist"))
+                self.message_user(
+                    request,
+                    f"Merged {len(result.merged_device_ids)} device(s) into {result.target}.",
+                    level=messages.SUCCESS,
+                )
+                return HttpResponseRedirect(result.target.get_absolute_url())
+            raw_target = request.POST.get("target", "")
+            selected_target_id = int(raw_target) if raw_target.isdigit() else devices[0].pk
+        else:
+            form = MergeDevicesForm(
+                devices=devices,
+                initial={
+                    "device_ids": ",".join(str(device.pk) for device in devices),
+                    "target": devices[0].pk,
+                },
+            )
+            selected_target_id = devices[0].pk
+
+        context = {
+            **self.admin_site.each_context(request),
+            "opts": self.opts,
+            "title": "Merge devices",
+            "form": form,
+            "device_rows": [_device_row(device) for device in devices],
+            "selected_target_id": selected_target_id,
+        }
+        return TemplateResponse(request, "admin/inventory/device/merge.html", context)
+
+    def split_view(self, request: HttpRequest, interface_id: int) -> HttpResponse:
+        if not (self.has_change_permission(request) and self.has_add_permission(request)):
+            raise PermissionDenied
+        interface = get_object_or_404(Interface.objects.select_related("device"), pk=interface_id)
+        source_device = interface.device
+        interface_count = source_device.interfaces.count()
+        if interface_count <= 1:
+            self.message_user(
+                request,
+                f"Cannot split {interface.mac}: it is the only interface on {source_device}.",
+                level=messages.WARNING,
+            )
+            return HttpResponseRedirect(source_device.get_absolute_url())
+
+        if request.method == "POST":
+            try:
+                result = split_interface(interface, actor=request.user.get_username())
+            except (Interface.DoesNotExist, ValueError) as exc:
+                self.message_user(request, str(exc), level=messages.WARNING)
+                return HttpResponseRedirect(source_device.get_absolute_url())
+            self.log_change(
+                request,
+                result.source_device,
+                f"Split interface {result.interface.mac} into Device {result.new_device.pk}.",
+            )
+            self.log_addition(
+                request,
+                result.new_device,
+                f"Split interface {result.interface.mac} from Device {result.source_device.pk}.",
+            )
+            self.message_user(
+                request,
+                f"Split {result.interface.mac} into {result.new_device}.",
+                level=messages.SUCCESS,
+            )
+            return HttpResponseRedirect(result.new_device.get_absolute_url())
+
+        context = {
+            **self.admin_site.each_context(request),
+            "opts": self.opts,
+            "title": "Split interface",
+            "interface": interface,
+            "source_device": source_device,
+            "interface_first_seen": _format_time(interface.first_seen),
+            "interface_last_seen": _format_time(interface.last_seen),
+            "remaining_count": interface_count - 1,
+        }
+        return TemplateResponse(request, "admin/inventory/device/split.html", context)
+
+    def merge_suggestions_view(self, request: HttpRequest) -> HttpResponse:
+        if not self.has_view_permission(request):
+            raise PermissionDenied
+        suggestions = suggest_merges()
+        can_merge = self.has_change_permission(request) and self.has_delete_permission(request)
+        suggestion_rows = [
+            {
+                "hostname": suggestion.hostname,
+                "device_rows": [_device_row(device) for device in suggestion.devices],
+                "suggested_target": suggestion.suggested_target,
+                "merge_url": (
+                    f"{reverse('admin:inventory_device_merge')}?ids="
+                    f"{','.join(str(device.pk) for device in suggestion.devices)}"
+                ),
+            }
+            for suggestion in suggestions
+        ]
+        context = {
+            **self.admin_site.each_context(request),
+            "opts": self.opts,
+            "title": "Merge suggestions",
+            "suggestions": suggestion_rows,
+            "can_merge": can_merge,
+        }
+        return TemplateResponse(request, "admin/inventory/device/merge_suggestions.html", context)
 
     @admin.display(description="recent facts")
     def recent_facts(self, device: Device) -> SafeString:
@@ -281,7 +519,17 @@ class InterfaceAdmin(ReadOnlyAdmin[Interface]):
     list_filter = ("locally_administered", "is_self", "vendor")
     list_select_related = ("device",)
     search_fields = ("mac", "vendor", "device__friendly_name", "address_sightings__address")
+    readonly_fields = ("split_action",)
     inlines = (AddressSightingInline, FactInline)
+
+    @admin.display(description="split")
+    def split_action(self, interface: Interface) -> str:
+        if interface.device.interfaces.count() <= 1:
+            return "—"
+        return format_html(
+            '<a href="{}">Split into new device</a>',
+            reverse("admin:inventory_device_split", args=[interface.pk]),
+        )
 
 
 @admin.register(AddressSighting)
@@ -306,7 +554,7 @@ class ScanRunAdmin(ReadOnlyAdmin[ScanRun]):
     list_display = ("source", "started", "finished", "status", "observation_count", "new_interface_count")
     list_filter = ("source", "status")
     date_hierarchy = "started"
-    exclude = ("raw_output",)
+    exclude = ("raw_output", "interfaces")
     readonly_fields = ("raw_output_display",)
 
     @admin.display(description="raw output")

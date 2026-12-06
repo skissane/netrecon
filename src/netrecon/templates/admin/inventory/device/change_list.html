@@ -1,0 +1,10 @@
+{% extends "admin/change_list.html" %}
+
+{% block object-tools-items %}
+  {% if merge_suggestion_count %}
+    <li>
+      <a href="{% url 'admin:inventory_device_merge_suggestions' %}">Merge suggestions ({{ merge_suggestion_count }})</a>
+    </li>
+  {% endif %}
+  {{ block.super }}
+{% endblock object-tools-items %}

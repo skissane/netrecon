@@ -259,3 +259,16 @@ def test_new_interface_raises_event_once_and_skips_self(settings: Settings) -> N
     assert second.interface is not None and second.interface.mac == MAC
     assert "randomised MAC" in second.detail
     assert "neigh" in second.detail
+
+
+def test_ingest_returns_deduplicated_interface_ids() -> None:
+    empty = ingest([], gap=GAP)
+    assert empty.interface_ids == frozenset()
+
+    result = ingest(
+        [obs(T0, mac=MAC, address="192.0.2.20"), obs(T0, mac=MAC, address="2001:db8:0:1::20"), obs(T0, mac=OTHER_MAC)],
+        gap=GAP,
+    )
+    expected = frozenset(Interface.objects.filter(mac__in=[MAC, OTHER_MAC]).values_list("pk", flat=True))
+    assert result.interface_ids == expected
+    assert len(result.interface_ids) == 2

@@ -82,7 +82,7 @@
             {% for row in group.devices %}
               <tr>
                 <td>
-                  <a href="{% url 'admin:inventory_device_change' row.device_id %}">
+                  <a href="{% url 'device_detail' row.device_id %}">
                     {% if row.is_unnamed %}
                       (unnamed)
                     {% else %}
