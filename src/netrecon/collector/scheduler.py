@@ -20,9 +20,11 @@ import threading
 import time
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass
+from datetime import datetime, timedelta
 from typing import Protocol, override
 
 from django.db import connections
+from django.utils import timezone
 
 logger = logging.getLogger(__name__)
 
@@ -52,12 +54,29 @@ class Job:
     # The longest wait between runs after repeated failures.
     max_backoff: float = 3600.0
 
+    def backoff(self, failures: int) -> float:
+        """Base wait in seconds before jitter, after ``failures`` failures in a row."""
+        if failures > 1:
+            return min(self.interval * (1 << (failures - 1)), max(self.max_backoff, self.interval))
+        return self.interval
+
     def delay(self, failures: int, random_fraction: float) -> float:
         """Seconds until the next run, after ``failures`` failures in a row."""
-        wait = self.interval
-        if failures > 1:
-            wait = min(self.interval * 2 ** (failures - 1), max(self.max_backoff, self.interval))
-        return wait + self.jitter * self.interval * random_fraction
+        return self.backoff(failures) + self.jitter * self.interval * random_fraction
+
+
+@dataclass(frozen=True)
+class JobSnapshot:
+    """The persisted view of a scheduled job's state, emitted only on transitions."""
+
+    name: str
+    interval: timedelta
+    continuous: bool
+    running: bool
+    started_at: datetime | None
+    next_due: datetime | None
+    failures: int
+    backoff_seconds: float
 
 
 class Clock(Protocol):
@@ -111,9 +130,12 @@ def spawn_thread(name: str, target: Callable[[], None]) -> Running:
 class _JobState:
     job: Job
     next_due: float
+    next_due_wall: datetime | None = None
     failures: int = 0
+    backoff_seconds: float = 0.0
     running: Running | None = None
     started: float = 0.0
+    started_wall: datetime | None = None
     succeeded: bool = False
     timed_out: bool = False
     runs: int = 0
@@ -126,23 +148,42 @@ class Scheduler:
         *,
         on_tick: Callable[[], None] = lambda: None,
         on_timeout: Callable[[Job], None] = lambda job: None,
+        on_state_change: Callable[[Sequence[JobSnapshot]], None] = lambda snapshots: None,
         clock: Clock | None = None,
+        wall_clock: Callable[[], datetime] = timezone.now,
         spawn: Spawn = spawn_thread,
         random_fraction: Callable[[], float] = random.random,
+        request_poll_interval: float | None = None,
     ) -> None:
         """``on_tick`` runs on every pass of the loop (at least every
-        MAX_SLEEP seconds); ``on_timeout`` runs when a job overruns."""
+        MAX_SLEEP seconds, or ``request_poll_interval`` if set); ``on_timeout``
+        runs when a job overruns; ``on_state_change`` receives snapshots of jobs
+        whose state changed since the last pass."""
         names = [job.name for job in jobs]
         if len(set(names)) != len(names):
             raise ValueError(f"Job names must be unique: {names}")
         self.clock = clock or MonotonicClock()
+        self._wall_clock = wall_clock
         self._on_tick = on_tick
         self._on_timeout = on_timeout
+        self._on_state_change = on_state_change
         self._spawn = spawn
         self._random = random_fraction
+        self._request_poll_interval = request_poll_interval
         start = self.clock.now()
+        start_wall = self._wall_clock()
         # The first runs are spread over each job's jitter, so they don't all start at once.
-        self._states = [_JobState(job, start + job.jitter * job.interval * self._random()) for job in jobs]
+        self._states: list[_JobState] = []
+        for job in jobs:
+            initial_delay = job.jitter * job.interval * self._random()
+            self._states.append(
+                _JobState(
+                    job,
+                    next_due=start + initial_delay,
+                    next_due_wall=start_wall + timedelta(seconds=initial_delay),
+                )
+            )
+        self._last_emitted: dict[str, JobSnapshot] = {}
 
     @property
     def jobs(self) -> list[Job]:
@@ -150,6 +191,20 @@ class Scheduler:
 
     def state(self, name: str) -> _JobState:
         return next(state for state in self._states if state.job.name == name)
+
+    def snapshots(self) -> list[JobSnapshot]:
+        """Current state snapshot for every scheduled job."""
+        return [self._snapshot(state) for state in self._states]
+
+    def trigger_now(self, name: str) -> bool:
+        """Move an idle, non-continuous job's next run to now. Returns False if
+        the job is unknown, already running, or continuous."""
+        state = next((s for s in self._states if s.job.name == name), None)
+        if state is None or state.running is not None or math.isinf(state.job.timeout):
+            return False
+        state.next_due = self.clock.now()
+        state.next_due_wall = self._wall_clock()
+        return True
 
     def run(self, stop: threading.Event) -> None:
         """Run the jobs until ``stop`` is set, then wait up to SHUTDOWN_GRACE
@@ -162,20 +217,50 @@ class Scheduler:
         self._shutdown()
 
     def step(self) -> None:
-        """One pass: tick, collect finished runs, report overruns, and start
-        the jobs that are due."""
+        """One pass: collect finished runs, tick, start due jobs, and report
+        any state transitions."""
+        for state in self._states:
+            self._check(state)
         try:
             self._on_tick()
         except Exception:
             logger.exception("Scheduler tick failed")
         for state in self._states:
-            self._check(state)
             if state.running is None and self.clock.now() >= state.next_due:
                 self._start(state)
+        self._emit_changes()
+
+    def _snapshot(self, state: _JobState) -> JobSnapshot:
+        continuous = math.isinf(state.job.timeout)
+        is_running = state.running is not None
+        return JobSnapshot(
+            name=state.job.name,
+            interval=timedelta(seconds=state.job.interval),
+            continuous=continuous,
+            running=is_running,
+            started_at=state.started_wall if is_running else None,
+            next_due=None if is_running else state.next_due_wall,
+            failures=state.failures,
+            backoff_seconds=state.backoff_seconds,
+        )
+
+    def _emit_changes(self) -> None:
+        changed = [snap for snap in self.snapshots() if self._last_emitted.get(snap.name) != snap]
+        if not changed:
+            return
+        try:
+            self._on_state_change(changed)
+        except Exception:
+            logger.exception("Reporting scheduler state change failed")
+            return
+        for snap in changed:
+            self._last_emitted[snap.name] = snap
 
     def _start(self, state: _JobState) -> None:
         job = state.job
         state.started = self.clock.now()
+        state.started_wall = self._wall_clock()
+        state.next_due_wall = None
         state.succeeded = False
         state.timed_out = False
         state.runs += 1
@@ -199,6 +284,7 @@ class Scheduler:
             if not state.timed_out and now > state.started + state.job.timeout + OVERRUN_GRACE:
                 state.timed_out = True
                 state.failures += 1
+                state.backoff_seconds = state.job.backoff(state.failures) if state.failures > 1 else 0.0
                 logger.error("Job %s has run for over %gs", state.job.name, state.job.timeout)
                 try:
                     self._on_timeout(state.job)
@@ -209,7 +295,10 @@ class Scheduler:
         # An overrun was counted as a failure already.
         if not state.timed_out:
             state.failures = 0 if state.succeeded else state.failures + 1
-        state.next_due = now + state.job.delay(state.failures, self._random())
+        state.backoff_seconds = state.job.backoff(state.failures) if state.failures > 1 else 0.0
+        delay = state.job.delay(state.failures, self._random())
+        state.next_due = now + delay
+        state.next_due_wall = self._wall_clock() + timedelta(seconds=delay)
         if state.failures > 1:
             logger.warning(
                 "Job %s has failed %d times in a row; next run in %.0fs",
@@ -220,7 +309,8 @@ class Scheduler:
 
     def _sleep_time(self) -> float:
         now = self.clock.now()
-        wake = now + MAX_SLEEP
+        cap = MAX_SLEEP if self._request_poll_interval is None else min(MAX_SLEEP, self._request_poll_interval)
+        wake = now + cap
         for state in self._states:
             if state.running is None:
                 wake = min(wake, state.next_due)
@@ -235,5 +325,5 @@ class Scheduler:
                 state.running.join(max(0.0, deadline - time.monotonic()))
                 if state.running.is_alive():
                     logger.warning("Job %s was still running at shutdown", state.job.name)
-                else:
-                    state.running = None
+                state.running = None
+        self._emit_changes()

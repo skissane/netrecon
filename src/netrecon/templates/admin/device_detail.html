@@ -222,6 +222,7 @@
               <th scope="col">Source</th>
               <th scope="col">Started</th>
               <th scope="col">Finished</th>
+              <th scope="col">Duration</th>
               <th scope="col">Status</th>
               <th scope="col">Observations</th>
               <th scope="col">New interfaces</th>
@@ -244,6 +245,7 @@
                     —
                   {% endif %}
                 </td>
+                <td>{{ run.duration_label }}</td>
                 <td>
                   <span class="dd-badge dd-status-{{ run.status }}">{{ run.status_label }}</span>
                 </td>

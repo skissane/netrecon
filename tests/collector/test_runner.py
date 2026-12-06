@@ -2,6 +2,7 @@ import ipaddress
 import math
 import os
 import signal
+import socket
 import threading
 from datetime import timedelta
 from io import StringIO
@@ -13,7 +14,7 @@ from django.utils import timezone
 from pytest_django.fixtures import Settings
 
 from netrecon.collector import events, ingest, lan, runner
-from netrecon.collector.scheduler import Job, Scheduler
+from netrecon.collector.scheduler import Job, JobSnapshot, Scheduler
 from netrecon.collector.sources import (
     arp_scan,
     cast,
@@ -32,7 +33,17 @@ from netrecon.collector.sources import (
 )
 from netrecon.collector.tools import ToolError
 from netrecon.inventory.addresses import IPAddress
-from netrecon.inventory.models import AddressSighting, CollectorHeartbeat, Event, Fact, Interface, ScanRun
+from netrecon.inventory.models import (
+    AddressSighting,
+    CollectorHeartbeat,
+    Event,
+    Fact,
+    Interface,
+    ScanRequest,
+    ScanRun,
+    SourceSchedule,
+)
+from tests.collector.test_scheduler import FakeClock, Recorder, Stuck, spawn_inline
 from tests.fixtures import read_fixture
 
 
@@ -1350,3 +1361,142 @@ def test_cast_job_fails_without_lan_interface(monkeypatch: pytest.MonkeyPatch, s
 
     monkeypatch.setattr(lan, "detect_lan_interface", not_found)
     assert not runner.cast_job().run(15)
+
+
+@pytest.mark.django_db
+def test_sync_schedule_persists_snapshots_and_links_last_run() -> None:
+    now = timezone.now()
+    older = ScanRun.objects.create(
+        source="neigh",
+        started=now - timedelta(minutes=5),
+        finished=now - timedelta(minutes=5) + timedelta(seconds=1),
+        status=ScanRun.Status.OK,
+    )
+    newer = ScanRun.objects.create(
+        source="neigh",
+        started=now - timedelta(minutes=1),
+        finished=now - timedelta(minutes=1) + timedelta(seconds=2),
+        status=ScanRun.Status.OK,
+    )
+    assert older.pk != newer.pk
+
+    snap = JobSnapshot(
+        name="neigh",
+        interval=timedelta(seconds=60),
+        continuous=False,
+        running=False,
+        started_at=None,
+        next_due=now + timedelta(seconds=60),
+        failures=2,
+        backoff_seconds=120.0,
+    )
+    runner.sync_schedule([snap])
+    row = SourceSchedule.objects.get(source="neigh")
+    assert row.interval == timedelta(seconds=60)
+    assert row.continuous is False
+    assert row.running is False
+    assert row.next_due == snap.next_due
+    assert row.consecutive_failures == 2
+    assert row.backoff_seconds == 120.0
+    assert row.last_run == newer
+
+
+@pytest.mark.django_db
+def test_run_prunes_stale_source_schedules(monkeypatch: pytest.MonkeyPatch, settings: Settings) -> None:
+    settings.NETRECON_LAN_SUBNETS = SUBNETS
+    now = timezone.now()
+    SourceSchedule.objects.create(source="obsolete-source", interval=timedelta(minutes=5), updated_at=now)
+    SourceSchedule.objects.create(source="neigh", interval=timedelta(minutes=1), updated_at=now)
+
+    class FakeScheduler(Scheduler):
+        @override
+        def run(self, stop: threading.Event) -> None:
+            pass
+
+    monkeypatch.setattr(runner, "Scheduler", FakeScheduler)
+    runner.run(threading.Event())
+    assert not SourceSchedule.objects.filter(source="obsolete-source").exists()
+    assert SourceSchedule.objects.filter(source="neigh").exists()
+
+
+@pytest.mark.django_db
+def test_poll_scan_requests_triggers_deduplicates_and_ignores() -> None:
+    now = timezone.now()
+    clock = FakeClock()
+    idle_rec = Recorder(clock)
+    stuck = Stuck()
+
+    def spawn(name: str, target: object) -> object:
+        if name in ("busy", "passive"):
+            return stuck
+        assert callable(target)
+        return spawn_inline(name, target)
+
+    sched = Scheduler(
+        [
+            Job("idle", interval=300, timeout=10, run=idle_rec, jitter=0.0),
+            Job("busy", interval=300, timeout=30, run=lambda timeout: True, jitter=0.0),
+            Job("passive", interval=60, timeout=math.inf, run=lambda timeout: True, jitter=0.0),
+        ],
+        clock=clock,
+        spawn=spawn,  # type: ignore[arg-type]
+        random_fraction=lambda: 0.0,
+    )
+    # Initial step runs idle once (now idle until t=300), and starts busy + passive.
+    sched.step()
+    assert idle_rec.times == [0]
+
+    # No pending requests -> returns 0 with no writes.
+    assert runner.poll_scan_requests(sched) == 0
+
+    req_idle_1 = ScanRequest.objects.create(source="idle", requested_by="admin", created=now)
+    req_idle_2 = ScanRequest.objects.create(source="idle", requested_by="admin", created=now + timedelta(seconds=1))
+    req_busy = ScanRequest.objects.create(source="busy", requested_by="admin", created=now)
+    req_passive = ScanRequest.objects.create(source="passive", requested_by="admin", created=now)
+    req_unknown = ScanRequest.objects.create(source="unknown", requested_by="admin", created=now)
+    req_targeted = ScanRequest.objects.create(source="nmap", target="192.0.2.10", requested_by="admin", created=now)
+
+    clock.time += 10
+    assert runner.poll_scan_requests(sched) == 5
+
+    for req in (req_idle_1, req_idle_2, req_busy, req_passive, req_unknown, req_targeted):
+        req.refresh_from_db()
+
+    assert req_idle_1.handled is not None and req_idle_1.outcome == ScanRequest.Outcome.TRIGGERED
+    assert req_idle_2.handled is not None and req_idle_2.outcome == ScanRequest.Outcome.IGNORED
+    assert req_busy.handled is not None and req_busy.outcome == ScanRequest.Outcome.IGNORED
+    assert req_passive.handled is not None and req_passive.outcome == ScanRequest.Outcome.IGNORED
+    assert req_unknown.handled is not None and req_unknown.outcome == ScanRequest.Outcome.IGNORED
+    # Targeted request (reserved for #32) is left untouched.
+    assert req_targeted.handled is None and req_targeted.outcome == ""
+
+    # Next step runs idle immediately.
+    sched.step()
+    assert idle_rec.times == [0, 10]
+
+
+@pytest.mark.django_db
+def test_passive_updates_source_schedule_last_run() -> None:
+    now = timezone.now()
+    sched = SourceSchedule.objects.create(
+        source=passive.SOURCE, interval=timedelta(minutes=1), continuous=True, running=True, updated_at=now
+    )
+    stop = threading.Event()
+    stop.set()
+    s1, s2 = socket.socketpair()
+    try:
+        s2.close()
+        assert passive.run(
+            LAN,
+            stop,
+            flush_interval=timedelta(seconds=5),
+            report_interval=timedelta(minutes=5),
+            gap=timedelta(minutes=15),
+            open_socket=lambda _name: s1,
+        )
+    finally:
+        s1.close()
+    sched.refresh_from_db()
+    assert sched.last_run is not None
+    assert sched.last_run.source == passive.SOURCE
+    assert sched.last_run.status == ScanRun.Status.OK

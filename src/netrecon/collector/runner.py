@@ -11,7 +11,8 @@ import logging
 import math
 import signal
 import threading
-from collections.abc import Callable
+import time
+from collections.abc import Callable, Sequence
 from datetime import datetime, timedelta
 from types import FrameType
 
@@ -19,7 +20,7 @@ from django.conf import settings
 from django.utils import timezone
 
 from netrecon.collector import events, ingest, lan
-from netrecon.collector.scheduler import Job, Scheduler
+from netrecon.collector.scheduler import MAX_SLEEP, Job, JobSnapshot, Scheduler
 from netrecon.collector.sources import (
     arp_scan,
     cast,
@@ -39,7 +40,7 @@ from netrecon.collector.sources import (
 )
 from netrecon.collector.tools import ToolError
 from netrecon.inventory.addresses import IPAddress, Scope, address_scope
-from netrecon.inventory.models import CollectorHeartbeat, ScanRun, online_since
+from netrecon.inventory.models import CollectorHeartbeat, ScanRequest, ScanRun, SourceSchedule, online_since
 
 logger = logging.getLogger(__name__)
 
@@ -93,6 +94,9 @@ FINGERBANK_TIMEOUT = 60.0
 
 # Retry delay after a passive sniffer failure before exponential backoff.
 PASSIVE_RETRY_INTERVAL = 60.0
+
+# How often the scheduler wakes to check for web-initiated "Run now" requests.
+REQUEST_POLL_INTERVAL = 2.0
 
 
 # The collector's own MAC, once a job has found the LAN interface. It is kept
@@ -584,12 +588,79 @@ def record_start() -> None:
     sync_host_device(now)
 
 
+def sync_schedule(snapshots: Sequence[JobSnapshot]) -> None:
+    """Persist changed scheduler snapshots to SourceSchedule."""
+    if not snapshots:
+        return
+    now = timezone.now()
+    for snap in snapshots:
+        last_run = ScanRun.objects.filter(source=snap.name).order_by("-started", "-pk").first()
+        SourceSchedule.objects.update_or_create(
+            source=snap.name,
+            defaults={
+                "interval": snap.interval,
+                "continuous": snap.continuous,
+                "running": snap.running,
+                "started_at": snap.started_at,
+                "next_due": snap.next_due,
+                "consecutive_failures": snap.failures,
+                "backoff_seconds": snap.backoff_seconds,
+                "last_run": last_run,
+                "updated_at": now,
+            },
+        )
+
+
+def poll_scan_requests(scheduler: Scheduler) -> int:
+    """Process pending whole-source ScanRequests (``target == ""``).
+
+    Returns the number of requests handled. Makes no database writes when
+    no requests are pending.
+    """
+    pending = list(ScanRequest.objects.filter(handled__isnull=True, target="").order_by("created", "pk"))
+    if not pending:
+        return 0
+    now = timezone.now()
+    triggered_sources: set[str] = set()
+    for req in pending:
+        if req.source in triggered_sources:
+            outcome = ScanRequest.Outcome.IGNORED
+        elif scheduler.trigger_now(req.source):
+            triggered_sources.add(req.source)
+            outcome = ScanRequest.Outcome.TRIGGERED
+        else:
+            outcome = ScanRequest.Outcome.IGNORED
+        req.handled = now
+        req.outcome = outcome
+    ScanRequest.objects.bulk_update(pending, ["handled", "outcome"])
+    return len(pending)
+
+
 def run(stop: threading.Event, scheduler: Scheduler | None = None) -> None:
     """Run the jobs on their schedule until ``stop`` is set."""
     record_start()
     mark_unfinished_runs()
     if scheduler is None:
-        scheduler = Scheduler(jobs(stop), on_tick=beat, on_timeout=report_timeout)
+        scheduled_jobs = jobs(stop)
+        SourceSchedule.objects.exclude(source__in=[job.name for job in scheduled_jobs]).delete()
+        last_beat = time.monotonic()
+
+        def on_tick() -> None:
+            nonlocal last_beat
+            assert scheduler is not None
+            poll_scan_requests(scheduler)
+            now_mono = time.monotonic()
+            if now_mono - last_beat >= MAX_SLEEP:
+                beat()
+                last_beat = now_mono
+
+        scheduler = Scheduler(
+            scheduled_jobs,
+            on_tick=on_tick,
+            on_timeout=report_timeout,
+            on_state_change=sync_schedule,
+            request_poll_interval=REQUEST_POLL_INTERVAL,
+        )
     scheduler.run(stop)
     logger.info("Collector stopped")
 

@@ -2,7 +2,7 @@ from django.contrib import admin
 from django.urls import path
 from django.views.generic import RedirectView
 
-from netrecon.collector.views import health_page
+from netrecon.collector.views import health_page, run_all_sources_now, run_source_now
 from netrecon.core.health import healthz
 from netrecon.core.views import set_fingerbank_api_key, settings_page
 from netrecon.inventory.views import (
@@ -33,6 +33,8 @@ urlpatterns = [
     ),
     path("admin/devices/<int:device_id>/", admin.site.admin_view(device_detail_page), name="device_detail"),
     path("admin/health/", admin.site.admin_view(health_page), name="health"),
+    path("admin/health/run-all/", admin.site.admin_view(run_all_sources_now), name="health_run_all"),
+    path("admin/health/run/<str:source>/", admin.site.admin_view(run_source_now), name="health_run_source"),
     path("admin/settings/", admin.site.admin_view(settings_page), name="settings"),
     path(
         "admin/settings/fingerbank-key/",

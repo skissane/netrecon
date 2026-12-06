@@ -28,6 +28,7 @@ from netrecon.inventory.models import (
     Fact,
     Interface,
     ScanRun,
+    format_run_duration,
     online_devices_q,
     online_since,
 )
@@ -530,10 +531,21 @@ class ScanRunRow:
     started_iso: str
     finished: datetime | None
     finished_iso: str
+    duration_label: str
     status: str
     status_label: str
     observation_count: int
     new_interface_count: int
+
+
+def _run_duration_label(run: ScanRun, now: datetime) -> str:
+    delta = run.duration(now)
+    if delta is None:
+        return "—"
+    formatted = format_run_duration(delta)
+    if run.finished is None and run.status == ScanRun.Status.RUNNING:
+        return f"{formatted} (running)"
+    return formatted
 
 
 def _format_duration(delta: timedelta) -> str:
@@ -678,6 +690,7 @@ def device_detail_page(request: HttpRequest, device_id: int) -> HttpResponse:
             started_iso=format_utc_iso(run.started),
             finished=run.finished,
             finished_iso=format_utc_iso(run.finished) if run.finished is not None else "",
+            duration_label=_run_duration_label(run, now),
             status=run.status,
             status_label=str(run.get_status_display()),
             observation_count=run.observation_count,
