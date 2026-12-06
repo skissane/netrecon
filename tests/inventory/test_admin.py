@@ -1,7 +1,9 @@
 from datetime import timedelta
 
 import pytest
-from django.contrib.auth.models import User
+from django.contrib.admin.models import ADDITION, CHANGE, DELETION, LogEntry
+from django.contrib.auth.models import Permission, User
+from django.contrib.contenttypes.models import ContentType
 from django.test import Client
 from django.urls import reverse
 from django.utils import timezone
@@ -177,3 +179,212 @@ def test_device_list_shows_friendly_name(admin_client: Client, interface: Interf
     content = admin_client.get(reverse("admin:inventory_device_changelist")).content.decode()
     assert "(unnamed)" not in content
     assert ">Printer</a>" in content
+
+
+def test_merge_action_requires_two_devices(admin_client: Client, interface: Interface) -> None:
+    changelist = reverse("admin:inventory_device_changelist")
+    response = admin_client.post(
+        changelist,
+        {
+            "action": "merge_devices_action",
+            "_selected_action": [str(interface.device.pk)],
+        },
+        follow=True,
+    )
+    assert response.status_code == 200
+    assert "Select at least two devices to merge." in response.content.decode()
+    assert Device.objects.count() == 1
+
+
+def test_merge_flow_end_to_end(admin_client: Client) -> None:
+    iface_a = make_interface("02:00:5e:00:00:01", first_seen=T0, vendor="VendorA")
+    iface_a.device.friendly_name = "Desktop"
+    iface_a.device.owner = "Alex"
+    iface_a.device.save()
+    iface_b = make_interface("02:00:5e:00:00:02", first_seen=T0 + timedelta(hours=1), vendor="VendorB")
+    source_pk = iface_b.device.pk
+
+    # Step 1: Changelist action redirects to merge confirmation page.
+    action_response = admin_client.post(
+        reverse("admin:inventory_device_changelist"),
+        {
+            "action": "merge_devices_action",
+            "_selected_action": [str(iface_a.device.pk), str(source_pk)],
+        },
+    )
+    assert action_response.status_code == 302
+    assert action_response["Location"].startswith(reverse("admin:inventory_device_merge"))
+
+    # Step 2: GET confirmation page lists both devices.
+    confirm = admin_client.get(action_response["Location"])
+    assert confirm.status_code == 200
+    body = confirm.content.decode()
+    assert "Desktop" in body
+    assert "02:00:5e:00:00:01" in body
+    assert "02:00:5e:00:00:02" in body
+
+    # Step 3: POST merges into Desktop and redirects to its detail page.
+    post_response = admin_client.post(
+        reverse("admin:inventory_device_merge"),
+        {
+            "device_ids": f"{iface_a.device.pk},{source_pk}",
+            "target": str(iface_a.device.pk),
+        },
+    )
+    assert post_response.status_code == 302
+    assert post_response["Location"] == reverse("device_detail", args=[iface_a.device.pk])
+
+    assert not Device.objects.filter(pk=source_pk).exists()
+    iface_b.refresh_from_db()
+    assert iface_b.device_id == iface_a.device.pk
+
+    entries = list(LogEntry.objects.order_by("pk"))
+    assert any(entry.action_flag == DELETION and entry.object_id == str(source_pk) for entry in entries)
+    assert any(entry.action_flag == CHANGE and entry.object_id == str(iface_a.device.pk) for entry in entries)
+
+
+def test_merge_view_redirects_with_fewer_than_two_devices(admin_client: Client, interface: Interface) -> None:
+    response = admin_client.get(f"{reverse('admin:inventory_device_merge')}?ids={interface.device.pk}", follow=True)
+    assert response.status_code == 200
+    assert "Select at least two existing devices to merge." in response.content.decode()
+
+
+def test_split_flow_end_to_end(admin_client: Client) -> None:
+    iface_a = make_interface("02:00:5e:00:00:01", first_seen=T0, vendor="VendorA")
+    device = iface_a.device
+    device.friendly_name = "Laptop"
+    device.save()
+
+    # Single-interface device does not show a split link.
+    single_html = admin_client.get(reverse("admin:inventory_device_change", args=[device.pk])).content.decode()
+    assert reverse("admin:inventory_device_split", args=[iface_a.pk]) not in single_html
+    single_detail = admin_client.get(reverse("device_detail", args=[device.pk])).content.decode()
+    assert reverse("admin:inventory_device_split", args=[iface_a.pk]) not in single_detail
+
+    # Adding a second interface exposes split links on both device and interface pages.
+    iface_b = make_interface("02:00:5e:00:00:02", device=device, first_seen=T0 + timedelta(hours=1), vendor="VendorB")
+    split_url = reverse("admin:inventory_device_split", args=[iface_b.pk])
+    multi_html = admin_client.get(reverse("admin:inventory_device_change", args=[device.pk])).content.decode()
+    assert split_url in multi_html
+    iface_html = admin_client.get(reverse("admin:inventory_interface_change", args=[iface_b.pk])).content.decode()
+    assert split_url in iface_html
+    assert split_url in admin_client.get(reverse("device_detail", args=[device.pk])).content.decode()
+
+    # GET confirmation page.
+    confirm = admin_client.get(split_url)
+    assert confirm.status_code == 200
+    assert "02:00:5e:00:00:02" in confirm.content.decode()
+    assert "Laptop" in confirm.content.decode()
+
+    # POST executes the split and redirects to the new device.
+    post_response = admin_client.post(split_url)
+    assert post_response.status_code == 302
+    iface_b.refresh_from_db()
+    new_device = iface_b.device
+    assert new_device.pk != device.pk
+    assert post_response["Location"] == reverse("device_detail", args=[new_device.pk])
+
+    entries = list(LogEntry.objects.order_by("pk"))
+    assert any(entry.action_flag == CHANGE and entry.object_id == str(device.pk) for entry in entries)
+    assert any(entry.action_flag == ADDITION and entry.object_id == str(new_device.pk) for entry in entries)
+
+
+def test_split_view_rejects_single_interface_device(admin_client: Client, interface: Interface) -> None:
+    split_url = reverse("admin:inventory_device_split", args=[interface.pk])
+    for method in (admin_client.get, admin_client.post):
+        response = method(split_url)
+        assert response.status_code == 302
+        assert response["Location"] == reverse("device_detail", args=[interface.device.pk])
+    assert Device.objects.count() == 1
+
+
+def test_merge_suggestions_page_and_changelist_button(admin_client: Client) -> None:
+    changelist_url = reverse("admin:inventory_device_changelist")
+    suggestions_url = reverse("admin:inventory_device_merge_suggestions")
+
+    # Without suggestions, changelist omits the button and suggestions page shows empty state.
+    assert suggestions_url not in admin_client.get(changelist_url).content.decode()
+    empty_page = admin_client.get(suggestions_url)
+    assert empty_page.status_code == 200
+    assert "No suggestions." in empty_page.content.decode()
+
+    # Create two devices sharing an mDNS hostname.
+    iface_a = make_interface("02:00:5e:00:00:01", first_seen=T0)
+    iface_b = make_interface("02:00:5e:00:00:02", first_seen=T0 + timedelta(hours=1))
+    make_fact(iface_a, "mdns", "hostname", "tablet.local")
+    make_fact(iface_b, "mdns", "hostname", "TABLET.LOCAL.")
+
+    changelist_html = admin_client.get(changelist_url).content.decode()
+    assert suggestions_url in changelist_html
+    assert "Merge suggestions (1)" in changelist_html
+
+    suggestions_html = admin_client.get(suggestions_url).content.decode()
+    assert "tablet.local" in suggestions_html
+    expected_merge_link = f"{reverse('admin:inventory_device_merge')}?ids={iface_a.device.pk},{iface_b.device.pk}"
+    assert expected_merge_link in suggestions_html
+    assert admin_client.get(expected_merge_link).status_code == 200
+
+
+def test_merge_and_split_permissions(client: Client) -> None:
+    iface_a = make_interface("02:00:5e:00:00:01", first_seen=T0)
+    iface_b = make_interface("02:00:5e:00:00:02", device=iface_a.device, first_seen=T0)
+    other = make_interface("02:00:5e:00:00:03", first_seen=T0)
+    make_fact(iface_a, "mdns", "hostname", "shared.local")
+    make_fact(other, "mdns", "hostname", "shared.local")
+
+    merge_url = f"{reverse('admin:inventory_device_merge')}?ids={iface_a.device.pk},{other.device.pk}"
+    split_url = reverse("admin:inventory_device_split", args=[iface_b.pk])
+    suggestions_url = reverse("admin:inventory_device_merge_suggestions")
+
+    # Anonymous user is redirected to login.
+    for url in (merge_url, split_url, suggestions_url):
+        response = client.get(url)
+        assert response.status_code == 302
+        assert "/login/" in response["Location"]
+
+    # Staff user with only view_device permission gets 403 on merge/split but can view suggestions.
+    viewer = User.objects.create_user(username="viewer", password="x", is_staff=True)
+    device_ct = ContentType.objects.get_for_model(Device)
+    viewer.user_permissions.add(Permission.objects.get(content_type=device_ct, codename="view_device"))
+    client.force_login(viewer)
+
+    assert client.get(merge_url).status_code == 403
+    assert client.post(merge_url, {"device_ids": f"{iface_a.device.pk},{other.device.pk}"}).status_code == 403
+    assert client.get(split_url).status_code == 403
+    assert client.post(split_url).status_code == 403
+    assert (
+        client.post(
+            reverse("admin:inventory_device_changelist"),
+            {
+                "action": "merge_devices_action",
+                "_selected_action": [str(iface_a.device.pk), str(other.device.pk)],
+            },
+        ).status_code
+        == 403
+    )
+
+    suggestions_resp = client.get(suggestions_url)
+    assert suggestions_resp.status_code == 200
+    assert "Review and merge" not in suggestions_resp.content.decode()
+    assert suggestions_url not in client.get(reverse("admin:inventory_device_changelist")).content.decode()
+    assert split_url not in client.get(reverse("device_detail", args=[iface_a.device.pk])).content.decode()
+
+
+def test_merge_split_and_suggestions_escape_untrusted_text(admin_client: Client) -> None:
+    xss = '<script>alert("xss")</script>'
+    iface_a = make_interface("02:00:5e:00:00:01", first_seen=T0)
+    iface_a.device.friendly_name = xss
+    iface_a.device.save()
+    iface_b = make_interface("02:00:5e:00:00:02", device=iface_a.device, first_seen=T0)
+    iface_c = make_interface("02:00:5e:00:00:03", first_seen=T0)
+    make_fact(iface_a, "mdns", "hostname", f"{xss}.local")
+    make_fact(iface_c, "mdns", "hostname", f"{xss}.local")
+
+    for url in (
+        f"{reverse('admin:inventory_device_merge')}?ids={iface_a.device.pk},{iface_c.device.pk}",
+        reverse("admin:inventory_device_split", args=[iface_b.pk]),
+        reverse("admin:inventory_device_merge_suggestions"),
+    ):
+        html = admin_client.get(url).content.decode()
+        assert xss not in html
+        assert "&lt;script&gt;" in html
