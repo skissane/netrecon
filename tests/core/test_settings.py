@@ -117,6 +117,24 @@ def test_env_macs(monkeypatch: pytest.MonkeyPatch) -> None:
         settings._env_macs("NETRECON_TEST_MACS")
 
 
+def test_env_ip_address(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.delenv("NETRECON_TEST_IP", raising=False)
+    assert settings._env_ip_address("NETRECON_TEST_IP") is None
+    monkeypatch.setenv("NETRECON_TEST_IP", "  ")
+    assert settings._env_ip_address("NETRECON_TEST_IP") is None
+    monkeypatch.setenv("NETRECON_TEST_IP", " 192.0.2.1 ")
+    assert str(settings._env_ip_address("NETRECON_TEST_IP")) == "192.0.2.1"
+    monkeypatch.setenv("NETRECON_TEST_IP", " 2001:db8:0:1::1 ")
+    assert str(settings._env_ip_address("NETRECON_TEST_IP")) == "2001:db8:0:1::1"
+
+
+@pytest.mark.parametrize("value", ["192.0.2.0/24", "example.com", "nonsense"])
+def test_env_ip_address_invalid(monkeypatch: pytest.MonkeyPatch, value: str) -> None:
+    monkeypatch.setenv("NETRECON_TEST_IP", value)
+    with pytest.raises(ImproperlyConfigured, match="NETRECON_TEST_IP must be an IP address"):
+        settings._env_ip_address("NETRECON_TEST_IP")
+
+
 def test_env_ip_addresses(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.delenv("NETRECON_TEST_IPS", raising=False)
     assert settings._env_ip_addresses("NETRECON_TEST_IPS") == frozenset()

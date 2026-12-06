@@ -159,6 +159,18 @@ def _env_macs(name: str) -> frozenset[str]:
         raise ImproperlyConfigured(f"{name} must be a comma-separated list of MAC addresses: {e}.") from e
 
 
+def _env_ip_address(name: str) -> IPAddress | None:
+    value = os.environ.get(name, "").strip()
+    if not value:
+        return None
+    try:
+        return ipaddress.ip_address(value)
+    except ValueError as e:
+        raise ImproperlyConfigured(
+            f"{name} must be an IP address such as 192.0.2.1 or 2001:db8::1, not {value!r}."
+        ) from e
+
+
 def _env_ip_addresses(name: str) -> frozenset[IPAddress]:
     try:
         return frozenset(ipaddress.ip_address(item) for item in _env_list(name))
@@ -200,6 +212,7 @@ NETRECON_MDNS_INTERVAL = timedelta(seconds=_env_positive_int("NETRECON_MDNS_INTE
 NETRECON_SSDP_INTERVAL = timedelta(seconds=_env_positive_int("NETRECON_SSDP_INTERVAL_SECONDS", 1800))
 NETRECON_WSD_INTERVAL = timedelta(seconds=_env_positive_int("NETRECON_WSD_INTERVAL_SECONDS", 1800))
 NETRECON_NETBIOS_INTERVAL = timedelta(seconds=_env_positive_int("NETRECON_NETBIOS_INTERVAL_SECONDS", 1800))
+NETRECON_RDNS_INTERVAL = timedelta(seconds=_env_positive_int("NETRECON_RDNS_INTERVAL_SECONDS", 1800))
 
 # An address sighting stays open while a source keeps seeing the address within
 # this many of its intervals (PLAN.md section 5's GAP).
@@ -220,6 +233,11 @@ def _env_ipv6_address(name: str) -> ipaddress.IPv6Address | None:
 
 
 NETRECON_LAN_IP6 = _env_ipv6_address("NETRECON_LAN_IP6")
+
+# The LAN's default gateway and the DNS resolver for reverse DNS (PTR) lookups.
+# Unset, NETRECON_RDNS_RESOLVER defaults to NETRECON_LAN_GATEWAY.
+NETRECON_LAN_GATEWAY = _env_ip_address("NETRECON_LAN_GATEWAY")
+NETRECON_RDNS_RESOLVER = _env_ip_address("NETRECON_RDNS_RESOLVER") or NETRECON_LAN_GATEWAY
 
 # IEEE OUI vendor database (arp-scan's tab-separated ieee-oui.txt format).
 # Defaults to the file baked into the container image by the arp-scan package;

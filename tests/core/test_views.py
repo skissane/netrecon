@@ -15,7 +15,9 @@ def test_settings_rows(settings: Settings) -> None:
     settings.ALLOWED_HOSTS = ["localhost", "netrecon.example.com"]
     settings.SECURE_PROXY_SSL_HEADER = ("HTTP_X_FORWARDED_PROTO", "https")
     settings.NETRECON_LAN_SUBNETS = [ip_network("192.0.2.0/24"), ip_network("2001:db8:0:1::/64")]
+    settings.NETRECON_LAN_GATEWAY = ip_address("192.0.2.1")
     settings.NETRECON_LAN_IP6 = IPv6Address("2001:db8:0:1::7")
+    settings.NETRECON_RDNS_RESOLVER = ip_address("192.0.2.1")
     settings.NETRECON_HOST_MACS = frozenset({"02:00:5e:00:00:02", "02:00:5e:00:00:01"})
     settings.NETRECON_HOST_IPS = frozenset({ip_address("2001:db8:0:1::10"), ip_address("192.0.2.10")})
     settings.NETRECON_ONLINE_WINDOW = timedelta(minutes=10)
@@ -23,6 +25,7 @@ def test_settings_rows(settings: Settings) -> None:
     settings.NETRECON_SSDP_INTERVAL = timedelta(seconds=1800)
     settings.NETRECON_WSD_INTERVAL = timedelta(seconds=1800)
     settings.NETRECON_NETBIOS_INTERVAL = timedelta(seconds=1800)
+    settings.NETRECON_RDNS_INTERVAL = timedelta(seconds=1800)
     settings.NETRECON_OUI_FILE = None
     settings.DEBUG = False
     rows = dict(views.settings_rows())
@@ -30,7 +33,9 @@ def test_settings_rows(settings: Settings) -> None:
     assert rows["ALLOWED_HOSTS"] == "localhost, netrecon.example.com"
     assert rows["SECURE_PROXY_SSL_HEADER"] == "HTTP_X_FORWARDED_PROTO, https"
     assert rows["NETRECON_LAN_SUBNET, NETRECON_LAN_SUBNET6"] == "192.0.2.0/24, 2001:db8:0:1::/64"
+    assert rows["NETRECON_LAN_GATEWAY"] == "192.0.2.1"
     assert rows["NETRECON_LAN_IP6"] == "2001:db8:0:1::7"
+    assert rows["NETRECON_RDNS_RESOLVER"] == "192.0.2.1"
     assert rows["NETRECON_HOST_MACS"] == "02:00:5e:00:00:01, 02:00:5e:00:00:02"
     assert rows["NETRECON_HOST_IPS"] == "192.0.2.10, 2001:db8:0:1::10"
     assert rows["NETRECON_ONLINE_WINDOW_MINUTES"] == "10"
@@ -38,6 +43,7 @@ def test_settings_rows(settings: Settings) -> None:
     assert rows["NETRECON_SSDP_INTERVAL_SECONDS"] == "1800"
     assert rows["NETRECON_WSD_INTERVAL_SECONDS"] == "1800"
     assert rows["NETRECON_NETBIOS_INTERVAL_SECONDS"] == "1800"
+    assert rows["NETRECON_RDNS_INTERVAL_SECONDS"] == "1800"
     assert rows["NETRECON_OUI_FILE"] == ""
     assert rows["NETRECON_DEBUG"] == "0"
 

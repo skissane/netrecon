@@ -13,8 +13,9 @@ from pytest_django.fixtures import Settings
 
 from netrecon.collector import ingest, lan, runner
 from netrecon.collector.scheduler import Job, Scheduler
-from netrecon.collector.sources import arp_scan, ipv6_sweep, mdns, neigh, netbios, ssdp, wsd
+from netrecon.collector.sources import arp_scan, ipv6_sweep, mdns, neigh, netbios, rdns, ssdp, wsd
 from netrecon.collector.tools import ToolError
+from netrecon.inventory.addresses import IPAddress
 from netrecon.inventory.models import AddressSighting, CollectorHeartbeat, Event, Fact, Interface, ScanRun
 from tests.fixtures import read_fixture
 
@@ -73,6 +74,7 @@ def test_run_schedules_the_jobs(monkeypatch: pytest.MonkeyPatch, settings: Setti
         "ssdp",
         "wsd",
         "netbios",
+        "rdns",
     ]
 
 
@@ -117,6 +119,8 @@ def lan_found(monkeypatch: pytest.MonkeyPatch, settings: Settings) -> None:
     monkeypatch.setattr(wsd, "run", lambda interface, *, timeout: "")
     # NetBIOS finds nothing, unless a test says otherwise.
     monkeypatch.setattr(netbios, "run", lambda interface, targets, *, timeout: "")
+    # rDNS finds nothing, unless a test says otherwise.
+    monkeypatch.setattr(rdns, "run", lambda interface, resolver, targets, *, timeout: "")
 
 
 @pytest.mark.django_db
@@ -799,6 +803,110 @@ def test_netbios_job_fails_without_lan_interface(monkeypatch: pytest.MonkeyPatch
 
     monkeypatch.setattr(lan, "detect_lan_interface", not_found)
     assert not runner.netbios_job().run(15)
+
+
+@pytest.mark.django_db
+@pytest.mark.usefixtures("lan_found")
+def test_rdns_job(monkeypatch: pytest.MonkeyPatch, settings: Settings) -> None:
+    settings.NETRECON_RDNS_INTERVAL = timedelta(seconds=1200)
+    settings.NETRECON_RDNS_RESOLVER = ipaddress.IPv4Address("192.0.2.1")
+    now = timezone.now()
+    ingest.ingest(
+        [
+            ingest.Observation(
+                mac="02:00:5e:00:00:14",
+                source="arp-scan",
+                seen=now - timedelta(minutes=1),
+                address=ipaddress.ip_address("192.0.2.20"),
+            ),
+            ingest.Observation(
+                mac="02:00:5e:00:00:14",
+                source="ipv6_sweep",
+                seen=now - timedelta(minutes=1),
+                address=ipaddress.ip_address("2001:db8:0:1::20"),
+            ),
+            ingest.Observation(
+                mac="02:00:5e:00:00:19",
+                source="arp-scan",
+                seen=now - timedelta(minutes=1),
+                address=ipaddress.ip_address("192.0.2.25"),
+            ),
+            ingest.Observation(
+                mac="02:00:5e:00:00:99",
+                source="arp-scan",
+                seen=now - timedelta(days=1),
+                address=ipaddress.ip_address("192.0.2.150"),
+            ),
+        ],
+        gap=timedelta(minutes=1),
+    )
+
+    raw = read_fixture("rdns.json")
+    calls: list[tuple[str, IPAddress | None, list[IPAddress], float]] = []
+
+    def fake_run(interface: lan.Link, resolver: IPAddress | None, targets: list[IPAddress], *, timeout: float) -> str:
+        calls.append((interface.name, resolver, list(targets), timeout))
+        return raw
+
+    monkeypatch.setattr(rdns, "run", fake_run)
+    job = runner.rdns_job()
+    assert (job.name, job.interval, job.timeout) == ("rdns", 1200, runner.RDNS_TIMEOUT)
+    assert job.run(15)
+    assert calls == [
+        (
+            "eth1",
+            ipaddress.IPv4Address("192.0.2.1"),
+            [ipaddress.IPv4Address("192.0.2.20"), ipaddress.IPv4Address("192.0.2.25")],
+            15,
+        )
+    ]
+
+    scan = ScanRun.objects.get()
+    assert (scan.source, scan.status, scan.observation_count, scan.new_interface_count) == ("rdns", "ok", 2, 0)
+    assert scan.get_raw_output() == raw
+    assert list(
+        Fact.objects.filter(source="rdns")
+        .order_by("interface__mac", "key", "value")
+        .values_list("interface__mac", "key", "value")
+    ) == [
+        ("02:00:5e:00:00:14", "hostname", "laptop.lan"),
+        ("02:00:5e:00:00:19", "hostname", "printer.lan"),
+    ]
+    # rDNS does not add itself to AddressSighting.sources.
+    assert not any("rdns" in sighting.sources for sighting in AddressSighting.objects.all())
+
+
+@pytest.mark.django_db
+def test_rdns_job_without_resolver(monkeypatch: pytest.MonkeyPatch, settings: Settings) -> None:
+    settings.NETRECON_LAN_SUBNETS = SUBNETS
+    settings.NETRECON_RDNS_RESOLVER = None
+    monkeypatch.setattr(lan, "detect_lan_interface", lambda subnets: LAN)
+    assert runner.rdns_job().run(15)
+    scan = ScanRun.objects.get()
+    assert (scan.source, scan.status, scan.observation_count) == ("rdns", "ok", 0)
+    assert '"resolver": null' in scan.get_raw_output()
+
+
+@pytest.mark.django_db
+@pytest.mark.usefixtures("lan_found")
+def test_rdns_job_fails_when_its_source_does(monkeypatch: pytest.MonkeyPatch) -> None:
+    def fail(interface: lan.Link, resolver: IPAddress | None, targets: list[IPAddress], *, timeout: float) -> str:
+        raise OSError("cannot bind UDP socket")
+
+    monkeypatch.setattr(rdns, "run", fail)
+    assert not runner.rdns_job().run(15)
+    assert ScanRun.objects.get().error == "cannot bind UDP socket"
+
+
+@pytest.mark.django_db
+def test_rdns_job_fails_without_lan_interface(monkeypatch: pytest.MonkeyPatch, settings: Settings) -> None:
+    settings.NETRECON_LAN_SUBNETS = SUBNETS
+
+    def not_found(subnets: object) -> lan.Link:
+        raise lan.LanInterfaceNotFound("nope")
+
+    monkeypatch.setattr(lan, "detect_lan_interface", not_found)
+    assert not runner.rdns_job().run(15)
 
 
 @pytest.mark.django_db
