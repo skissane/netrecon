@@ -8,6 +8,7 @@ from netrecon.core.views import set_fingerbank_api_key, settings_page
 from netrecon.inventory.views import (
     acknowledge_all_events,
     acknowledge_event,
+    cast_page,
     device_detail_page,
     events_page,
     now_page,
@@ -18,6 +19,7 @@ urlpatterns = [
     path("", RedirectView.as_view(pattern_name="now"), name="root"),
     # Ahead of the admin's own URLs, which would take them for an app's.
     path("admin/now/", admin.site.admin_view(now_page), name="now"),
+    path("admin/cast/", admin.site.admin_view(cast_page), name="cast"),
     path("admin/events/", admin.site.admin_view(events_page), name="events"),
     path(
         "admin/events/<int:event_id>/acknowledge/",

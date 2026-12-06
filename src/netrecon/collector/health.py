@@ -26,6 +26,7 @@ from netrecon.collector import oui, runner
 from netrecon.collector.scheduler import OVERRUN_GRACE, Job
 from netrecon.collector.sources import (
     arp_scan,
+    cast,
     fingerbank,
     ipv6_sweep,
     lockdownd,
@@ -100,6 +101,7 @@ def sources() -> list[Source]:
         Source(mld.SOURCE, settings.NETRECON_MLD_INTERVAL, timedelta(seconds=runner.MLD_TIMEOUT)),
         Source(ssh.SOURCE, settings.NETRECON_SSH_INTERVAL, timedelta(seconds=runner.SSH_TIMEOUT)),
         Source(tuya.SOURCE, settings.NETRECON_TUYA_INTERVAL, timedelta(seconds=runner.TUYA_TIMEOUT)),
+        Source(cast.SOURCE, settings.NETRECON_CAST_INTERVAL, timedelta(seconds=runner.CAST_TIMEOUT)),
     ]
     if settings.NETRECON_PASSIVE_ENABLED:
         result.append(

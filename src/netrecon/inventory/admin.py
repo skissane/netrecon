@@ -35,6 +35,7 @@ from netrecon.inventory.merge import (
 from netrecon.inventory.models import (
     SUGGESTED_CATEGORIES,
     AddressSighting,
+    CastStatus,
     CollectorHeartbeat,
     Device,
     Event,
@@ -587,3 +588,11 @@ class EventAdmin(ReadOnlyAdmin[Event]):
 @admin.register(CollectorHeartbeat)
 class CollectorHeartbeatAdmin(ReadOnlyAdmin[CollectorHeartbeat]):
     list_display = ("last_alive", "started")
+
+
+@admin.register(CastStatus)
+class CastStatusAdmin(ReadOnlyAdmin[CastStatus]):
+    list_display = ("interface", "reachable", "app_name", "player_state", "title", "polled_at")
+    list_filter = ("reachable", "player_state")
+    list_select_related = ("interface", "interface__device")
+    search_fields = ("interface__mac", "interface__device__friendly_name", "app_name", "title")

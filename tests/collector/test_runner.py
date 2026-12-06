@@ -16,6 +16,7 @@ from netrecon.collector import events, ingest, lan, runner
 from netrecon.collector.scheduler import Job, Scheduler
 from netrecon.collector.sources import (
     arp_scan,
+    cast,
     ipv6_sweep,
     lockdownd,
     mdns,
@@ -94,6 +95,7 @@ def test_run_schedules_the_jobs(monkeypatch: pytest.MonkeyPatch, settings: Setti
         "mld",
         "ssh",
         "tuya",
+        "cast",
         "fingerbank",
         "passive",
     ]
@@ -150,6 +152,8 @@ def lan_found(monkeypatch: pytest.MonkeyPatch, settings: Settings) -> None:
     monkeypatch.setattr(ssh, "run", lambda interface, targets, *, timeout: "")
     # Tuya finds nothing, unless a test says otherwise.
     monkeypatch.setattr(tuya, "run", lambda interface, targets, *, timeout: "")
+    # Cast finds nothing, unless a test says otherwise.
+    monkeypatch.setattr(cast, "run", lambda interface, *, timeout, gap, self_macs: True)
 
 
 @pytest.mark.django_db
@@ -1318,3 +1322,31 @@ def test_tuya_job_fails_without_lan_interface(monkeypatch: pytest.MonkeyPatch, s
 
     monkeypatch.setattr(lan, "detect_lan_interface", not_found)
     assert not runner.tuya_job().run(15)
+
+
+@pytest.mark.django_db
+@pytest.mark.usefixtures("lan_found")
+def test_cast_job_calls_cast_run(monkeypatch: pytest.MonkeyPatch, settings: Settings) -> None:
+    settings.NETRECON_CAST_INTERVAL = timedelta(seconds=90)
+    calls: list[tuple[str, float, timedelta, set[str]]] = []
+
+    def fake_run(interface: lan.Link, *, timeout: float, gap: timedelta, self_macs: set[str]) -> bool:
+        calls.append((interface.name, timeout, gap, set(self_macs)))
+        return True
+
+    monkeypatch.setattr(cast, "run", fake_run)
+    job = runner.cast_job()
+    assert (job.name, job.interval, job.timeout) == ("cast", 90, runner.CAST_TIMEOUT)
+    assert job.run(20)
+    assert calls == [("eth1", 20, timedelta(seconds=270), {"02:00:5e:00:00:01", "02:00:5e:00:00:f8"})]
+
+
+@pytest.mark.django_db
+def test_cast_job_fails_without_lan_interface(monkeypatch: pytest.MonkeyPatch, settings: Settings) -> None:
+    settings.NETRECON_LAN_SUBNETS = SUBNETS
+
+    def not_found(subnets: object) -> lan.Link:
+        raise lan.LanInterfaceNotFound("nope")
+
+    monkeypatch.setattr(lan, "detect_lan_interface", not_found)
+    assert not runner.cast_job().run(15)

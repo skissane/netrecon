@@ -1,0 +1,114 @@
+{% extends "admin/base_site.html" %}
+
+{% load static tz %}
+
+{% block extrahead %}
+  {{ block.super }}
+  <meta http-equiv="refresh" content="{{ refresh_seconds }}">
+  <script src="{% static 'core/local_times.js' %}" defer></script>
+{% endblock extrahead %}
+{% block extrastyle %}
+  {{ block.super }}
+  <link rel="stylesheet" href="{% static 'inventory/now.css' %}">
+{% endblock extrastyle %}
+{% block breadcrumbs %}
+  <div class="breadcrumbs">
+    <a href="{% url 'admin:index' %}">Home</a>
+    › Cast
+  </div>
+{% endblock breadcrumbs %}
+{% block content %}
+  <div id="content-main">
+    <div class="now-banner now-banner-{{ heartbeat.status }}" role="status">
+      Collector: {{ heartbeat.detail }}.
+      <a href="{% url 'health' %}">Health</a>
+    </div>
+    <div class="now-toolbar">
+      <div class="now-summary">
+        <strong>{{ device_count }} Cast device{{ device_count|pluralize }}</strong>
+        {% if active_count %}({{ active_count }} active){% endif %}
+        {% if unreachable_count %}· {{ unreachable_count }} unreachable{% endif %}
+        {% if ignored_count %}· {{ ignored_count }} ignored{% endif %}.
+        Updated
+        <time data-lt-local datetime="{{ rendered_at_iso }}">{{ rendered_at|utc|date:"Y-m-d H:i" }} UTC</time>.
+        <span data-lt-local-only hidden>
+          Times in <span data-lt-time-zone></span>.
+        </span>
+      </div>
+      <div class="now-controls">
+        <a href="{% url 'now' %}">Now</a>
+        · <a href="{% url 'admin:inventory_device_changelist' %}">Device list</a>
+      </div>
+    </div>
+    {% if not rows %}
+      <p>No Google Cast devices discovered yet.</p>
+    {% else %}
+      <section class="module now-group">
+        <h2>Google Cast ({{ device_count }})</h2>
+        <table class="now-table">
+          <thead>
+            <tr>
+              <th scope="col">Device</th>
+              <th scope="col">App</th>
+              <th scope="col">Title</th>
+              <th scope="col">State</th>
+              <th scope="col">Polled</th>
+            </tr>
+          </thead>
+          <tbody>
+            {% for row in rows %}
+              <tr class="{% if row.is_active %}cast-row-active{% elif row.reachable %}cast-row-quiet{% else %}cast-row-unreachable{% endif %}">
+                <td>
+                  <a href="{% url 'device_detail' row.device_id %}">
+                    {% if row.is_unnamed %}
+                      (unnamed)
+                    {% else %}
+                      {{ row.name }}
+                    {% endif %}
+                  </a>
+                  <div class="now-meta now-mono">{{ row.interface_mac }}</div>
+                </td>
+                <td>
+                  {% if row.reachable and row.app_name %}
+                    {{ row.app_name }}
+                  {% else %}
+                    —
+                  {% endif %}
+                </td>
+                <td>
+                  {% if row.title %}
+                    <div class="{% if row.is_active %}cast-title-active{% endif %}">{{ row.title }}</div>
+                    {% if row.subtitle %}<div class="now-meta">{{ row.subtitle }}</div>{% endif %}
+                  {% elif not row.reachable and row.last_error %}
+                    <div class="now-meta">{{ row.last_error }}</div>
+                  {% else %}
+                    —
+                  {% endif %}
+                </td>
+                <td>
+                  <span class="cast-badge {% if row.is_active %}cast-badge-active{% elif row.reachable %}cast-badge-quiet{% else %}cast-badge-unreachable{% endif %}">
+                    {{ row.player_state_label }}
+                  </span>
+                </td>
+                <td>
+                  <div>{{ row.freshness_label }}</div>
+                  <div class="now-meta">
+                    <time data-lt-local
+                          datetime="{{ row.polled_at_iso }}">{{ row.polled_at|utc|date:"Y-m-d H:i" }} UTC</time>
+                  </div>
+                  {% if not row.reachable and row.last_reachable_at %}
+                    <div class="now-meta">
+                      Last seen
+                      <time data-lt-local
+                            datetime="{{ row.last_reachable_at_iso }}">{{ row.last_reachable_at|utc|date:"Y-m-d H:i" }} UTC</time>
+                    </div>
+                  {% endif %}
+                </td>
+              </tr>
+            {% endfor %}
+          </tbody>
+        </table>
+      </section>
+    {% endif %}
+  </div>
+{% endblock content %}

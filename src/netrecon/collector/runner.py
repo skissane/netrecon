@@ -22,6 +22,7 @@ from netrecon.collector import events, ingest, lan
 from netrecon.collector.scheduler import Job, Scheduler
 from netrecon.collector.sources import (
     arp_scan,
+    cast,
     fingerbank,
     ipv6_sweep,
     lockdownd,
@@ -83,6 +84,9 @@ SSH_TIMEOUT = 60.0
 
 # How long Tuya TCP 6668 probes and the neighbour table lookup may take.
 TUYA_TIMEOUT = 30.0
+
+# How long Google Cast TCP 8009 polls and the neighbour table lookup may take.
+CAST_TIMEOUT = 30.0
 
 # How long Fingerbank API lookups may take in one run.
 FINGERBANK_TIMEOUT = 60.0
@@ -454,6 +458,23 @@ def tuya_job() -> Job:
     return Job(name=tuya.SOURCE, interval=interval.total_seconds(), timeout=TUYA_TIMEOUT, run=run)
 
 
+def cast_job() -> Job:
+    """Poll discovered Google Cast devices on TCP 8009 for current playback status."""
+    interval = settings.NETRECON_CAST_INTERVAL
+    gap = interval * settings.NETRECON_GAP_INTERVALS
+
+    def run(timeout: float) -> bool:
+        interface = find_lan_interface()
+        if interface is None:
+            return False
+        self_macs = set(settings.NETRECON_HOST_MACS)
+        if interface.mac:
+            self_macs.add(interface.mac)
+        return cast.run(interface, timeout=timeout, gap=gap, self_macs=self_macs)
+
+    return Job(name=cast.SOURCE, interval=interval.total_seconds(), timeout=CAST_TIMEOUT, run=run)
+
+
 def fingerbank_job() -> Job:
     """Identify devices from DHCP fingerprints via the Fingerbank API."""
     interval = settings.NETRECON_FINGERBANK_INTERVAL
@@ -525,6 +546,7 @@ def jobs(stop: threading.Event | None = None) -> list[Job]:
         mld_job(stop),
         ssh_job(),
         tuya_job(),
+        cast_job(),
         fingerbank_job(),
     ]
     if stop is not None and settings.NETRECON_PASSIVE_ENABLED:

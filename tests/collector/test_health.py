@@ -244,6 +244,7 @@ def test_run_checks() -> None:
         "Source mld",
         "Source ssh",
         "Source tuya",
+        "Source cast",
         "Source passive",
         "Fingerbank",
         "Collector errors",

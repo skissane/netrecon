@@ -11,7 +11,7 @@ from pytest_django import DjangoAssertNumQueries
 from pytest_django.fixtures import Settings
 
 from netrecon.inventory import views as inventory_views
-from netrecon.inventory.models import HEARTBEAT_MAX_AGE, CollectorHeartbeat, Device, Event, ScanRun
+from netrecon.inventory.models import HEARTBEAT_MAX_AGE, CastStatus, CollectorHeartbeat, Device, Event, ScanRun
 from netrecon.inventory.views import (
     MIN_BAR_WIDTH_PCT,
     DeviceRow,
@@ -709,3 +709,120 @@ def test_device_detail_page_for_host_device(admin_client: Client, settings: Sett
     rows = {row.mac: row.can_split for row in admin_client.get(url).context["interfaces"]}
     assert rows == {host_mac: False, phone.mac: True}
     assert admin_client.get(url).context["can_split"]
+
+
+def test_cast_page_requires_login(client: Client) -> None:
+    response = client.get("/admin/cast/")
+    assert response.status_code == 302
+    assert response["Location"] == "/admin/login/?next=/admin/cast/"
+
+
+def test_cast_links_in_top_bar_and_now_page(admin_client: Client) -> None:
+    assert 'href="/admin/cast/"' in admin_client.get("/admin/").content.decode()
+    assert 'href="/admin/cast/"' in admin_client.get("/admin/now/").content.decode()
+
+
+def test_cast_page_empty_state_and_chrome(admin_client: Client, settings: Settings) -> None:
+    settings.NETRECON_CAST_INTERVAL = timedelta(seconds=45)
+    response = admin_client.get("/admin/cast/")
+    assert response.status_code == 200
+    content = response.content.decode()
+    assert '<meta http-equiv="refresh" content="45">' in content
+    assert "core/local_times.js" in content
+    assert "0 Cast devices" in content
+    assert "No Google Cast devices discovered yet." in content
+    assert "Collector: not started yet." in content
+
+
+def test_cast_page_ordering_rendering_fallback_and_ignored(
+    admin_client: Client,
+    django_assert_num_queries: DjangoAssertNumQueries,
+) -> None:
+    now = timezone.now()
+    CollectorHeartbeat.objects.create(pk=1, last_alive=now)
+
+    # Active device (named via Device.friendly_name).
+    active_iface = make_interface("02:00:5e:00:00:51", first_seen=now, last_seen=now)
+    Device.objects.filter(pk=active_iface.device.pk).update(friendly_name="Living Room TV")
+    CastStatus.objects.create(
+        interface=active_iface,
+        reachable=True,
+        app_id="233637DE",
+        app_name="YouTube",
+        player_state=CastStatus.PlayerState.PLAYING,
+        title="Space Documentary",
+        subtitle="Science Channel",
+        polled_at=now - timedelta(seconds=20),
+        last_reachable_at=now - timedelta(seconds=20),
+    )
+
+    # Quiet/idle device (named via mDNS friendly_name fact fallback).
+    idle_iface = make_interface("02:00:5e:00:00:52", first_seen=now, last_seen=now)
+    make_fact(idle_iface, "mdns", "friendly_name", "Kitchen Display", first_seen=now)
+    CastStatus.objects.create(
+        interface=idle_iface,
+        reachable=True,
+        app_id="E8C28D3C",
+        app_name="Backdrop",
+        player_state=CastStatus.PlayerState.IDLE,
+        polled_at=now - timedelta(minutes=2),
+        last_reachable_at=now - timedelta(minutes=2),
+    )
+
+    # Unreachable unnamed device.
+    offline_iface = make_interface("02:00:5e:00:00:53", first_seen=now, last_seen=now)
+    CastStatus.objects.create(
+        interface=offline_iface,
+        reachable=False,
+        player_state=CastStatus.PlayerState.UNKNOWN,
+        polled_at=now - timedelta(seconds=30),
+        last_reachable_at=now - timedelta(hours=1),
+        last_error="no response",
+    )
+
+    # Ignored Cast device should be excluded from the table and counted.
+    ignored_iface = make_interface("02:00:5e:00:00:54", first_seen=now, last_seen=now)
+    Device.objects.filter(pk=ignored_iface.device.pk).update(friendly_name="Ignored Speaker", ignored=True)
+    CastStatus.objects.create(
+        interface=ignored_iface,
+        reachable=True,
+        app_id="CC32E753",
+        app_name="Spotify",
+        player_state=CastStatus.PlayerState.PLAYING,
+        title="Hidden Song",
+        polled_at=now,
+        last_reachable_at=now,
+    )
+
+    # Session + user + heartbeat + statuses + prefetched facts + ignored count = 6 queries.
+    with django_assert_num_queries(6):
+        response = admin_client.get("/admin/cast/")
+
+    assert response.status_code == 200
+    rows = response.context["rows"]
+    assert [(row.name, row.is_unnamed, row.is_active, row.reachable) for row in rows] == [
+        ("Living Room TV", False, True, True),
+        ("Kitchen Display", False, False, True),
+        ("", True, False, False),
+    ]
+    content = response.content.decode()
+    assert "3 Cast devices" in content
+    assert "(1 active)" in content
+    assert "1 unreachable" in content
+    assert "1 ignored" in content
+    assert "cast-row-active" in content
+    assert "cast-row-quiet" in content
+    assert "cast-row-unreachable" in content
+    assert "Space Documentary" in content
+    assert "Science Channel" in content
+    assert "Backdrop" in content
+    assert "Unreachable" in content
+    assert "no response" in content
+    assert "(unnamed)" in content
+    assert reverse("device_detail", args=[active_iface.device.pk]) in content
+    assert reverse("device_detail", args=[idle_iface.device.pk]) in content
+    assert reverse("device_detail", args=[offline_iface.device.pk]) in content
+    assert "Ignored Speaker" not in content
+    assert "Hidden Song" not in content
+    # Active sorts before quiet, which sorts before unreachable.
+    assert content.index("Living Room TV") < content.index("Kitchen Display") < content.index("02:00:5e:00:00:53")
