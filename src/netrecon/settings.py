@@ -167,6 +167,11 @@ def _env_ipv6_address(name: str) -> ipaddress.IPv6Address | None:
 
 NETRECON_LAN_IP6 = _env_ipv6_address("NETRECON_LAN_IP6")
 
+# IEEE OUI vendor database (arp-scan's tab-separated ieee-oui.txt format).
+# Defaults to the file baked into the container image by the arp-scan package;
+# rebuild the image or point this at a custom file to refresh it.
+NETRECON_OUI_FILE: Path | None = _env_path("NETRECON_OUI_FILE") or Path("/usr/share/arp-scan/ieee-oui.txt")
+
 INSTALLED_APPS = [
     # django.contrib.admin, with a custom admin.site (see admin_site.py).
     "netrecon.apps.NetreconAdminConfig",

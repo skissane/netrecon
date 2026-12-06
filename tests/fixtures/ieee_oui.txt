@@ -1,0 +1,16 @@
+# Synthetic ieee-oui.txt fixture for parser tests (made-up prefixes and names only).
+
+# 24-bit MA-L prefix
+00005E	Example Registry
+
+# 28-bit MA-M prefix nested inside 00005E
+00005E1	Example MA-M Corp
+
+# 36-bit MA-S prefix nested inside 00005E1
+00005E123	Example MA-S Ltd
+
+# Another 24-bit MA-L prefix
+005300	Example Devices Inc.
+
+# Locally administered prefix (must never match even though present in the file)
+02005E	Should Not Match

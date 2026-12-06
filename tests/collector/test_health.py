@@ -14,6 +14,7 @@ from netrecon.collector import health, runner
 from netrecon.collector.health import Check, Source, Status
 from netrecon.inventory.models import CollectorHeartbeat, Event, ScanRun
 from tests.collector.test_runner import SUBNETS
+from tests.fixtures import FIXTURES
 from tests.inventory.factories import T0, make_interface, make_sighting
 
 SOURCE = Source("arp-scan", timedelta(minutes=5), timedelta(minutes=2))
@@ -66,6 +67,17 @@ def test_admin_user() -> None:
     user.is_staff = user.is_superuser = True
     user.save()
     assert health.check_admin_user() == Check("Admin user", Status.OK, "user netadmin exists")
+
+
+def test_oui(tmp_path: Path) -> None:
+    assert health.check_oui(None) == Check("OUI database", Status.FAILED, "NETRECON_OUI_FILE not set")
+    missing = tmp_path / "missing.txt"
+    assert health.check_oui(missing) == Check("OUI database", Status.FAILED, f"{missing} not found")
+    empty = tmp_path / "empty.txt"
+    empty.write_text("# nothing\n", encoding="utf-8")
+    assert health.check_oui(empty) == Check("OUI database", Status.FAILED, f"{empty}: no entries")
+    fixture = FIXTURES / "ieee_oui.txt"
+    assert health.check_oui(fixture) == Check("OUI database", Status.OK, f"{fixture}: 5 entries")
 
 
 @pytest.mark.django_db
@@ -181,6 +193,7 @@ def test_run_checks() -> None:
         "Database",
         "Database files",
         "Admin user",
+        "OUI database",
         "Collector",
         "Source neigh",
         "Source arp-scan",

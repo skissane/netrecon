@@ -22,7 +22,7 @@ from django.db import DatabaseError, connection
 from django.db.migrations.executor import MigrationExecutor
 from django.utils import timezone
 
-from netrecon.collector import runner
+from netrecon.collector import oui, runner
 from netrecon.collector.scheduler import OVERRUN_GRACE, Job
 from netrecon.collector.sources import arp_scan, ipv6_sweep, mdns, neigh
 from netrecon.core.management.commands.ensure_superuser import DEFAULT_USERNAME
@@ -129,6 +129,18 @@ def check_admin_user() -> Check:
     return Check(name, Status.OK, f"user {DEFAULT_USERNAME} exists")
 
 
+def check_oui(path: Path | None) -> Check:
+    name = "OUI database"
+    if path is None:
+        return Check(name, Status.FAILED, "NETRECON_OUI_FILE not set")
+    if not path.is_file():
+        return Check(name, Status.FAILED, f"{path} not found")
+    entries = len(oui.load_cached(path))
+    if not entries:
+        return Check(name, Status.FAILED, f"{path}: no entries")
+    return Check(name, Status.OK, f"{path}: {entries} entries")
+
+
 def check_heartbeat(heartbeat: CollectorHeartbeat | None, now: datetime) -> Check:
     name = "Collector"
     if heartbeat is None:
@@ -200,6 +212,7 @@ def run_checks(now: datetime | None = None) -> list[Check]:
     checks += [
         check_files(Path(settings.NETRECON_DATA_DIR), database),
         check_admin_user(),
+        check_oui(settings.NETRECON_OUI_FILE),
         check_heartbeat(heartbeat, now),
     ]
     source_checks = [check_source(source, heartbeat, now) for source in sources()]
