@@ -64,4 +64,4 @@ EXPOSE 8000
 
 USER netrecon
 
-CMD ["gunicorn", "netrecon.wsgi", "--bind", "0.0.0.0:8000", "--workers", "2", "--worker-tmp-dir", "/dev/shm", "--no-control-socket"]
+CMD ["gunicorn", "netrecon.wsgi", "--config", "python:netrecon.gunicorn_conf", "--bind", "0.0.0.0:8000", "--workers", "2", "--worker-tmp-dir", "/dev/shm", "--no-control-socket"]

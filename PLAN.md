@@ -180,7 +180,8 @@ A small loop that runs in the same process as the collector. Each job has an int
 - **Additions per service:**
   - `collector`: `cap_add: [NET_RAW]`, `user: "0:10001"`.
   - `web` and `migrate`: `user: "10001:10001"`.
-- **Logging:** the `journald` logging driver, so `journalctl -u netrecon` (or filtering by container name) shows logs from all three services.
+- **Logging:** the `journald` logging driver, so `journalctl CONTAINER_NAME=netrecon-web-1` (and so on) shows each service's logs.
+  `web` logs every request in combined format, with the client from `Cf-Connecting-IP` or `X-Forwarded-For` and the Cloudflare Access user, if any (`src/netrecon/gunicorn_conf.py`).
 - **Restarts:** `restart: unless-stopped` on `web` and `collector`, `restart: "no"` on `migrate`.
 
 ## 9. Host installer (`install.py`)
