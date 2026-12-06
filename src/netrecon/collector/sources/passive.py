@@ -122,6 +122,34 @@ def build_passive_bpf() -> bytes:
     return b"".join(instructions)
 
 
+def build_mld_bpf() -> bytes:
+    """Classic BPF program passing only VLAN-tagged frames and IPv6 frames
+    whose next header is ICMPv6 (58) or Hop-by-Hop Options (0)."""
+    ld_h_abs = _BPF_LD | _BPF_H | _BPF_ABS
+    ld_b_abs = _BPF_LD | _BPF_B | _BPF_ABS
+    jeq = _BPF_JMP | _BPF_JEQ | _BPF_K
+    ret = _BPF_RET | _BPF_K
+
+    instructions = [
+        # 0: EtherType at byte 12.
+        _bpf_stmt(ld_h_abs, 12),
+        # 1..2: VLAN-tagged frames -> ACCEPT (7).
+        _bpf_jump(jeq, packets.ETH_P_8021Q, 5, 0),
+        _bpf_jump(jeq, packets.ETH_P_8021AD, 4, 0),
+        # 3: IPv6 -> 4, else REJECT (8).
+        _bpf_jump(jeq, packets.ETH_P_IPV6, 0, 4),
+        # 4..6: IPv6 next header: ICMPv6 (58) or Hop-by-Hop (0) -> ACCEPT (7), else REJECT (8).
+        _bpf_stmt(ld_b_abs, 20),
+        _bpf_jump(jeq, packets.IPPROTO_ICMPV6, 1, 0),
+        _bpf_jump(jeq, packets.IPPROTO_HOPOPTS, 0, 1),
+        # 7: ACCEPT.
+        _bpf_stmt(ret, _RECV_BUFFER_BYTES),
+        # 8: REJECT.
+        _bpf_stmt(ret, 0),
+    ]
+    return b"".join(instructions)
+
+
 def open_capture_socket(interface_name: str, *, bpf_filter: bytes | None = None) -> socket.socket:
     """Open a non-blocking ``AF_PACKET`` raw socket on ``interface_name`` with
     ``PACKET_MR_ALLMULTI`` and an optional classic BPF filter."""

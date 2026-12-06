@@ -34,3 +34,4 @@ Not failures: clients behind a mesh point are untested ([#41](https://github.com
 - [ ] **Devices** shows `netbios` hostnames and workgroups (Windows, Samba, NAS devices).
 - [ ] **Devices** shows `rdns` hostnames from the router's reverse DNS.
 - [ ] **Health** shows `Source passive` OK; **Devices** shows `dhcp`, `arp`, `ndp` and `mld` sightings.
+- [ ] **Health** shows `Source mld` OK; it discovers IPv6 nodes (including devices that ignore `ff02::1` echo requests) without disrupting the router's own MLD querier.

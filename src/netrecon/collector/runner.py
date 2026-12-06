@@ -20,7 +20,7 @@ from django.utils import timezone
 
 from netrecon.collector import events, ingest, lan
 from netrecon.collector.scheduler import Job, Scheduler
-from netrecon.collector.sources import arp_scan, ipv6_sweep, mdns, neigh, netbios, passive, rdns, ssdp, wsd
+from netrecon.collector.sources import arp_scan, ipv6_sweep, mdns, mld, neigh, netbios, passive, rdns, ssdp, wsd
 from netrecon.collector.tools import ToolError
 from netrecon.inventory.addresses import IPAddress, Scope, address_scope
 from netrecon.inventory.models import CollectorHeartbeat, ScanRun, online_since
@@ -55,6 +55,9 @@ NETBIOS_TIMEOUT = 30.0
 
 # How long reverse DNS (PTR) lookups against the resolver may take.
 RDNS_TIMEOUT = 30.0
+
+# How long an active MLD general query and report capture may take.
+MLD_TIMEOUT = 30.0
 
 # Retry delay after a passive sniffer failure before exponential backoff.
 PASSIVE_RETRY_INTERVAL = 60.0
@@ -324,6 +327,29 @@ def rdns_job() -> Job:
     return Job(name=rdns.SOURCE, interval=interval.total_seconds(), timeout=RDNS_TIMEOUT, run=run)
 
 
+def mld_job(stop: threading.Event | None = None) -> Job:
+    """Send an MLDv2 General Query to ``ff02::1`` and capture MLD reports."""
+    interval = settings.NETRECON_MLD_INTERVAL
+    gap = interval * settings.NETRECON_GAP_INTERVALS
+
+    def run(timeout: float) -> bool:
+        interface = find_lan_interface()
+        if interface is None:
+            return False
+        result = scan(
+            mld.SOURCE,
+            interface,
+            gap,
+            lambda _name: mld.run(interface, timeout=timeout, stop=stop),
+            mld.parse,
+        )
+        if result.status == ScanRun.Status.OK:
+            events.check_ipv6_only()
+        return result.status == ScanRun.Status.OK
+
+    return Job(name=mld.SOURCE, interval=interval.total_seconds(), timeout=MLD_TIMEOUT, run=run)
+
+
 def passive_job(stop: threading.Event) -> Job:
     """Capture broadcast and multicast LAN traffic continuously until ``stop`` is set."""
     flush_interval = settings.NETRECON_PASSIVE_FLUSH_INTERVAL
@@ -375,6 +401,7 @@ def jobs(stop: threading.Event | None = None) -> list[Job]:
         wsd_job(),
         netbios_job(),
         rdns_job(),
+        mld_job(stop),
     ]
     if stop is not None and settings.NETRECON_PASSIVE_ENABLED:
         result.append(passive_job(stop))

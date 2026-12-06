@@ -69,6 +69,7 @@ _DHCP_OPT_END = 255
 _DHCP_MSG_ACK = 5
 
 # ICMPv6 types and NDP option types.
+ICMPV6_MLD_QUERY = 130
 ICMPV6_MLDV1_REPORT = 131
 ICMPV6_NDP_RS = 133
 ICMPV6_NDP_RA = 134
@@ -131,7 +132,7 @@ def _format_mac(raw: bytes) -> str:
     return ":".join(f"{octet:02x}" for octet in raw)
 
 
-def _is_usable_unicast_ip(address: IPAddress) -> bool:
+def is_usable_unicast_ip(address: IPAddress) -> bool:
     if address.is_unspecified or address.is_multicast or address.is_loopback:
         return False
     return address != _IPV4_BROADCAST
@@ -263,10 +264,10 @@ def _parse_arp(payload: bytes, seen: datetime) -> ParseResult:
         return ParseResult()
     spa = ipaddress.IPv4Address(payload[14:18])
     tpa = ipaddress.IPv4Address(payload[24:28])
-    if _is_usable_unicast_ip(spa):
+    if is_usable_unicast_ip(spa):
         return ParseResult(observations=(Observation(mac=sha, source=ARP_SOURCE, seen=seen, address=spa),))
     # RFC 5227 ARP probe: record the waking MAC without claiming the target IP.
-    if oper == _ARP_OPER_REQUEST and spa.is_unspecified and _is_usable_unicast_ip(tpa):
+    if oper == _ARP_OPER_REQUEST and spa.is_unspecified and is_usable_unicast_ip(tpa):
         return ParseResult(observations=(Observation(mac=sha, source=ARP_SOURCE, seen=seen, address=None),))
     return ParseResult()
 
@@ -318,7 +319,7 @@ def _parse_dhcpv4(payload: bytes, seen: datetime) -> ParseResult:
             facts.add(("dhcp_fingerprint", ",".join(str(code) for code in opt_val)))
 
     if op == _DHCP_OP_REQUEST:
-        address = ciaddr if _is_usable_unicast_ip(ciaddr) else None
+        address = ciaddr if is_usable_unicast_ip(ciaddr) else None
         return ParseResult(
             observations=(
                 Observation(
@@ -330,7 +331,7 @@ def _parse_dhcpv4(payload: bytes, seen: datetime) -> ParseResult:
                 ),
             )
         )
-    if op == _DHCP_OP_REPLY and msg_type == _DHCP_MSG_ACK and _is_usable_unicast_ip(yiaddr):
+    if op == _DHCP_OP_REPLY and msg_type == _DHCP_MSG_ACK and is_usable_unicast_ip(yiaddr):
         return ParseResult(observations=(Observation(mac=chaddr, source=DHCP_SOURCE, seen=seen, address=yiaddr),))
     return ParseResult()
 
@@ -368,7 +369,7 @@ def _parse_ndp_options(data: bytes, offset: int) -> _NdpOptions:
             prefix_addr = ipaddress.IPv6Address(data[pos + 16 : pos + 32])
             if (
                 0 < prefix_len <= 128
-                and _is_usable_unicast_ip(prefix_addr)
+                and is_usable_unicast_ip(prefix_addr)
                 and address_scope(prefix_addr) == Scope.GLOBAL
             ):
                 prefix = ipaddress.IPv6Network((prefix_addr, prefix_len), strict=False)
@@ -391,7 +392,7 @@ def _parse_ndp(eth_src_mac: str, packet: _Ipv6Packet, seen: datetime) -> ParseRe
     if icmp_type == ICMPV6_NDP_RS:
         options = _parse_ndp_options(icmp, 8)
         mac = options.slla or eth_src_mac
-        address = packet.src_ip if _is_usable_unicast_ip(packet.src_ip) else None
+        address = packet.src_ip if is_usable_unicast_ip(packet.src_ip) else None
         return ParseResult(observations=(Observation(mac=mac, source=NDP_SOURCE, seen=seen, address=address),))
 
     if icmp_type == ICMPV6_NDP_RA:
@@ -399,7 +400,7 @@ def _parse_ndp(eth_src_mac: str, packet: _Ipv6Packet, seen: datetime) -> ParseRe
             return ParseResult()
         options = _parse_ndp_options(icmp, 16)
         mac = options.slla or eth_src_mac
-        address = packet.src_ip if _is_usable_unicast_ip(packet.src_ip) else None
+        address = packet.src_ip if is_usable_unicast_ip(packet.src_ip) else None
         return ParseResult(
             observations=(Observation(mac=mac, source=NDP_SOURCE, seen=seen, address=address),),
             ra_prefixes=options.prefixes,
@@ -411,14 +412,14 @@ def _parse_ndp(eth_src_mac: str, packet: _Ipv6Packet, seen: datetime) -> ParseRe
         target = ipaddress.IPv6Address(icmp[8:24])
         if packet.src_ip.is_unspecified:
             # Duplicate Address Detection (RFC 4862): target is the sender's tentative address.
-            if _is_usable_unicast_ip(target):
+            if is_usable_unicast_ip(target):
                 return ParseResult(
                     observations=(Observation(mac=eth_src_mac, source=NDP_SOURCE, seen=seen, address=target),)
                 )
             return ParseResult()
         options = _parse_ndp_options(icmp, 24)
         mac = options.slla or eth_src_mac
-        if _is_usable_unicast_ip(packet.src_ip):
+        if is_usable_unicast_ip(packet.src_ip):
             return ParseResult(
                 observations=(Observation(mac=mac, source=NDP_SOURCE, seen=seen, address=packet.src_ip),)
             )
@@ -428,7 +429,7 @@ def _parse_ndp(eth_src_mac: str, packet: _Ipv6Packet, seen: datetime) -> ParseRe
         if len(icmp) < 24:
             return ParseResult()
         target = ipaddress.IPv6Address(icmp[8:24])
-        if not _is_usable_unicast_ip(target):
+        if not is_usable_unicast_ip(target):
             return ParseResult()
         options = _parse_ndp_options(icmp, 24)
         mac = options.tlla or eth_src_mac
@@ -571,14 +572,14 @@ def _parse_mdns_records(payload: bytes) -> list[mdns.MdnsRecord]:
 
         if rr_type == _DNS_TYPE_A and rdlength == 4:
             ip4 = ipaddress.IPv4Address(payload[rdata_start:rdata_end])
-            if _is_usable_unicast_ip(ip4):
+            if is_usable_unicast_ip(ip4):
                 host_display.setdefault(folded_owner, rr_name)
                 addrs = addresses_by_host.setdefault(folded_owner, [])
                 if ip4 not in addrs:
                     addrs.append(ip4)
         elif rr_type == _DNS_TYPE_AAAA and rdlength == 16:
             ip6 = ipaddress.IPv6Address(payload[rdata_start:rdata_end])
-            if _is_usable_unicast_ip(ip6):
+            if is_usable_unicast_ip(ip6):
                 host_display.setdefault(folded_owner, rr_name)
                 addrs = addresses_by_host.setdefault(folded_owner, [])
                 if ip6 not in addrs:
@@ -643,7 +644,7 @@ def _parse_mdns(eth_src_mac: str, ip_src: IPAddress, payload: bytes, seen: datet
         return ParseResult()
 
     addresses: list[IPAddress] = []
-    if _is_usable_unicast_ip(ip_src):
+    if is_usable_unicast_ip(ip_src):
         addresses.append(ip_src)
 
     facts: set[tuple[str, str]] = set()
@@ -722,7 +723,7 @@ def parse_frame(frame: bytes, seen: datetime) -> ParseResult:
                 report = _parse_mld_icmpv6(eth.src_mac, ipv6)
                 if report is None:
                     return ParseResult()
-                address = report.src_ip if _is_usable_unicast_ip(report.src_ip) else None
+                address = report.src_ip if is_usable_unicast_ip(report.src_ip) else None
                 return ParseResult(
                     observations=(Observation(mac=report.src_mac, source=MLD_SOURCE, seen=seen, address=address),)
                 )
