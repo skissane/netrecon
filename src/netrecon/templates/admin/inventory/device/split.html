@@ -1,0 +1,49 @@
+{% extends "admin/base_site.html" %}
+
+{% block breadcrumbs %}
+  <div class="breadcrumbs">
+    <a href="{% url 'admin:index' %}">Home</a>
+    › <a href="{% url 'admin:app_list' app_label=opts.app_label %}">{{ opts.app_config.verbose_name }}</a>
+    › <a href="{% url 'admin:inventory_device_changelist' %}">{{ opts.verbose_name_plural|capfirst }}</a>
+    › <a href="{% url 'admin:inventory_device_change' source_device.pk %}">{{ source_device }}</a>
+    › Split interface
+  </div>
+{% endblock breadcrumbs %}
+{% block content %}
+  <div id="content-main">
+    <p>
+      Move interface <code>{{ interface.mac }}</code> out of
+      <a href="{% url 'admin:inventory_device_change' source_device.pk %}">{{ source_device }}</a>
+      into a new device?
+      {{ source_device }} will keep its {{ remaining_count }} remaining interface{{ remaining_count|pluralize }}.
+    </p>
+    <table>
+      <thead>
+        <tr>
+          <th scope="col">MAC</th>
+          <th scope="col">Vendor</th>
+          <th scope="col">First seen</th>
+          <th scope="col">Last seen</th>
+        </tr>
+      </thead>
+      <tbody>
+        <tr>
+          <td>
+            <code>{{ interface.mac }}</code>
+          </td>
+          <td>{{ interface.vendor }}</td>
+          <td>{{ interface_first_seen }}</td>
+          <td>{{ interface_last_seen }}</td>
+        </tr>
+      </tbody>
+    </table>
+    <form method="post">
+      {% csrf_token %}
+      <div class="submit-row">
+        <input type="submit" value="Split into new device" class="default">
+        <a href="{% url 'admin:inventory_device_change' source_device.pk %}"
+           class="button cancel-link">Cancel</a>
+      </div>
+    </form>
+  </div>
+{% endblock content %}
