@@ -15,30 +15,49 @@
       ]
     },
     "device_name": "Operating System/Apple iOS/Apple iPhone",
-    "os": {
+    "manufacturer": {
+      "id": 0,
+      "name": ""
+    },
+    "operating_system": {
       "id": 33,
       "name": "Apple iOS"
     },
     "version": "17",
-    "score": 65
+    "score": 65,
+    "request_id": "00000000-0000-0000-0000-000000000001"
   },
   "windows": {
     "device": {
-      "id": 24,
-      "name": "Windows OS",
+      "id": 7537,
+      "name": "Microsoft Windows Kernel 6.0",
       "parents": [
         {
+          "id": 7536,
+          "name": "Microsoft Windows Kernel 6.x"
+        },
+        {
           "id": 1,
+          "name": "Windows OS"
+        },
+        {
+          "id": 16879,
           "name": "Operating System"
         }
       ]
     },
-    "os": {
-      "id": 24,
-      "name": "Windows"
+    "device_name": "Operating System/Windows OS/Microsoft Windows Kernel 6.x/Microsoft Windows Kernel 6.0",
+    "manufacturer": {
+      "id": 0,
+      "name": ""
     },
-    "version": "11",
-    "score": 50
+    "operating_system": {
+      "id": 0,
+      "name": ""
+    },
+    "version": "Vista/Server 2008",
+    "score": 75,
+    "request_id": "00000000-0000-0000-0000-000000000002"
   },
   "minimal": {
     "device": {

@@ -282,13 +282,12 @@ def test_check_fingerbank(tmp_path: Path) -> None:
     assert check.status == Status.OK
     assert "1 cached" in check.detail
 
-    # Rate limited -> FAILED.
+    # Rate limited -> OK: the cooldown clears it.
     state.rate_limited_until = T0 + timedelta(minutes=30)
     state.last_status = FingerbankState.Status.RATE_LIMITED
     state.save()
     check = health.check_fingerbank(key_file, T0)
-    assert check.status == Status.FAILED
-    assert "rate limited" in check.detail
+    assert check == Check("Fingerbank", Status.OK, "API key set; rate limited for 30 min")
 
     # Auth error -> FAILED.
     state.rate_limited_until = None

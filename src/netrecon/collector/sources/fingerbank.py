@@ -186,13 +186,9 @@ def parse_response(body: str) -> FingerbankMatch | None:
                     if parent_name:
                         parents.append(parent_name)
 
-    os_obj = data.get("os")
-    if isinstance(os_obj, dict):
-        os_name = _nonempty_str(os_obj.get("name"))
-    elif isinstance(os_obj, str):
-        os_name = os_obj.strip()
-    else:
-        os_name = ""
+    # Present only when the inputs tie the device to an OS; its name may be empty.
+    os_obj = data.get("operating_system")
+    os_name = _nonempty_str(os_obj.get("name")) if isinstance(os_obj, dict) else ""
 
     version = _nonempty_str(data.get("version"))
 
@@ -216,20 +212,31 @@ def parse_response(body: str) -> FingerbankMatch | None:
 def match_facts(match: FingerbankMatch) -> tuple[tuple[str, str], ...]:
     """Convert a FingerbankMatch into ``(key, value)`` fact pairs."""
     facts: list[tuple[str, str]] = []
+    # Fingerbank lists parents nearest first; the version belongs to the OS when
+    # there is one, otherwise to the device.
+    version_on_device = bool(match.version) and not match.os_name
     if match.device_name:
-        if match.parents:
-            chain = " > ".join([*reversed(match.parents), match.device_name])
-        else:
-            chain = match.device_name
+        chain = " > ".join([*reversed(match.parents), match.device_name])
+        if version_on_device:
+            chain = f"{chain} ({match.version})"
         facts.append(("device", chain))
-    if match.os_name:
-        os_value = f"{match.os_name} {match.version}".strip() if match.version else match.os_name
-        facts.append(("os", os_value))
-    elif match.version:
+    elif version_on_device:
         facts.append(("version", match.version))
+    if match.os_name:
+        os_value = f"{match.os_name} {match.version}" if match.version else match.os_name
+        facts.append(("os", os_value))
     if match.score is not None:
         facts.append(("score", str(match.score)))
     return tuple(facts)
+
+
+def _is_no_match(body: bytes) -> bool:
+    """Whether a 404 body is Fingerbank's own "no result found" reply."""
+    try:
+        data = json.loads(body)
+    except ValueError:
+        return False
+    return isinstance(data, dict) and isinstance(data.get("errors"), dict)
 
 
 def interrogate(
@@ -313,7 +320,12 @@ def interrogate(
         response = conn.getresponse()
 
         if response.status == 404:
-            return ApiResponse(ApiStatus.NOT_FOUND)
+            # A real "no match" carries a JSON "errors" object; anything else
+            # (a wrong path, a proxy's page) must not be cached for 30 days.
+            body_404 = response.read(max_bytes + 1)
+            if len(body_404) <= max_bytes and _is_no_match(body_404):
+                return ApiResponse(ApiStatus.NOT_FOUND)
+            return ApiResponse(ApiStatus.ERROR, error="HTTP 404")
         if response.status == 429:
             return ApiResponse(ApiStatus.RATE_LIMITED, error="HTTP 429 rate limited")
         if response.status in (401, 403):
@@ -438,7 +450,7 @@ def run(
     try:
         api_key = read_api_key(api_key_file)
     except OSError as error:
-        message = f"Could not read Fingerbank API key file: {error}"
+        message = f"could not read API key: {error}"
         logger.warning("%s", message)
         ScanRun.objects.create(
             source=SOURCE,

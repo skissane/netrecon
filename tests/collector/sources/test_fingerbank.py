@@ -81,6 +81,19 @@ def test_parse_response_and_match_facts() -> None:
     assert minimal == fingerbank.FingerbankMatch(device_name="Generic IoT Device", score=30)
     assert fingerbank.match_facts(minimal) == (("device", "Generic IoT Device"), ("score", "30"))
 
+    # An empty operating_system name: the version belongs to the device.
+    windows = fingerbank.parse_response(_fixture("windows"))
+    assert windows is not None
+    assert windows.os_name == ""
+    assert fingerbank.match_facts(windows) == (
+        (
+            "device",
+            "Operating System > Windows OS > Microsoft Windows Kernel 6.x > Microsoft Windows Kernel 6.0"
+            " (Vista/Server 2008)",
+        ),
+        ("score", "75"),
+    )
+
 
 @pytest.mark.parametrize("bad_body", ["", "not json", "[]", "{}", '{"score": 50}', '{"device": {"name": ""}}'])
 def test_parse_response_rejects_malformed_or_empty(bad_body: str) -> None:
@@ -161,7 +174,7 @@ def test_interrogate_success_and_privacy_payload() -> None:
 
     assert resp.status == fingerbank.ApiStatus.OK
     assert resp.match is not None
-    assert resp.match.device_name == "Windows OS"
+    assert resp.match.device_name == "Microsoft Windows Kernel 6.0"
     assert len(seen) == 1
     assert seen[0]["query"] == {"key": [TEST_KEY]}
     # Privacy invariant: only dhcp_fingerprint and dhcp_vendor are ever transmitted.
@@ -171,7 +184,7 @@ def test_interrogate_success_and_privacy_payload() -> None:
 @pytest.mark.parametrize(
     ("http_status", "expected_status"),
     [
-        (404, fingerbank.ApiStatus.NOT_FOUND),
+        (404, fingerbank.ApiStatus.ERROR),
         (429, fingerbank.ApiStatus.RATE_LIMITED),
         (401, fingerbank.ApiStatus.AUTH_ERROR),
         (403, fingerbank.ApiStatus.AUTH_ERROR),
@@ -192,6 +205,27 @@ def test_interrogate_http_status_mapping(http_status: int, expected_status: fing
 
     assert resp.status == expected_status
     assert TEST_KEY not in resp.error
+
+
+@pytest.mark.parametrize(
+    ("body", "expected_status"),
+    [
+        (b'{"errors": {"details": "No result found"}}', fingerbank.ApiStatus.NOT_FOUND),
+        (b"<html>Not Found</html>", fingerbank.ApiStatus.ERROR),
+        (b'{"message": "no route"}', fingerbank.ApiStatus.ERROR),
+    ],
+)
+def test_interrogate_caches_only_fingerbanks_own_404(body: bytes, expected_status: fingerbank.ApiStatus) -> None:
+    def reply(handler: BaseHTTPRequestHandler) -> None:
+        handler.send_response(404)
+        handler.send_header("Content-Length", str(len(body)))
+        handler.end_headers()
+        handler.wfile.write(body)
+
+    with _fake_api_server(reply) as (url, _seen):
+        resp = fingerbank.interrogate(FP_IOS, "", TEST_KEY, timeout=5.0, api_url=url)
+
+    assert resp.status == expected_status
 
 
 def test_interrogate_enforces_max_bytes_and_timeout() -> None:
@@ -279,9 +313,9 @@ def test_run_deduplicates_caches_and_preserves_offline_timestamps(tmp_path: Path
         "score": "65",
     }
     assert dict(Fact.objects.filter(interface=iface_c, source="fingerbank").values_list("key", "value")) == {
-        "device": "Operating System > Windows OS",
-        "os": "Windows 11",
-        "score": "50",
+        "device": "Operating System > Windows OS > Microsoft Windows Kernel 6.x > Microsoft Windows Kernel 6.0"
+        " (Vista/Server 2008)",
+        "score": "75",
     }
 
     # Second run within 30 days: 0 API calls (cache hit).

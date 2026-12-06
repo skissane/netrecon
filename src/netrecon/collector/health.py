@@ -121,6 +121,10 @@ def _ago(then: datetime, now: datetime) -> str:
     return f"{seconds // 3600} h ago"
 
 
+def _minutes(delta: timedelta) -> int:
+    return max(1, round(delta.total_seconds() / 60))
+
+
 def check_migrations() -> Check:
     name = "Database"
     try:
@@ -234,14 +238,15 @@ def check_fingerbank(key_file: Path, now: datetime) -> Check:
     try:
         key = fingerbank.read_api_key(key_file)
     except OSError as error:
-        return Check(name, Status.FAILED, f"could not read {key_file}: {error}")
+        return Check(name, Status.FAILED, f"could not read API key: {error}")
     if key is None:
         return Check(name, Status.OK, "not configured (no API key)")
     state = FingerbankState.objects.filter(pk=1).first()
     if state is None or state.last_lookup_at is None:
         return Check(name, Status.OK, "API key set; no lookups yet")
     if state.rate_limited_until is not None and state.rate_limited_until > now:
-        return Check(name, Status.FAILED, "API key set; rate limited")
+        # Clears itself when the cooldown ends.
+        return Check(name, Status.OK, f"API key set; rate limited for {_minutes(state.rate_limited_until - now)} min")
     if state.last_status in (FingerbankState.Status.AUTH_ERROR, FingerbankState.Status.ERROR):
         detail = f"API key set; last lookup failed ({_ago(state.last_lookup_at, now)})"
         if state.last_error:
