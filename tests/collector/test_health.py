@@ -241,6 +241,7 @@ def test_run_checks() -> None:
         "Source rdns",
         "Source lockdownd",
         "Source mld",
+        "Source ssh",
         "Source passive",
         "Collector errors",
         "Devices",

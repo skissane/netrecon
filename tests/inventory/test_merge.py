@@ -335,3 +335,42 @@ def test_suggest_merges_matches_reverse_dns_names_by_first_label() -> None:
     [suggestion] = suggest_merges()
     assert suggestion.hostname == "desk-pc"
     assert {device.pk for device in suggestion.devices} == {wired.device.pk, wireless.device.pk}
+
+
+def test_suggest_merges_matches_ssh_host_keys_and_deduplicates() -> None:
+    fp_ed = "SHA256:WNMKg0xL3CHSLb/yLmBK0TGMvymMSKnixtAQ+rTLG54"
+    fp_rsa = "SHA256:98kuxU4tQOT5yWNzCb8+7y/BTh2yGeSA8t1DKY/3N68"
+
+    # Two interfaces on different devices sharing multiple SSH host keys -> one suggestion (ed25519 preferred).
+    wired = make_interface("02:00:5e:00:00:01", first_seen=T0)
+    make_fact(wired, "ssh", "hostkey_ed25519", fp_ed)
+    make_fact(wired, "ssh", "hostkey_rsa", fp_rsa)
+    wireless = make_interface("02:00:5e:00:00:02", first_seen=T0 + timedelta(hours=1))
+    make_fact(wireless, "ssh", "hostkey_ed25519", fp_ed)
+    make_fact(wireless, "ssh", "hostkey_rsa", fp_rsa)
+
+    # Ignored device sharing the same host key is excluded.
+    ignored = make_interface("02:00:5e:00:00:03", first_seen=T0)
+    ignored.device.ignored = True
+    ignored.device.save()
+    make_fact(ignored, "ssh", "hostkey_ed25519", fp_ed)
+
+    # Already-merged device with two interfaces sharing a host key produces no suggestion.
+    merged_a = make_interface("02:00:5e:00:00:04", first_seen=T0)
+    merged_b = make_interface("02:00:5e:00:00:05", device=merged_a.device, first_seen=T0)
+    make_fact(merged_a, "ssh", "hostkey_ed25519", "SHA256:C+9ABn9xP7o5Bn8SY/OT4bXbKrEzS/G+uW6ACtUjmWY")
+    make_fact(merged_b, "ssh", "hostkey_ed25519", "SHA256:C+9ABn9xP7o5Bn8SY/OT4bXbKrEzS/G+uW6ACtUjmWY")
+
+    # Devices sharing both a hostname and an SSH host key produce only the hostname suggestion.
+    both_a = make_interface("02:00:5e:00:00:06", first_seen=T0)
+    both_b = make_interface("02:00:5e:00:00:07", first_seen=T0 + timedelta(hours=1))
+    make_fact(both_a, "mdns", "hostname", "server.local")
+    make_fact(both_b, "mdns", "hostname", "server.local")
+    make_fact(both_a, "ssh", "hostkey_ed25519", "SHA256:Ei4ouFnzux7NSEpVRaF7GuS41uGsXNlYGUCpa8yA/Mk")
+    make_fact(both_b, "ssh", "hostkey_ed25519", "SHA256:Ei4ouFnzux7NSEpVRaF7GuS41uGsXNlYGUCpa8yA/Mk")
+
+    suggestions = suggest_merges()
+    assert [(s.hostname, {d.pk for d in s.devices}) for s in suggestions] == [
+        ("server", {both_a.device.pk, both_b.device.pk}),
+        (f"SSH host key {fp_ed}", {wired.device.pk, wireless.device.pk}),
+    ]

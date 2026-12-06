@@ -6,7 +6,15 @@ from pathlib import Path
 import pytest
 from pytest_django.fixtures import Settings
 
-from netrecon.collector.ingest import HOST_SOURCE, Observation, ingest, recent_ipv4, recent_macs, sync_host
+from netrecon.collector.ingest import (
+    HOST_SOURCE,
+    Observation,
+    ingest,
+    recent_ipv4,
+    recent_macs,
+    recent_targets,
+    sync_host,
+)
 from netrecon.inventory.models import AddressSighting, Device, Event, Fact, Interface
 from tests.fixtures import FIXTURES
 from tests.inventory.factories import make_interface
@@ -165,6 +173,43 @@ def test_recent_macs() -> None:
     ingest([obs(T0, mac=OTHER_MAC), obs(T0 + timedelta(minutes=1)), obs(T0, address="2001:db8:0:1::20")], gap=GAP)
     assert recent_macs(T0 - timedelta(minutes=5)) == {V4: MAC, V6: MAC}
     assert recent_ipv4(T0 - timedelta(minutes=5)) == [V4]
+
+
+def test_recent_targets_skips_self_and_prefers_best_ipv6_scope(settings: Settings) -> None:
+    settings.NETRECON_HOST_IPS = frozenset({ipaddress.ip_address("192.0.2.10")})
+    self_mac = "02:00:5e:00:00:01"
+    mac_a = "02:00:5e:00:00:14"
+    mac_b = "02:00:5e:00:00:15"
+    mac_c = "02:00:5e:00:00:16"
+    ingest(
+        [
+            # Self interface should be excluded.
+            obs(T0, mac=self_mac, address="192.0.2.11"),
+            obs(T0, mac=self_mac, address="2001:db8:0:1::11"),
+            # Host IP seen on a non-self MAC should also be excluded.
+            obs(T0, mac=mac_c, address="192.0.2.10"),
+            # Stale sighting should be excluded.
+            obs(T0 - timedelta(hours=1), mac=mac_c, address="192.0.2.99"),
+            # mac_a has IPv4 + link-local + ULA + two global IPv6 addresses (latest global wins).
+            obs(T0, mac=mac_a, address="192.0.2.20"),
+            obs(T0, mac=mac_a, address="fe80::14"),
+            obs(T0, mac=mac_a, address="fd00:db8::14"),
+            obs(T0, mac=mac_a, address="2001:db8:0:1::20"),
+            obs(T0 + timedelta(seconds=30), mac=mac_a, address="2001:db8:0:1::21"),
+            # mac_b has only ULA and link-local (ULA wins).
+            obs(T0 + timedelta(seconds=10), mac=mac_b, address="fe80::15"),
+            obs(T0, mac=mac_b, address="fd00:db8::15"),
+        ],
+        gap=GAP,
+        self_macs={self_mac},
+    )
+    targets = recent_targets(T0 - timedelta(minutes=5))
+    assert set(targets) == {
+        ipaddress.ip_address("192.0.2.20"),
+        ipaddress.ip_address("2001:db8:0:1::21"),
+        ipaddress.ip_address("fd00:db8::15"),
+    }
+    assert recent_targets(T0 - timedelta(minutes=5), include_ipv6=False) == [ipaddress.ip_address("192.0.2.20")]
 
 
 UNIVERSAL_MAC = "00:00:5e:00:00:14"

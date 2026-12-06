@@ -1,0 +1,48 @@
+{
+  "replies": [
+    {
+      "address": "192.0.2.40",
+      "banner": "U1NILTIuMC1PcGVuU1NIXzkuOQ0K",
+      "kexinit": "FAABAgMEBQYHCAkKCwwNDg8AAAA0c250cnVwNzYxeDI1NTE5LXNoYTUxMkBvcGVuc3NoLmNvbSxjdXJ2ZTI1NTE5LXNoYTI1NgAAACxyc2Etc2hhMi01MTIsZWNkc2Etc2hhMi1uaXN0cDI1Nixzc2gtZWQyNTUxOQAAADRjaGFjaGEyMC1wb2x5MTMwNUBvcGVuc3NoLmNvbSxhZXMyNTYtZ2NtQG9wZW5zc2guY29tAAAANGNoYWNoYTIwLXBvbHkxMzA1QG9wZW5zc2guY29tLGFlczI1Ni1nY21Ab3BlbnNzaC5jb20AAAA2dW1hYy0xMjgtZXRtQG9wZW5zc2guY29tLGhtYWMtc2hhMi0yNTYtZXRtQG9wZW5zc2guY29tAAAANnVtYWMtMTI4LWV0bUBvcGVuc3NoLmNvbSxobWFjLXNoYTItMjU2LWV0bUBvcGVuc3NoLmNvbQAAABVub25lLHpsaWJAb3BlbnNzaC5jb20AAAAVbm9uZSx6bGliQG9wZW5zc2guY29tAAAAAAAAAAAAAAAAAA=="
+    },
+    {
+      "address": "2001:db8:0:1::41",
+      "banner": "U1NILTIuMC1kcm9wYmVhcl8yMDI0Ljg1DQo=",
+      "kexinit": "FAABAgMEBQYHCAkKCwwNDg8AAAARY3VydmUyNTUxOS1zaGEyNTYAAAALc3NoLWVkMjU1MTkAAAAKYWVzMTI4LWN0cgAAAAphZXMxMjgtY3RyAAAADWhtYWMtc2hhMi0yNTYAAAANaG1hYy1zaGEyLTI1NgAAAARub25lAAAABG5vbmUAAAAAAAAAAAAAAAAA"
+    },
+    {
+      "address": "fe80::42",
+      "banner": "U1NILTEuNS1MZWdhY3lTd2l0Y2hfMS4wDQo=",
+      "kexinit": null
+    },
+    {
+      "address": "192.0.2.99",
+      "banner": "U1NILTIuMC1PcGVuU1NIXzkuNg0K",
+      "kexinit": "FAABAgMEBQYHCAkKCwwNDg8AAAARY3VydmUyNTUxOS1zaGEyNTYAAAALc3NoLWVkMjU1MTkAAAAKYWVzMTI4LWN0cgAAAAphZXMxMjgtY3RyAAAADWhtYWMtc2hhMi0yNTYAAAANaG1hYy1zaGEyLTI1NgAAAARub25lAAAABG5vbmUAAAAAAAAAAAAAAAAA"
+    }
+  ],
+  "keyscan": "# 192.0.2.40:22 SSH-2.0-OpenSSH_9.9\n192.0.2.40 ssh-ed25519 AAAAC3NzaC1lZDI1NTE5ERERERERERERERERERERERERERERERERERERERERERE=\n192.0.2.40 ecdsa-sha2-nistp256 AAAAE2VjZHNhLXNoYTItbmlzdHAyNTYiIiIiIiIiIiIiIiIiIiIiIiIiIiIiIiIiIiIiIiIiIg==\n192.0.2.40 ssh-rsa AAAAB3NzaC1yc2EzMzMzMzMzMzMzMzMzMzMzMzMzMzMzMzMzMzMzMzMzMw==\n[2001:db8:0:1::41]:22 ssh-ed25519 AAAAC3NzaC1lZDI1NTE5REREREREREREREREREREREREREREREREREREREREREQ=\n192.0.2.99 ssh-ed25519 AAAAC3NzaC1lZDI1NTE5VVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVVU=\n",
+  "neighbours": [
+    {
+      "dst": "192.0.2.40",
+      "lladdr": "02:00:5e:00:00:28",
+      "state": [
+        "REACHABLE"
+      ]
+    },
+    {
+      "dst": "2001:db8:0:1::41",
+      "lladdr": "02:00:5e:00:00:29",
+      "state": [
+        "REACHABLE"
+      ]
+    },
+    {
+      "dst": "fe80::42",
+      "lladdr": "02:00:5e:00:00:2a",
+      "state": [
+        "STALE"
+      ]
+    }
+  ]
+}
