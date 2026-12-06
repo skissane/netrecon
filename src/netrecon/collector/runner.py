@@ -187,8 +187,15 @@ def mark_unfinished_runs() -> None:
         logger.warning("Marked %d unfinished scan runs as failed", count)
 
 
+def record_start() -> None:
+    """Record that the collector has just started (see health.py)."""
+    now = timezone.now()
+    CollectorHeartbeat.objects.update_or_create(pk=1, defaults={"last_alive": now, "started": now})
+
+
 def run(stop: threading.Event, scheduler: Scheduler | None = None) -> None:
     """Run the jobs on their schedule until ``stop`` is set."""
+    record_start()
     mark_unfinished_runs()
     if scheduler is None:
         scheduler = Scheduler(jobs(), on_tick=beat, on_timeout=report_timeout)

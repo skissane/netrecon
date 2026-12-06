@@ -5,8 +5,8 @@ Run it as ``sudo ./install/install.py`` from a checkout of the repository.
 It detects the network, writes the env file, the Compose file and the systemd
 unit, creates the data directories, gets the image and starts the service.
 Running it again after ``git pull`` is the upgrade; ``--dry-run`` prints the
-env file it would write and changes nothing, and ``--uninstall`` (with
-``--purge``) removes it again.
+env file it would write and changes nothing, ``--check`` checks the installed
+stack's health, and ``--uninstall`` (with ``--purge``) removes it again.
 
 It uses only the standard library and runs on the host's own Python, so it must
 keep working on Python 3.12 (Ubuntu 24.04's): ruff checks it against 3.12.
@@ -26,6 +26,8 @@ import struct
 import subprocess
 import sys
 import time
+import urllib.error
+import urllib.request
 from collections.abc import Callable, Iterable, Mapping, Sequence
 from datetime import datetime
 from pathlib import Path
@@ -152,7 +154,7 @@ def parse_link(text: str) -> Link:
     """Parse ``ip -j addr show dev <if>`` output, which has one interface."""
     entries: list[dict[str, Any]] = json.loads(text)
     if len(entries) != 1:
-        raise InstallError(f"Expected one interface from `ip -j addr show dev`, got {len(entries)}")
+        raise InstallError(f"expected one interface from `ip -j addr show dev`, got {len(entries)}")
     entry = entries[0]
     link_type = entry.get("link_type", "")
     mac = entry.get("address") if link_type == "ether" else None
@@ -210,7 +212,7 @@ def _ipv4_interface(link: Link, gateway: ipaddress.IPv4Address | None) -> ipaddr
         if isinstance(address.interface, ipaddress.IPv4Interface) and address.scope == "global"
     ]
     if not candidates:
-        raise InstallError(f"{link.name} has no global IPv4 address")
+        raise InstallError(f"{link.name}: no global IPv4 address")
     for candidate in candidates:
         if gateway is not None and gateway in candidate.network:
             return candidate
@@ -240,19 +242,16 @@ def _ipv6_prefix(link: Link) -> ipaddress.IPv6Network | None:
 def detect_network(link: Link, route: Route | None, overrides: Overrides) -> Network:
     """Work out the LAN's settings from the interface and its default route."""
     if link.link_type != "ether" or link.mac is None:
-        raise InstallError(f"{link.name} isn't an Ethernet interface (its link type is {link.link_type!r})")
+        raise InstallError(f"{link.name}: not an Ethernet interface (link type {link.link_type})")
     gateway = overrides.gateway or (route.gateway if route else None)
     ipv4 = _ipv4_interface(link, gateway)
     if gateway is None:
-        raise InstallError(f"{link.name} has no default route with a gateway: give one with --gateway")
+        raise InstallError(f"{link.name}: no default gateway; use --gateway")
     if gateway not in ipv4.network:
-        raise InstallError(f"The gateway {gateway} isn't in {link.name}'s subnet {ipv4.network}")
+        raise InstallError(f"gateway {gateway} is not in {link.name} subnet {ipv4.network}")
     subnet6 = overrides.ipv6_prefix or _ipv6_prefix(link)
     if subnet6 is None:
-        raise InstallError(
-            f"{link.name} has no stable global IPv6 address, and netrecon needs IPv6 on the LAN: "
-            "give the LAN's /64 with --ipv6-prefix"
-        )
+        raise InstallError(f"{link.name}: no stable global IPv6 address; use --ipv6-prefix to give the LAN's /64")
     return Network(
         interface=link.name,
         mac=link.mac,
@@ -277,17 +276,15 @@ def parse_ip_range(text: str, network: Network) -> ipaddress.IPv4Network:
     try:
         ip_range = ipaddress.IPv4Network(text.strip())
     except ValueError as error:
-        raise InstallError(
-            f"{text.strip()!r} isn't an IPv4 address or range in CIDR form, such as a /32: {error}"
-        ) from None
+        raise InstallError(f"invalid IP range {text.strip()!r}: {error}") from None
     if not ip_range.subnet_of(network.subnet) or ip_range == network.subnet:
-        raise InstallError(f"The IP range {ip_range} must be a smaller block inside the subnet {network.subnet}")
+        raise InstallError(f"IP range {ip_range} is not inside subnet {network.subnet}")
     if ip_range.num_addresses > MAX_RANGE_ADDRESSES:
-        raise InstallError(f"The IP range {ip_range} is too big: the collector needs only one address")
+        raise InstallError(f"IP range {ip_range} is too large (at most {MAX_RANGE_ADDRESSES} addresses)")
     taken = [network.gateway, *network.host_ips, network.subnet.network_address, network.subnet.broadcast_address]
     for address in taken:
         if address in ip_range:
-            raise InstallError(f"The IP range {ip_range} contains {address}, which is already in use")
+            raise InstallError(f"IP range {ip_range} includes {address}, which is in use")
     return ip_range
 
 
@@ -296,7 +293,7 @@ def parse_ipv6_prefix(text: str) -> ipaddress.IPv6Network:
     try:
         prefix = ipaddress.IPv6Network(text)
     except ValueError as error:
-        raise InstallError(f"--ipv6-prefix {text!r} isn't an IPv6 prefix: {error}") from None
+        raise InstallError(f"invalid --ipv6-prefix {text!r}: {error}") from None
     if prefix.prefixlen != 64:
         raise InstallError(f"--ipv6-prefix must be a /64, not a /{prefix.prefixlen}")
     return prefix
@@ -517,7 +514,7 @@ class System:
         try:
             result = subprocess.run(list(args), capture_output=capture, text=True, timeout=timeout)
         except FileNotFoundError:
-            raise InstallError(f"{args[0]} isn't installed") from None
+            raise InstallError(f"{args[0]}: command not found") from None
         except subprocess.TimeoutExpired:
             raise InstallError(f"`{' '.join(args)}` took too long") from None
         if result.returncode != 0:
@@ -570,6 +567,22 @@ class System:
 
     def interactive(self) -> bool:
         return sys.stdin.isatty()
+
+    def now(self) -> float:
+        return time.monotonic()
+
+    def sleep(self, seconds: float) -> None:
+        time.sleep(seconds)
+
+    def http_get(self, url: str) -> tuple[int, str]:
+        """The status and body of a GET, with status 0 and the reason if there's no answer at all."""
+        try:
+            with urllib.request.urlopen(url, timeout=10) as response:
+                return response.status, response.read().decode(errors="replace")
+        except urllib.error.HTTPError as error:
+            return error.code, error.read().decode(errors="replace")
+        except (urllib.error.URLError, OSError) as error:
+            return 0, str(getattr(error, "reason", error))
 
     def ask(self, prompt: str) -> str:
         # On stderr, like the rest of the conversation, so stdout has only the env file.
@@ -657,12 +670,9 @@ def find_network(system: System, overrides: Overrides) -> Network:
     route = choose_route(parse_routes(system.run(["ip", "-j", "route", "show", "default"])), overrides.interface)
     interface = overrides.interface or (route.interface if route else None)
     if interface is None:
-        raise InstallError("There's no IPv4 default route, so give the LAN interface with --interface")
+        raise InstallError("no IPv4 default route; use --interface")
     if system.is_wireless(interface):
-        raise InstallError(
-            f"{interface} is a Wi-Fi interface, and netrecon supports only wired ones for now: "
-            "macvlan doesn't work over Wi-Fi, and ipvlan support isn't written yet"
-        )
+        raise InstallError(f"{interface}: Wi-Fi interfaces are not supported (macvlan needs a wired interface)")
     link = parse_link(system.run(["ip", "-j", "addr", "show", "dev", interface]))
     return detect_network(link, route, overrides)
 
@@ -673,37 +683,36 @@ def choose_ip_range(
     """The collector's IP range: from ``--ip-range`` or asked for, then checked with ARP and confirmed."""
     if given is None:
         if not system.interactive():
-            raise InstallError("Give the collector's IP range with --ip-range (there's no terminal to ask on)")
+            raise InstallError("no terminal to prompt on; use --ip-range")
         print(
-            "The collector needs an address of its own, outside the router's DHCP pool and unused by any device.\n"
-            "install.py can't see the router's settings, so check them for the pool's range first.",
+            "The collector needs its own IPv4 address, outside the router's DHCP pool.",
             file=sys.stderr,
         )
         hint = f" [{previous}]" if previous else f" (an address in {network.subnet}, or a /32)"
         given = system.ask(f"IP range for the collector{hint}: ").strip() or previous
         if not given:
-            raise InstallError("No IP range given")
+            raise InstallError("no IP range given")
     ip_range = parse_ip_range(given, network)
     targets = list(ip_range)
     try:
         answered = system.arp_probe(network.interface, network.mac, network.host_ip, targets)
     except PermissionError:
         if not dry_run:
-            raise InstallError("Checking the IP range with ARP needs root: run install.py with sudo") from None
-        system.warn(f"Not checking {ip_range} with ARP, which needs root")
+            raise InstallError("the ARP check needs root; run with sudo") from None
+        system.warn(f"skipping ARP check of {ip_range} (needs root)")
     else:
         if answered:
             found = ", ".join(f"{ip} ({mac})" for ip, mac in sorted(answered.items()))
-            raise InstallError(f"Addresses in the IP range {ip_range} are already in use: {found}")
+            raise InstallError(f"addresses in {ip_range} are in use: {found}")
     if not yes:
         if not system.interactive():
-            raise InstallError(f"Confirm the IP range {ip_range} with --yes (there's no terminal to ask on)")
+            raise InstallError("no terminal to prompt on; use --yes to confirm the IP range")
         answer = system.ask(
-            f"Nothing in {ip_range} answers ARP, but a device that's switched off won't either.\n"
+            f"No ARP replies from {ip_range} (devices that are off don't reply).\n"
             f"Is {ip_range} outside the router's DHCP pool? [y/N] "
         )
         if answer.strip().lower() not in ("y", "yes"):
-            raise InstallError("Stopped: choose another IP range")
+            raise InstallError("aborted")
     return ip_range
 
 
@@ -746,7 +755,7 @@ def build_env(
             case "NETRECON_TIME_ZONE":
                 zone = system.time_zone()
                 if zone is None:
-                    system.warn("Couldn't find the host's time zone, so using UTC")
+                    system.warn("can't determine the host's time zone; using UTC")
                 values[key] = zone or "UTC"
             case "NETRECON_WEB_PORT":
                 values[key] = str(WEB_PORT)
@@ -801,6 +810,18 @@ def parse_args(argv: Sequence[str]) -> argparse.Namespace:
         action="store_true",
         help=f"build the image from the checkout, as {LOCAL_IMAGE_REPOSITORY}:local-<commit>, instead of pulling it",
     )
+    parser.add_argument(
+        "--check",
+        action="store_true",
+        help="check the installed stack's health, and change nothing (exits 1 if a check doesn't pass)",
+    )
+    parser.add_argument(
+        "--wait",
+        type=int,
+        default=CHECK_WAIT,
+        metavar="SECONDS",
+        help=f"with --check, how long to wait for checks that need the stack to run a while (default: {CHECK_WAIT})",
+    )
     parser.add_argument("--uninstall", action="store_true", help="stop and remove the service and /opt/netrecon")
     parser.add_argument(
         "--purge",
@@ -828,7 +849,7 @@ def settle(args: argparse.Namespace, system: System, paths: Paths, env_file: Pat
         overridden.append("ip_range")
     if existing is not None and not args.reconfigure and overridden:
         flags = ", ".join("--" + flag.replace("_", "-") for flag in overridden)
-        raise InstallError(f"{env_file} already exists, so {flags} need --reconfigure too")
+        raise InstallError(f"{env_file} exists; {flags} require --reconfigure")
     try:
         gateway = ipaddress.IPv4Address(args.gateway) if args.gateway else None
     except ValueError as error:
@@ -865,16 +886,30 @@ def find_docker(system: System) -> str:
     """The docker command's full path, for the systemd unit."""
     docker = system.which("docker")
     if docker is None:
-        raise InstallError("docker isn't on the PATH")
+        raise InstallError("docker: command not found")
     return docker
 
 
 def get_image(system: System, docker: str, image: str, *, build: bool, commit: str) -> None:
     """Build the image from the checkout, or pull it unless it's here already (its tag names one commit)."""
     if build:
+        # Plain `docker build` silently falls back to the deprecated legacy builder without the buildx plugin,
+        # which Ubuntu packages separately.
+        if not system.succeeds([docker, "buildx", "version"]):
+            raise InstallError("docker buildx not found; install docker-buildx")
         system.say(f"Building {image} from {REPO_DIR}")
         system.run(
-            [docker, "build", "--build-arg", f"NETRECON_COMMIT_ID={commit}", "-t", image, str(REPO_DIR)],
+            [
+                docker,
+                "buildx",
+                "build",
+                "--load",
+                "--build-arg",
+                f"NETRECON_COMMIT_ID={commit}",
+                "-t",
+                image,
+                str(REPO_DIR),
+            ],
             timeout=3600,
             show_output=True,
         )
@@ -885,9 +920,7 @@ def get_image(system: System, docker: str, image: str, *, build: bool, commit: s
     try:
         system.run([docker, "pull", image], timeout=1800, show_output=True)
     except InstallError as error:
-        raise InstallError(
-            f"{error}. If CI hasn't published this commit's image (yet), build it here with --build"
-        ) from None
+        raise InstallError(f"{error}\nIf CI hasn't published this commit's image yet, use --build") from None
 
 
 def prune_images(system: System, docker: str, current: str) -> None:
@@ -897,9 +930,9 @@ def prune_images(system: System, docker: str, current: str) -> None:
         try:
             system.run([docker, "image", "rm", reference])
         except InstallError as error:
-            system.warn(f"Couldn't remove the old image {reference}: {error}")
+            system.warn(f"can't remove old image {reference}: {error}")
         else:
-            system.say(f"Removed the old image {reference}")
+            system.say(f"Removed old image {reference}")
 
 
 def install(args: argparse.Namespace, system: System, paths: Paths, env_file: Path, settings: Settings) -> None:
@@ -907,10 +940,10 @@ def install(args: argparse.Namespace, system: System, paths: Paths, env_file: Pa
     values = settings.values
     compose = system.read_text(REPO_DIR / "compose" / "compose.yaml")
     if compose is None:
-        raise InstallError(f"There's no compose/compose.yaml in {REPO_DIR}")
+        raise InstallError(f"{REPO_DIR / 'compose' / 'compose.yaml'} not found")
     missing = sorted(required_variables(compose) - set(values))
     if missing:
-        raise InstallError(f"compose.yaml needs {', '.join(missing)}, which install.py doesn't set")
+        raise InstallError(f"compose.yaml requires variables install.py doesn't set: {', '.join(missing)}")
     docker = find_docker(system)
     image = values["NETRECON_IMAGE"]
     # First, so a failed pull leaves the host as it was.
@@ -928,30 +961,27 @@ def install(args: argparse.Namespace, system: System, paths: Paths, env_file: Pa
     for suffix in ("", "-wal", "-shm"):
         database_file = data_dir / f"{DATABASE_NAME}{suffix}"
         if system.chmod_if_exists(database_file, 0o660):
-            system.say(f"Made {database_file} writable by its group")
+            system.say(f"Set mode 0660 on {database_file}")
     changed |= system.write_file(paths.unit_file, render_unit(docker, paths, env_file), 0o644)
 
     system.run(["systemctl", "daemon-reload"])
     system.run(["systemctl", "enable", "--quiet", SERVICE])
     running = system.succeeds(["systemctl", "is-active", "--quiet", SERVICE])
     if running and not (changed or args.build):
-        system.say(f"{SERVICE} is running already, and nothing has changed")
+        system.say(f"{SERVICE} is already running and up to date")
     else:
         action = "restart" if running else "start"
-        system.say(f"{'Restarting' if running else 'Starting'} {SERVICE} with {image}")
+        system.say(f"{'Restarting' if running else 'Starting'} {SERVICE} ({image})")
         try:
             system.run(["systemctl", action, SERVICE], timeout=1800)
         except InstallError as error:
-            raise InstallError(f"{error}\nSee `journalctl -u {SERVICE}` for why") from None
+            raise InstallError(f"{error}\nSee: journalctl -u {SERVICE}") from None
     prune_images(system, docker, image)
 
-    system.say(f"netrecon is running: the web UI is at http://127.0.0.1:{values['NETRECON_WEB_PORT']}/ on this host")
+    system.say(f"Web UI: http://127.0.0.1:{values['NETRECON_WEB_PORT']}/ (on this host)")
+    system.say("Health check: sudo ./install/install.py --check")
     if settings.first_install and PASSWORD_KEY in values:
-        system.say(
-            f"Log in as netadmin with the initial password {values[PASSWORD_KEY]} and change it then.\n"
-            f"It isn't printed again. {env_file} keeps it, readable only by root, but it's used only to create "
-            "the netadmin user, so changing the password in the web UI makes it useless."
-        )
+        system.say(f"Admin user: netadmin\nInitial password: {values[PASSWORD_KEY]}\nChange it after logging in.")
 
 
 def confirm(system: System, question: str, *, yes: bool, flag: str) -> None:
@@ -959,9 +989,9 @@ def confirm(system: System, question: str, *, yes: bool, flag: str) -> None:
     if yes:
         return
     if not system.interactive():
-        raise InstallError(f"Confirm {flag} with --yes (there's no terminal to ask on)")
+        raise InstallError(f"no terminal to prompt on; use --yes to confirm {flag}")
     if system.ask(f"{question} [y/N] ").strip().lower() not in ("y", "yes"):
-        raise InstallError("Stopped")
+        raise InstallError("aborted")
 
 
 def uninstall(args: argparse.Namespace, system: System, paths: Paths, env_file: Path) -> None:
@@ -970,7 +1000,7 @@ def uninstall(args: argparse.Namespace, system: System, paths: Paths, env_file: 
     if args.purge:
         confirm(
             system,
-            f"This deletes netrecon's settings and database ({paths.config_dir} and {paths.state_dir}). Continue?",
+            f"Delete the settings and database ({paths.config_dir}, {paths.state_dir})?",
             yes=args.yes,
             flag="--purge",
         )
@@ -986,25 +1016,235 @@ def uninstall(args: argparse.Namespace, system: System, paths: Paths, env_file: 
             system.say(f"Removed {path}")
     data_dir = values.get("NETRECON_DATA_DIR")
     if args.purge and data_dir and not Path(data_dir).is_relative_to(paths.state_dir) and system.exists(Path(data_dir)):
-        system.warn(f"Not removing the database directory {data_dir}, which is outside {paths.state_dir}")
+        system.warn(f"not removing {data_dir} (outside {paths.state_dir})")
     if not args.purge:
-        system.say(
-            f"Kept the settings in {paths.config_dir} and the database in {paths.state_dir}: --purge removes them"
-        )
-    system.say("The images are kept too: `docker image ls` lists them, and `docker image rm` removes one")
+        system.say(f"Kept {paths.config_dir} and {paths.state_dir} (use --purge to remove them)")
+    system.say("Kept the Docker images")
+
+
+# --- Health check (--check) ---------------------------------------------------------------------------------------
+
+# How long --check waits, by default, for checks that are pending because the stack has only just started.
+CHECK_WAIT = 300
+# Between rounds, which take a second or two themselves (several `docker compose exec` calls).
+CHECK_POLL = 1
+# The statuses, as the app's healthcheck command reports them too.
+OK, PENDING, FAILED = "ok", "pending", "failed"
+
+
+@dataclasses.dataclass(frozen=True)
+class CheckResult:
+    name: str
+    status: str
+    detail: str
+
+
+def parse_compose_ps(text: str) -> dict[str, dict[str, Any]]:
+    """``docker compose ps --format json``'s containers by service: one object per line, or (before Compose
+    2.21) a list."""
+    text = text.strip()
+    if text.startswith("["):
+        containers = json.loads(text)
+    else:
+        containers = [json.loads(line) for line in text.splitlines() if line.strip()]
+    return {container["Service"]: container for container in containers}
+
+
+def check_containers(containers: Mapping[str, Mapping[str, Any]]) -> CheckResult:
+    """migrate has exited with status 0, web is running and healthy, and the collector is running."""
+    problems: list[str] = []
+    waiting: list[str] = []
+    migrate = containers.get("migrate")
+    if migrate is None:
+        problems.append("migrate missing")
+    elif migrate.get("State") == "running":
+        waiting.append("migrate running")
+    elif migrate.get("State") != "exited" or migrate.get("ExitCode") != 0:
+        problems.append(f"migrate {migrate.get('State')} (exit status {migrate.get('ExitCode')})")
+    for service in ("web", "collector"):
+        container = containers.get(service)
+        if container is None:
+            problems.append(f"{service} missing")
+        elif container.get("State") != "running":
+            problems.append(f"{service} {container.get('State')}")
+        elif service == "web" and container.get("Health") == "starting":
+            waiting.append("web starting")
+        elif service == "web" and container.get("Health") != "healthy":
+            problems.append(f"web {container.get('Health') or 'has no health status'}")
+    if problems:
+        return CheckResult("Containers", FAILED, "; ".join(problems))
+    if waiting:
+        return CheckResult("Containers", PENDING, "; ".join(waiting))
+    return CheckResult("Containers", OK, "migrate exited 0, web healthy, collector running")
+
+
+def check_collector_addresses(text: str, values: Mapping[str, str]) -> CheckResult:
+    """The collector's LAN interface (``ip -j addr`` in its container) has the MAC and IPv6 address from the
+    env file, and an IPv4 address in its range."""
+    name = "Collector addresses"
+    mac = values.get("NETRECON_LAN_MAC", "").lower()
+    ip6 = ipaddress.IPv6Address(values["NETRECON_LAN_IP6"])
+    ip_range = ipaddress.IPv4Network(values["NETRECON_LAN_IP_RANGE"], strict=False)
+    link = next((link for link in json.loads(text) if str(link.get("address", "")).lower() == mac), None)
+    if link is None:
+        return CheckResult(name, FAILED, f"no interface with MAC {mac}")
+    addresses = {ipaddress.ip_address(info["local"]) for info in link.get("addr_info", []) if "local" in info}
+    problems = []
+    if ip6 not in addresses:
+        problems.append(f"missing IPv6 address {ip6}")
+    if not any(isinstance(address, ipaddress.IPv4Address) and address in ip_range for address in addresses):
+        problems.append(f"no IPv4 address in {ip_range}")
+    if problems:
+        return CheckResult(name, FAILED, f"{link.get('ifname')}: " + "; ".join(problems))
+    return CheckResult(name, OK, f"{link.get('ifname')}: MAC, IPv6 address and IPv4 range match the env file")
+
+
+def listening_hosts(text: str, port: int) -> list[str]:
+    """The local addresses that listen on TCP ``port``, from ``ss -Hltn``."""
+    hosts = []
+    for line in text.splitlines():
+        fields = line.split()
+        if len(fields) < 4:
+            continue
+        host, _, listen_port = fields[3].rpartition(":")
+        if listen_port == str(port):
+            hosts.append(host.strip("[]").partition("%")[0])
+    return hosts
+
+
+def check_web_port(hosts: Sequence[str], port: int) -> CheckResult:
+    """Nothing listens on the web port except on a loopback address, so other machines can't reach the UI."""
+    name = "Web port"
+    exposed = []
+    for host in hosts:
+        try:
+            loopback = ipaddress.ip_address(host).is_loopback
+        except ValueError:
+            loopback = False
+        if not loopback:
+            exposed.append(host)
+    if exposed:
+        return CheckResult(name, FAILED, f"port {port} listening on non-loopback {', '.join(exposed)}")
+    return CheckResult(name, OK, f"port {port} listening on loopback only")
+
+
+def check_web(status: int, body: str, url: str) -> CheckResult:
+    """The web UI's /healthz/ answers through the published port."""
+    if status == 200:
+        return CheckResult("Web UI", OK, f"{url}: 200 OK")
+    if status == 0:
+        return CheckResult("Web UI", FAILED, f"{url}: {body}")
+    return CheckResult("Web UI", FAILED, f"{url}: HTTP {status}: {body.strip()[:200]}")
+
+
+LOG_PROBLEM = re.compile(r"^(?:ERROR|CRITICAL) |^Traceback ")
+
+
+def check_log(text: str) -> CheckResult:
+    """The collector has logged no errors or tracebacks since it started."""
+    problems = [line for line in text.splitlines() if LOG_PROBLEM.search(line)]
+    if problems:
+        return CheckResult("Collector log", FAILED, f"{len(problems)} errors since start; first: {problems[0]}")
+    return CheckResult("Collector log", OK, "no errors since start")
+
+
+def parse_app_checks(text: str) -> list[CheckResult]:
+    """The web container's ``manage.py healthcheck --json``."""
+    return [CheckResult(item["name"], item["status"], item["detail"]) for item in json.loads(text)]
+
+
+def health_checks(system: System, paths: Paths, env_file: Path, values: Mapping[str, str]) -> list[CheckResult]:
+    """One round of every check, from the host and (through ``docker compose exec``) inside the containers."""
+    docker = find_docker(system)
+    compose = compose_command(docker, paths, env_file)
+    results = []
+    active = system.succeeds(["systemctl", "is-active", "--quiet", SERVICE])
+    results.append(CheckResult("Service", OK if active else FAILED, "active" if active else "not active"))
+
+    try:
+        containers = parse_compose_ps(system.run([*compose, "ps", "--all", "--format", "json"]))
+    except (InstallError, ValueError, KeyError) as error:
+        containers = {}
+        results.append(CheckResult("Containers", FAILED, f"docker compose ps failed: {error}"))
+    else:
+        results.append(check_containers(containers))
+    running = {service for service, container in containers.items() if container.get("State") == "running"}
+
+    if "collector" in running:
+        try:
+            results.append(
+                check_collector_addresses(system.run([*compose, "exec", "-T", "collector", "ip", "-j", "addr"]), values)
+            )
+        except (InstallError, ValueError, KeyError) as error:
+            results.append(CheckResult("Collector addresses", FAILED, f"ip addr failed: {error}"))
+        try:
+            started = system.run(
+                [docker, "inspect", "--format", "{{.State.StartedAt}}", containers["collector"]["Name"]]
+            ).strip()
+            log = system.run([*compose, "logs", "--no-color", "--no-log-prefix", "--since", started, "collector"])
+        except (InstallError, KeyError) as error:
+            results.append(CheckResult("Collector log", FAILED, f"docker compose logs failed: {error}"))
+        else:
+            results.append(check_log(log))
+
+    port = int(values.get("NETRECON_WEB_PORT", WEB_PORT))
+    try:
+        results.append(check_web_port(listening_hosts(system.run(["ss", "-Hltn"]), port), port))
+    except InstallError as error:
+        results.append(CheckResult("Web port", FAILED, f"ss failed: {error}"))
+    url = f"http://127.0.0.1:{port}/healthz/"
+    results.append(check_web(*system.http_get(url), url))
+
+    if "web" in running:
+        try:
+            output = system.run([*compose, "exec", "-T", "web", "python", "manage.py", "healthcheck", "--json"])
+            results += parse_app_checks(output)
+        except (InstallError, ValueError, KeyError) as error:
+            results.append(CheckResult("App checks", FAILED, f"manage.py healthcheck failed: {error}"))
+    return results
+
+
+def check(args: argparse.Namespace, system: System, paths: Paths, env_file: Path) -> None:
+    """Run the health checks, waiting up to ``args.wait`` seconds for pending ones, and print the results."""
+    values = system.read_env_file(env_file)
+    if values is None:
+        raise InstallError(f"not installed ({env_file} not found)")
+    deadline = system.now() + args.wait
+    last = ""
+    while True:
+        results = health_checks(system, paths, env_file, values)
+        statuses = {result.status for result in results}
+        if PENDING not in statuses or FAILED in statuses or system.now() >= deadline:
+            break
+        waiting = "; ".join(f"{result.name} ({result.detail})" for result in results if result.status == PENDING)
+        if waiting != last:
+            system.say(f"Waiting: {waiting}")
+            last = waiting
+        system.sleep(CHECK_POLL)
+    for result in results:
+        system.say(f"{result.status.upper():8} {result.name}: {result.detail}")
+    bad = [result for result in results if result.status != OK]
+    if bad:
+        raise InstallError(f"{len(bad)} of {len(results)} checks failed")
+    system.say(f"All {len(results)} checks passed")
 
 
 def run(args: argparse.Namespace, system: System, paths: Paths) -> None:
     """Do what the arguments ask."""
     env_file = args.env_file or paths.env_file
     if args.purge and not args.uninstall:
-        raise InstallError("--purge goes with --uninstall")
+        raise InstallError("--purge requires --uninstall")
     if args.uninstall and args.dry_run:
-        raise InstallError("--dry-run doesn't go with --uninstall")
+        raise InstallError("--dry-run can't be used with --uninstall")
+    if args.check and (args.uninstall or args.dry_run):
+        raise InstallError("--check can't be used with --uninstall or --dry-run")
     if not args.dry_run and not system.is_root():
-        raise InstallError("install.py changes the host's files and services: run it with sudo")
+        raise InstallError("must be run as root (use sudo)")
     if args.uninstall:
         uninstall(args, system, paths, env_file)
+        return
+    if args.check:
+        check(args, system, paths, env_file)
         return
     settings = settle(args, system, paths, env_file)
     if args.dry_run:

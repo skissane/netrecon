@@ -50,7 +50,9 @@ class FakeSystem(install.System):
         active: bool = False,
         local_images: Sequence[str] = (),
         images: str = "",
+        buildx: bool = True,
     ) -> None:
+        self.buildx = buildx
         self.routes = routes
         self.links = {"eth0": ETHERNET, "wlan0": WIFI} if links is None else links
         self.wireless = set(wireless)
@@ -83,7 +85,7 @@ class FakeSystem(install.System):
                 return ""
             case ["docker", "image", "ls", *_]:
                 return self.images
-            case ["docker", "image", "rm", *_] | ["docker", "pull" | "build", *_]:
+            case ["docker", "image", "rm", *_] | ["docker", "pull", *_] | ["docker", "buildx", "build", *_]:
                 return ""
             case ["docker", *_]:
                 return "29.1.3\n"
@@ -121,6 +123,8 @@ class FakeSystem(install.System):
                 return self.active
             case ["docker", "image", "inspect", image]:
                 return image in self.local_images
+            case ["docker", "buildx", "version"]:
+                return self.buildx
             case _:
                 raise AssertionError(command)
 
@@ -261,18 +265,18 @@ def test_detect_network_overrides() -> None:
     ("text", "route", "overrides", "message"),
     [
         (NO_IPV6, "default", install.Overrides(), "no stable global IPv6 address"),
-        (ETHERNET, None, install.Overrides(), "no default route with a gateway"),
+        (ETHERNET, None, install.Overrides(), "no default gateway; use --gateway"),
         (
             ETHERNET,
             "default",
             install.Overrides(gateway=ipaddress.IPv4Address("198.51.100.1")),
-            "isn't in eth0's subnet",
+            "is not in eth0 subnet",
         ),
         (
             '[{"ifname": "lo", "link_type": "loopback", "addr_info": []}]',
             "default",
             install.Overrides(),
-            "isn't an Ethernet interface",
+            "not an Ethernet interface",
         ),
         (
             '[{"ifname": "eth0", "link_type": "ether", "address": "02:00:5e:00:00:01"}]',
@@ -301,14 +305,14 @@ def test_parse_ip_range() -> None:
 @pytest.mark.parametrize(
     ("text", "message"),
     [
-        ("192.0.2.201/29", "isn't an IPv4 address or range"),
-        ("nonsense", "isn't an IPv4 address or range"),
-        ("198.51.100.0/29", "inside the subnet"),
-        ("192.0.2.0/24", "inside the subnet"),
-        ("192.0.2.128/25", "too big"),
-        ("192.0.2.8/29", "contains 192.0.2.10"),
-        ("192.0.2.0/30", "contains 192.0.2.1"),
-        ("192.0.2.248/29", "contains 192.0.2.255"),
+        ("192.0.2.201/29", "invalid IP range"),
+        ("nonsense", "invalid IP range"),
+        ("198.51.100.0/29", "is not inside subnet"),
+        ("192.0.2.0/24", "is not inside subnet"),
+        ("192.0.2.128/25", "too large"),
+        ("192.0.2.8/29", "includes 192.0.2.10"),
+        ("192.0.2.0/30", "includes 192.0.2.1,"),
+        ("192.0.2.248/29", "includes 192.0.2.255"),
     ],
 )
 def test_parse_ip_range_errors(text: str, message: str) -> None:
@@ -320,7 +324,7 @@ def test_parse_ipv6_prefix() -> None:
     assert install.parse_ipv6_prefix("2001:db8:0:1::/64") == ipaddress.IPv6Network("2001:db8:0:1::/64")
     with pytest.raises(install.InstallError, match="must be a /64"):
         install.parse_ipv6_prefix("2001:db8::/48")
-    with pytest.raises(install.InstallError, match="isn't an IPv6 prefix"):
+    with pytest.raises(install.InstallError, match="invalid --ipv6-prefix"):
         install.parse_ipv6_prefix("192.0.2.0/24")
 
 
@@ -512,7 +516,7 @@ def test_dry_run_with_flags() -> None:
     assert values["NETRECON_LAN_SUBNET6"] == "2001:db8:0:2::/64"
     assert values["NETRECON_TIME_ZONE"] == "UTC"
     assert system.prompts == []
-    assert system.warnings == ["Couldn't find the host's time zone, so using UTC"]
+    assert system.warnings == ["can't determine the host's time zone; using UTC"]
 
 
 def test_dry_run_interface_with_no_default_route() -> None:
@@ -579,7 +583,7 @@ def test_dry_run_without_root_skips_the_arp_check() -> None:
     system = FakeSystem(arp_error=PermissionError())
     status, stdout, stderr = dry_run(system, "--yes", "--ip-range=192.0.2.200/29")
     assert status == 0, stderr
-    assert system.warnings == ["Not checking 192.0.2.200/29 with ARP, which needs root"]
+    assert system.warnings == ["skipping ARP check of 192.0.2.200/29 (needs root)"]
 
 
 @pytest.mark.parametrize(
@@ -588,7 +592,7 @@ def test_dry_run_without_root_skips_the_arp_check() -> None:
         (FakeSystem(failing=["docker version"]), [], "`docker version"),
         (FakeSystem(failing=["docker compose"]), [], "`docker compose version"),
         (FakeSystem(routes="[]"), [], "no IPv4 default route"),
-        (FakeSystem(), ["--interface=wlan0"], "wlan0 is a Wi-Fi interface.*ipvlan"),
+        (FakeSystem(), ["--interface=wlan0"], "wlan0: Wi-Fi interfaces are not supported"),
         (FakeSystem(), ["--interface=eth9", "--gateway=192.0.2.1"], 'Device "eth9" does not exist'),
         (FakeSystem(links={"eth0": NO_IPV6}), [], "--ipv6-prefix"),
         (FakeSystem(), ["--gateway=nonsense"], "--gateway"),
@@ -596,22 +600,22 @@ def test_dry_run_without_root_skips_the_arp_check() -> None:
         (
             FakeSystem(env_file=existing_env()),
             ["--interface=eth0", "--ip-range=192.0.2.200/29"],
-            "--interface, --ip-range need --reconfigure",
+            "--interface, --ip-range require --reconfigure",
         ),
-        (FakeSystem(interactive=False), [], "Give the collector's IP range with --ip-range"),
-        (FakeSystem(answers=[""]), [], "No IP range given"),
-        (FakeSystem(answers=["192.0.2.8/29"]), [], "contains 192.0.2.10"),
+        (FakeSystem(interactive=False), [], "no terminal to prompt on; use --ip-range"),
+        (FakeSystem(answers=[""]), [], "no IP range given"),
+        (FakeSystem(answers=["192.0.2.8/29"]), [], "includes 192.0.2.10"),
         (
             FakeSystem(arp={ipaddress.IPv4Address("192.0.2.201"): "02:00:5e:00:00:c9"}),
             ["--ip-range=192.0.2.200/29"],
-            r"already in use: 192.0.2.201 \(02:00:5e:00:00:c9\)",
+            r"are in use: 192.0.2.201 \(02:00:5e:00:00:c9\)",
         ),
         (
             FakeSystem(interactive=False),
             ["--ip-range=192.0.2.200/29"],
-            "Confirm the IP range 192.0.2.200/29 with --yes",
+            "use --yes to confirm the IP range",
         ),
-        (FakeSystem(answers=["n"]), ["--ip-range=192.0.2.200/29"], "choose another IP range"),
+        (FakeSystem(answers=["n"]), ["--ip-range=192.0.2.200/29"], "aborted"),
     ],
 )
 def test_dry_run_errors(system: FakeSystem, args: list[str], message: str) -> None:
@@ -627,7 +631,7 @@ def test_dry_run_errors(system: FakeSystem, args: list[str], message: str) -> No
 def test_system_run() -> None:
     system = install.System()
     assert system.run([sys.executable, "-c", "print('hello')"]) == "hello\n"
-    with pytest.raises(install.InstallError, match="no-such-command isn't installed"):
+    with pytest.raises(install.InstallError, match="no-such-command: command not found"):
         system.run(["no-such-command"])
     with pytest.raises(install.InstallError, match="failed: oops"):
         system.run([sys.executable, "-c", "import sys; sys.exit('oops')"])
@@ -814,7 +818,7 @@ def test_first_install(tmp_path: Path) -> None:
     assert values["NETRECON_DATA_DIR"] == str(where.data_dir)
     assert values["NETRECON_LAN_IP_RANGE"] == "192.0.2.200/29"
     password = values[install.PASSWORD_KEY]
-    assert f"Log in as netadmin with the initial password {password} and change it then." in stdout
+    assert f"Admin user: netadmin\nInitial password: {password}\n" in stdout
 
     for directory in (where.data_dir, where.data_dir / "backups"):
         assert mode(directory) == 0o2770
@@ -834,8 +838,8 @@ def test_first_install(tmp_path: Path) -> None:
         "docker image rm ghcr.io/skissane/netrecon:sha-2",
         "docker image rm netrecon:local-1",
     ]
-    assert "Removed the old image netrecon:local-1" in stdout
-    assert "the web UI is at http://127.0.0.1:8000/" in stdout
+    assert "Removed old image netrecon:local-1" in stdout
+    assert "Web UI: http://127.0.0.1:8000/" in stdout
 
 
 def upgrade_env(where: install.Paths) -> str:
@@ -868,7 +872,7 @@ def test_upgrade(tmp_path: Path) -> None:
     assert install.PASSWORD_KEY not in values
     assert "initial password" not in stdout
     assert mode(database) == 0o660
-    assert f"Made {database} writable by its group" in stdout
+    assert f"Set mode 0660 on {database}" in stdout
     assert mode(where.data_dir / "netrecon.sqlite3-wal") == 0o660
     # The image was here already, so it isn't pulled again.
     assert f"docker pull {image}" not in system.commands
@@ -879,7 +883,7 @@ def test_upgrade(tmp_path: Path) -> None:
     system = FakeSystem(files=True, active=True, local_images=[image])
     status, stdout, stderr = run_main(system, where)
     assert status == 0, stderr
-    assert "netrecon is running already, and nothing has changed" in stdout
+    assert "netrecon is already running and up to date" in stdout
     assert not any(command.startswith(("systemctl restart", "systemctl start")) for command in system.commands)
 
 
@@ -905,9 +909,24 @@ def test_install_with_build(tmp_path: Path) -> None:
         system = FakeSystem(files=True, active=True, local_images=[image])
         status, stdout, stderr = run_main(system, where, "--build")
         assert status == 0, stderr
-        assert f"docker build --build-arg NETRECON_COMMIT_ID={COMMIT} -t {image} {install.REPO_DIR}" in system.commands
+        assert (
+            f"docker buildx build --load --build-arg NETRECON_COMMIT_ID={COMMIT} -t {image} {install.REPO_DIR}"
+            in system.commands
+        )
         assert "systemctl restart netrecon" in system.commands
     assert install.parse_env_file(where.env_file.read_text())["NETRECON_IMAGE"] == image
+
+
+def test_install_with_build_needs_buildx(tmp_path: Path) -> None:
+    where = paths(tmp_path)
+    where.config_dir.mkdir()
+    where.env_file.write_text(upgrade_env(where))
+    system = FakeSystem(files=True, buildx=False)
+    status, _, stderr = run_main(system, where, "--build")
+    assert status == 1
+    assert stderr == "install.py: error: docker buildx not found; install docker-buildx\n"
+    assert not any(command.startswith("docker buildx build") for command in system.commands)
+    assert not where.unit_file.exists()
 
 
 def test_install_when_the_pull_fails(tmp_path: Path) -> None:
@@ -915,7 +934,7 @@ def test_install_when_the_pull_fails(tmp_path: Path) -> None:
     system = FakeSystem(files=True, failing=["docker pull"])
     status, stdout, stderr = run_main(system, where, "--yes", "--ip-range=192.0.2.200/29")
     assert status == 1
-    assert "build it here with --build" in stderr
+    assert "use --build" in stderr
     # Nothing was written.
     assert list(tmp_path.iterdir()) == []
 
@@ -924,7 +943,7 @@ def test_install_when_the_service_fails(tmp_path: Path) -> None:
     system = FakeSystem(files=True, failing=["systemctl start"])
     status, stdout, stderr = run_main(system, paths(tmp_path), "--yes", "--ip-range=192.0.2.200/29")
     assert status == 1
-    assert "See `journalctl -u netrecon` for why" in stderr
+    assert "See: journalctl -u netrecon" in stderr
 
 
 def test_install_when_an_old_image_is_in_use(tmp_path: Path) -> None:
@@ -932,7 +951,7 @@ def test_install_when_an_old_image_is_in_use(tmp_path: Path) -> None:
     status, stdout, stderr = run_main(system, paths(tmp_path), "--yes", "--ip-range=192.0.2.200/29")
     assert status == 0, stderr
     assert system.warnings == [
-        f"Couldn't remove the old image {image}: `docker image rm {image}` failed"
+        f"can't remove old image {image}: `docker image rm {image}` failed"
         for image in ("ghcr.io/skissane/netrecon:sha-2", "netrecon:local-1")
     ]
 
@@ -942,7 +961,7 @@ def test_install_needs_everything_compose_needs(tmp_path: Path) -> None:
     with mock.patch.object(install, "required_variables", return_value={"NETRECON_NEW", "NETRECON_IMAGE"}):
         status, stdout, stderr = run_main(system, paths(tmp_path), "--yes", "--ip-range=192.0.2.200/29")
     assert status == 1
-    assert "compose.yaml needs NETRECON_NEW, which install.py doesn't set" in stderr
+    assert "compose.yaml requires variables install.py doesn't set: NETRECON_NEW" in stderr
 
 
 def test_install_needs_the_compose_file(tmp_path: Path) -> None:
@@ -950,7 +969,7 @@ def test_install_needs_the_compose_file(tmp_path: Path) -> None:
     with mock.patch.object(install, "REPO_DIR", tmp_path / "checkout"):
         status, stdout, stderr = run_main(system, paths(tmp_path), "--yes", "--ip-range=192.0.2.200/29")
     assert status == 1
-    assert "There's no compose/compose.yaml" in stderr
+    assert "compose/compose.yaml not found" in stderr
 
 
 def test_install_needs_docker_on_the_path(tmp_path: Path) -> None:
@@ -958,7 +977,7 @@ def test_install_needs_docker_on_the_path(tmp_path: Path) -> None:
     with mock.patch.object(system, "which", return_value=None):
         status, stdout, stderr = run_main(system, paths(tmp_path), "--yes", "--ip-range=192.0.2.200/29")
     assert status == 1
-    assert "docker isn't on the PATH" in stderr
+    assert "docker: command not found" in stderr
 
 
 def installed(tmp_path: Path) -> install.Paths:
@@ -982,7 +1001,7 @@ def test_uninstall(tmp_path: Path) -> None:
     assert not where.compose_dir.exists()
     assert where.env_file.exists()
     assert (where.data_dir / "netrecon.sqlite3").exists()
-    assert "--purge removes them" in stdout
+    assert "(use --purge to remove them)" in stdout
 
 
 def test_uninstall_without_the_unit(tmp_path: Path) -> None:
@@ -1005,7 +1024,7 @@ def test_purge(tmp_path: Path) -> None:
     system = FakeSystem(files=True, answers=["y"])
     status, stdout, stderr = run_main(system, where, "--uninstall", "--purge")
     assert status == 0, stderr
-    assert "deletes netrecon's settings and database" in system.prompts[0]
+    assert "Delete the settings and database" in system.prompts[0]
     assert sorted(path.name for path in tmp_path.iterdir()) == ["systemd"]
     assert f"Removed {where.state_dir}" in stdout
 
@@ -1018,19 +1037,19 @@ def test_purge_keeps_a_data_dir_elsewhere(tmp_path: Path) -> None:
     system = FakeSystem(files=True)
     status, stdout, stderr = run_main(system, where, "--uninstall", "--purge", "--yes")
     assert status == 0, stderr
-    assert system.warnings == [f"Not removing the database directory {elsewhere}, which is outside {where.state_dir}"]
+    assert system.warnings == [f"not removing {elsewhere} (outside {where.state_dir})"]
     assert elsewhere.exists()
 
 
 @pytest.mark.parametrize(
     ("system", "args", "message"),
     [
-        (FakeSystem(interactive=False), ["--uninstall", "--purge"], "Confirm --purge with --yes"),
-        (FakeSystem(answers=["n"]), ["--uninstall", "--purge"], "Stopped"),
-        (FakeSystem(), ["--purge"], "--purge goes with --uninstall"),
-        (FakeSystem(), ["--uninstall", "--dry-run"], "--dry-run doesn't go with --uninstall"),
-        (FakeSystem(root=False), [], "run it with sudo"),
-        (FakeSystem(root=False), ["--uninstall"], "run it with sudo"),
+        (FakeSystem(interactive=False), ["--uninstall", "--purge"], "use --yes to confirm --purge"),
+        (FakeSystem(answers=["n"]), ["--uninstall", "--purge"], "aborted"),
+        (FakeSystem(), ["--purge"], "--purge requires --uninstall"),
+        (FakeSystem(), ["--uninstall", "--dry-run"], "--dry-run can't be used with --uninstall"),
+        (FakeSystem(root=False), [], "must be run as root"),
+        (FakeSystem(root=False), ["--uninstall"], "must be run as root"),
     ],
 )
 def test_install_errors(tmp_path: Path, system: FakeSystem, args: list[str], message: str) -> None:

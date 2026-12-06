@@ -15,6 +15,14 @@ x-hardening: &hardening
     NETRECON_TIME_ZONE: ${NETRECON_TIME_ZONE:-UTC}
     # Docker's journald driver timestamps every line already.
     NETRECON_LOG_TIMESTAMPS: "0"
+    # How often each source runs, and how many of its intervals may pass
+    # between sightings of an address before a new sighting starts. Unset,
+    # the collector uses its defaults (see settings.py). Every service gets
+    # them, because the web UI's health checks need the intervals too.
+    NETRECON_NEIGH_INTERVAL_SECONDS: ${NETRECON_NEIGH_INTERVAL_SECONDS:-}
+    NETRECON_ARP_SCAN_INTERVAL_SECONDS: ${NETRECON_ARP_SCAN_INTERVAL_SECONDS:-}
+    NETRECON_IPV6_SWEEP_INTERVAL_SECONDS: ${NETRECON_IPV6_SWEEP_INTERVAL_SECONDS:-}
+    NETRECON_GAP_INTERVALS: ${NETRECON_GAP_INTERVALS:-}
   volumes:
     - ${NETRECON_DATA_DIR:?set NETRECON_DATA_DIR}:/data
   logging:
@@ -44,7 +52,11 @@ services:
       test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/healthz/')"]
       interval: 60s
       timeout: 10s
-      start_period: 20s
+      # While starting, check every few seconds, so it's healthy (and
+      # install.py --check stops waiting) soon after it answers rather than a
+      # whole interval later.
+      start_period: 60s
+      start_interval: 2s
     depends_on:
       migrate:
         condition: service_completed_successfully
@@ -65,13 +77,6 @@ services:
       NETRECON_LAN_SUBNET: ${NETRECON_LAN_SUBNET:?set NETRECON_LAN_SUBNET}
       NETRECON_LAN_SUBNET6: ${NETRECON_LAN_SUBNET6:?set NETRECON_LAN_SUBNET6}
       NETRECON_HOST_MACS: ${NETRECON_HOST_MACS:-}
-      # How often each source runs, and how many of its intervals may pass
-      # between sightings of an address before a new sighting starts. Unset,
-      # the collector uses its defaults (see settings.py).
-      NETRECON_NEIGH_INTERVAL_SECONDS: ${NETRECON_NEIGH_INTERVAL_SECONDS:-}
-      NETRECON_ARP_SCAN_INTERVAL_SECONDS: ${NETRECON_ARP_SCAN_INTERVAL_SECONDS:-}
-      NETRECON_IPV6_SWEEP_INTERVAL_SECONDS: ${NETRECON_IPV6_SWEEP_INTERVAL_SECONDS:-}
-      NETRECON_GAP_INTERVALS: ${NETRECON_GAP_INTERVALS:-}
       # The collector's fixed IPv6 address (below), which the IPv6 sweep also
       # pings from.
       NETRECON_LAN_IP6: ${NETRECON_LAN_IP6:?set NETRECON_LAN_IP6}

@@ -22,13 +22,17 @@ from typing import Any, override
 from django.contrib.auth import get_user_model
 from django.core.management.base import BaseCommand, CommandParser
 
+DEFAULT_USERNAME = "netadmin"
+
 
 class Command(BaseCommand):
     help = "Ensure a superuser account exists. Creates or repairs the account non-interactively."
 
     @override
     def add_arguments(self, parser: CommandParser) -> None:
-        parser.add_argument("--username", default="netadmin", help="Username of the superuser (default: netadmin).")
+        parser.add_argument(
+            "--username", default=DEFAULT_USERNAME, help=f"Username of the superuser (default: {DEFAULT_USERNAME})."
+        )
         parser.add_argument("--email", default="", help="Email address (only used when creating a new user).")
 
     @override

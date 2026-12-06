@@ -1,0 +1,20 @@
+# Checklist on the real host
+
+Run this on the host after each phase, and after any change to the installer, `compose/compose.yaml` or a discovery source.
+`sudo ./install/install.py --check` does the routine checks: the service and containers, the collector's addresses and log, the web port, the database, and that every source has run and found devices over IPv4 and IPv6.
+This list is what it can't check.
+
+Write down anything surprising in `docs/`, without addresses, MACs, hostnames or device names (see `AGENTS.md`).
+
+## Phase 1
+
+- [ ] In a fresh checkout, `sudo ./install/install.py --dry-run` shows the right interface, subnets and gateway.
+- [ ] `sudo ./install/install.py` installs it; keep the `netadmin` password it prints.
+- [ ] `sudo ./install/install.py --check` passes (it waits up to five minutes for the collector's first scans).
+- [ ] Over the SSH tunnel (see the README), log in as `netadmin`, change the password, and see every check pass on the **Health** page.
+- [ ] **Devices** lists devices you recognise; give a few a name.
+- [ ] From another machine on the LAN, the web port can't be reached on the host's address or the collector's.
+- [ ] Reboot the host: `--check` passes again, and the names are still there.
+- [ ] Upgrade (`git pull`, then `sudo ./install/install.py`): `--check` passes again.
+
+Not failures: the host itself isn't listed ([#42](https://github.com/skissane/netrecon/issues/42)), clients behind a mesh point are untested ([#41](https://github.com/skissane/netrecon/issues/41)), and sleeping phones may be missing until a later phase adds passive discovery.

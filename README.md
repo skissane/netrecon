@@ -39,8 +39,13 @@ Then it writes the settings to `/etc/opt/netrecon/netrecon.env`, copies `compose
 On the first install it prints the `netadmin` user's initial password, once: change it after you first log in.
 `sudo ./install/install.py --dry-run` prints the settings it would write and changes nothing, and `--help` lists the other options.
 
+To check that it's working, run `sudo ./install/install.py --check`.
+It checks the service and containers, the collector's addresses and log, that the web port is reachable only from the host, and the app's own checks: the database, and that every discovery source has run and found devices.
+Right after a start it waits, up to five minutes by default (`--wait`), for the sources' first runs.
+The app's checks are also on the web UI's **Health** page.
+
 The image comes from GitHub's container registry, tagged with the commit (`sha-<commit>`), so CI must have built it first.
-To build it on the host instead, from the checkout, add `--build`.
+To build it on the host instead, from the checkout, add `--build`, which needs the buildx plugin (on Ubuntu, the `docker-buildx` package).
 install.py keeps the three newest netrecon images and removes older ones.
 
 ## Upgrading

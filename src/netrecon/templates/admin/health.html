@@ -1,0 +1,57 @@
+{% extends "admin/base_site.html" %}
+
+{% load static %}
+
+{% comment %}
+  The health checks (collector/health.py). The host's own checks, such as the
+  containers and the web port, are in install.py --check.
+{% endcomment %}
+{% block breadcrumbs %}
+  <div class="breadcrumbs">
+    <a href="{% url 'admin:index' %}">Home</a>
+    › Health
+  </div>
+{% endblock breadcrumbs %}
+{% block content %}
+  <div id="content-main">
+    <p>
+      {% if overall == "ok" %}
+        All checks passed.
+      {% elif overall == "pending" %}
+        Some checks are pending: the collector has just started.
+      {% else %}
+        Some checks failed.
+      {% endif %}
+      Host checks (containers, web port): <code>sudo ./install/install.py --check</code>
+    </p>
+    <table>
+      <thead>
+        <tr>
+          <th scope="col">Check</th>
+          <th scope="col">Status</th>
+          <th scope="col">Detail</th>
+        </tr>
+      </thead>
+      <tbody>
+        {% for check in checks %}
+          <tr>
+            <td>{{ check.name }}</td>
+            <td>
+              {% if check.status == "ok" %}
+                <img src="{% static 'admin/img/icon-yes.svg' %}" alt="">
+                OK
+              {% elif check.status == "pending" %}
+                <img src="{% static 'admin/img/icon-unknown.svg' %}" alt="">
+                Pending
+              {% else %}
+                <img src="{% static 'admin/img/icon-no.svg' %}" alt="">
+                Failed
+              {% endif %}
+            </td>
+            <td>{{ check.detail }}</td>
+          </tr>
+        {% endfor %}
+      </tbody>
+    </table>
+  </div>
+{% endblock content %}

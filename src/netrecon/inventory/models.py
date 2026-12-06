@@ -170,6 +170,9 @@ class CollectorHeartbeat(models.Model):
     """A single row (pk 1) the collector updates on every pass."""
 
     last_alive = models.DateTimeField()
+    # When the running collector started, so the health checks can tell a
+    # source that hasn't had time to run yet from one that has stopped.
+    started = models.DateTimeField(null=True, blank=True)
 
     class Meta:
         constraints = [models.CheckConstraint(condition=models.Q(pk=1), name="single_collector_heartbeat")]
