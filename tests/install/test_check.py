@@ -191,7 +191,7 @@ def test_check_gives_up_waiting() -> None:
     assert stdout.count("Waiting:") == 1
     assert "PENDING  Source arp-scan: Hasn't run yet" in stdout
     assert stderr == "install.py: error: 1 of 7 checks failed\n"
-    assert system.clock == 45
+    assert system.clock == 40
 
 
 def test_check_stops_waiting_at_a_failure() -> None:

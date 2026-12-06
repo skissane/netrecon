@@ -1012,7 +1012,8 @@ def uninstall(args: argparse.Namespace, system: System, paths: Paths, env_file: 
 
 # How long --check waits, by default, for checks that are pending because the stack has only just started.
 CHECK_WAIT = 300
-CHECK_POLL = 15
+# Between rounds, which take a second or two themselves (several `docker compose exec` calls).
+CHECK_POLL = 1
 # The statuses, as the app's healthcheck command reports them too.
 OK, PENDING, FAILED = "ok", "pending", "failed"
 
