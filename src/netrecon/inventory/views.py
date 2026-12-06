@@ -442,6 +442,8 @@ def device_detail_page(request: HttpRequest, device_id: int) -> HttpResponse:
         "last_seen_iso": format_utc_iso(device.last_seen),
         "interfaces": interface_rows,
         "has_multiple_interfaces": len(interface_rows) > 1,
+        "can_split": len(interface_rows) > 1
+        and request.user.has_perms(("inventory.change_device", "inventory.add_device")),
         "timeline": timeline,
         "timeline_limit": TIMELINE_LIMIT,
         "fact_groups": fact_groups,
