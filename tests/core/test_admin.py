@@ -6,10 +6,10 @@ from pytest_django.fixtures import Settings
 from netrecon.admin_site import build_site_header
 
 
-def test_root_redirects_to_admin(client: Client) -> None:
+def test_root_redirects_to_now(client: Client) -> None:
     response = client.get("/")
     assert response.status_code == 302
-    assert response["Location"] == "/admin/"
+    assert response["Location"] == "/admin/now/"
 
 
 @pytest.mark.django_db
