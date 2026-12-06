@@ -175,6 +175,23 @@ def test_recent_macs() -> None:
     assert recent_ipv4(T0 - timedelta(minutes=5)) == [V4]
 
 
+def test_recent_ipv4_exclude_self(settings: Settings) -> None:
+    settings.NETRECON_HOST_IPS = frozenset({ipaddress.ip_address("192.0.2.10")})
+    self_mac = "02:00:5e:00:00:01"
+    ingest(
+        [
+            obs(T0, mac=self_mac, address="192.0.2.11"),
+            obs(T0, mac=MAC, address="192.0.2.10"),
+            obs(T0, mac=MAC, address="192.0.2.20"),
+            obs(T0, mac=OTHER_MAC, address="192.0.2.20"),
+            obs(T0, mac=MAC, address="2001:db8:0:1::20"),
+        ],
+        gap=GAP,
+        self_macs={self_mac},
+    )
+    assert recent_ipv4(T0 - timedelta(minutes=5), exclude_self=True) == [ipaddress.IPv4Address("192.0.2.20")]
+
+
 def test_recent_targets_skips_self_and_prefers_best_ipv6_scope(settings: Settings) -> None:
     settings.NETRECON_HOST_IPS = frozenset({ipaddress.ip_address("192.0.2.10")})
     self_mac = "02:00:5e:00:00:01"

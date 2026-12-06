@@ -1,0 +1,32 @@
+{
+  "replies": [
+    {
+      "address": "192.0.2.50",
+      "frame": "AABVqgAAAAAAAAAKAAAAHAAAAAERERERERERERERERERERERvQ9mXgAAqlU="
+    },
+    {
+      "address": "192.0.2.51",
+      "frame": "AABmmQAAAAAAAAAAAAoAAAAsAAECAwQFBgcICQoLMzMzMzMzMzMzMzMzMzMzM0REREREREREREREREREREQAAJlm"
+    },
+    {
+      "address": "192.0.2.99",
+      "frame": "AABVqgAAAAAAAAAKAAAAHAAAAAEiIiIiIiIiIiIiIiIiIiIi6ujkCAAAqlU="
+    }
+  ],
+  "neighbours": [
+    {
+      "dst": "192.0.2.50",
+      "lladdr": "02:00:5e:00:00:32",
+      "state": [
+        "REACHABLE"
+      ]
+    },
+    {
+      "dst": "192.0.2.51",
+      "lladdr": "02:00:5e:00:00:33",
+      "state": [
+        "REACHABLE"
+      ]
+    }
+  ]
+}

@@ -14,7 +14,7 @@ import struct
 from datetime import datetime
 
 from netrecon.collector.ingest import Observation
-from netrecon.collector.sources import mdns, rdns
+from netrecon.collector.sources import mdns, rdns, tuya
 from netrecon.inventory.addresses import IPAddress, Scope, address_scope, is_unicast_mac
 
 # Source names recorded on observations emitted by the passive parsers.
@@ -759,6 +759,30 @@ def _parse_mdns(eth_src_mac: str, ip_src: IPAddress, payload: bytes, seen: datet
     return ParseResult(observations=observations)
 
 
+def _parse_tuya(
+    eth_src_mac: str,
+    ip_src: ipaddress.IPv4Address,
+    dst_port: int,
+    payload: bytes,
+    seen: datetime,
+) -> ParseResult:
+    broadcast = tuya.parse_broadcast(dst_port, payload)
+    if broadcast is None:
+        return ParseResult()
+    address = ip_src if is_usable_unicast_ip(ip_src) else None
+    return ParseResult(
+        observations=(
+            Observation(
+                mac=eth_src_mac,
+                source=tuya.SOURCE,
+                seen=seen,
+                address=address,
+                facts=tuya.broadcast_facts(broadcast),
+            ),
+        )
+    )
+
+
 def parse_frame(frame: bytes, seen: datetime) -> ParseResult:
     """Parse one raw Ethernet frame into passive discovery observations and any
     IPv6 Router Advertisement prefixes."""
@@ -784,6 +808,8 @@ def parse_frame(frame: bytes, seen: datetime) -> ParseResult:
             return _parse_dhcpv4(udp_payload, seen)
         if dst_port == MDNS_PORT and dst_ip == MDNS_IPV4:
             return _parse_mdns(eth.src_mac, src_ip, udp_payload, seen)
+        if dst_port in tuya.BROADCAST_PORTS:
+            return _parse_tuya(eth.src_mac, src_ip, dst_port, udp_payload, seen)
         return ParseResult()
 
     if eth.ethertype == ETH_P_IPV6:

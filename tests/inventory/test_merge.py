@@ -376,6 +376,38 @@ def test_suggest_merges_matches_ssh_host_keys_and_deduplicates() -> None:
     ]
 
 
+def test_suggest_merges_matches_tuya_device_id_and_deduplicates() -> None:
+    # Two devices sharing a Tuya device_id produce one suggestion.
+    first = make_interface("02:00:5e:00:00:01", first_seen=T0)
+    make_fact(first, "tuya", "device_id", "bfexampledeviceid001")
+    second = make_interface("02:00:5e:00:00:02", first_seen=T0 + timedelta(hours=1))
+    make_fact(second, "tuya", "device_id", "bfexampledeviceid001")
+
+    # Ignored device sharing the same device_id is excluded.
+    ignored = make_interface("02:00:5e:00:00:03", first_seen=T0)
+    ignored.device.ignored = True
+    ignored.device.save()
+    make_fact(ignored, "tuya", "device_id", "bfexampledeviceid001")
+
+    # Empty/whitespace device_id is ignored.
+    for mac in ("02:00:5e:00:00:04", "02:00:5e:00:00:05"):
+        make_fact(make_interface(mac, first_seen=T0), "tuya", "device_id", "   ")
+
+    # Devices already matched by hostname are not duplicated by Tuya device_id.
+    both_a = make_interface("02:00:5e:00:00:06", first_seen=T0)
+    both_b = make_interface("02:00:5e:00:00:07", first_seen=T0 + timedelta(hours=1))
+    make_fact(both_a, "mdns", "hostname", "plug.local")
+    make_fact(both_b, "mdns", "hostname", "plug.local")
+    make_fact(both_a, "tuya", "device_id", "bfexampledeviceid002")
+    make_fact(both_b, "tuya", "device_id", "bfexampledeviceid002")
+
+    suggestions = suggest_merges()
+    assert [(s.hostname, {d.pk for d in s.devices}) for s in suggestions] == [
+        ("plug", {both_a.device.pk, both_b.device.pk}),
+        ("Tuya device bfexampledeviceid001", {first.device.pk, second.device.pk}),
+    ]
+
+
 def test_suggest_merges_matches_dhcp_option_81_hostname() -> None:
     wired = make_interface("02:00:5e:00:00:01", first_seen=T0)
     make_fact(wired, "dhcp", "hostname", "win-box")

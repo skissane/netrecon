@@ -1,11 +1,13 @@
 import ipaddress
+import json
 import struct
 from datetime import UTC, datetime
 
 import pytest
 
 from netrecon.collector import packets
-from netrecon.collector.sources import mdns, rdns
+from netrecon.collector.sources import mdns, rdns, tuya
+from tests.collector.sources.test_tuya import build_6667_broadcast, build_6699_frame
 
 T0 = datetime(2026, 12, 6, 12, 0, 0, tzinfo=UTC)
 
@@ -588,3 +590,60 @@ def test_mdns_ignores_queries_and_cyclic_pointers() -> None:
 def test_malformed_or_unsupported_frames_return_empty(frame: bytes) -> None:
     assert packets.parse_frame(frame, T0) == packets.ParseResult()
     assert packets.parse_mld_report(frame) is None
+
+
+def test_tuya_udp_broadcasts_6666_6667_7000() -> None:
+    # Port 6666 (v3.1 plaintext)
+    body_31 = json.dumps({"ip": "192.0.2.50", "gwId": "id31", "productKey": "pk31", "version": "3.1"}).encode()
+    frame_6666 = build_eth(
+        MAC_A,
+        MAC_BCAST,
+        packets.ETH_P_IP,
+        build_ipv4(
+            "192.0.2.50",
+            "255.255.255.255",
+            packets.IPPROTO_UDP,
+            build_udp(49152, 6666, tuya.pack_55aa(0x00, struct.pack(">I", 0) + body_31)),
+        ),
+    )
+    obs_31 = packets.parse_frame(frame_6666, T0).observations[0]
+    assert (obs_31.mac, obs_31.source, str(obs_31.address)) == (MAC_A, "tuya", "192.0.2.50")
+    assert ("protocol_version", "3.1") in obs_31.facts
+
+    # Port 6667 (v3.3 AES-ECB)
+    payload_33 = build_6667_broadcast(
+        {"ip": "192.0.2.51", "gwId": "id33", "productKey": "pk33", "version": "3.3", "ablilty": 0}
+    )
+    frame_6667 = build_eth(
+        MAC_B,
+        MAC_BCAST,
+        packets.ETH_P_IP,
+        build_ipv4("192.0.2.51", "255.255.255.255", packets.IPPROTO_UDP, build_udp(49153, 6667, payload_33)),
+    )
+    obs_33 = packets.parse_frame(frame_6667, T0).observations[0]
+    assert (obs_33.mac, obs_33.source, str(obs_33.address)) == (MAC_B, "tuya", "192.0.2.51")
+    assert ("device_id", "id33") in obs_33.facts
+    assert ("framing", "55aa") in obs_33.facts
+
+    # Port 7000 (v3.5 AES-GCM)
+    body_35 = json.dumps({"ip": "192.0.2.52", "gwId": "id35", "productKey": "pk35", "version": "3.5"}).encode()
+    payload_35 = build_6699_frame(struct.pack(">I", 0) + body_35, cmd=0x13)
+    frame_7000 = build_eth(
+        MAC_A,
+        MAC_BCAST,
+        packets.ETH_P_IP,
+        build_ipv4("192.0.2.52", "255.255.255.255", packets.IPPROTO_UDP, build_udp(49154, 7000, payload_35)),
+    )
+    obs_35 = packets.parse_frame(frame_7000, T0).observations[0]
+    assert (obs_35.mac, obs_35.source, str(obs_35.address)) == (MAC_A, "tuya", "192.0.2.52")
+    assert ("framing", "6699") in obs_35.facts
+    assert ("protocol_version", "3.5") in obs_35.facts
+
+    # Garbage on port 6667 is ignored cleanly.
+    garbage = build_eth(
+        MAC_A,
+        MAC_BCAST,
+        packets.ETH_P_IP,
+        build_ipv4("192.0.2.50", "255.255.255.255", packets.IPPROTO_UDP, build_udp(49155, 6667, b"garbage")),
+    )
+    assert packets.parse_frame(garbage, T0) == packets.ParseResult()

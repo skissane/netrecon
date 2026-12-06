@@ -183,10 +183,26 @@ def recent_macs(since: datetime) -> dict[IPAddress, str]:
     return {ipaddress.ip_address(address): mac for address, mac in sightings}
 
 
-def recent_ipv4(since: datetime) -> list[ipaddress.IPv4Address]:
+def recent_ipv4(since: datetime, *, exclude_self: bool = False) -> list[ipaddress.IPv4Address]:
     """The IPv4 addresses seen at or after ``since``, for sources that query
-    known hosts one by one."""
-    return [address for address in recent_macs(since) if isinstance(address, ipaddress.IPv4Address)]
+    known hosts one by one. When ``exclude_self`` is true, ``is_self``
+    interfaces and ``NETRECON_HOST_IPS`` are skipped."""
+    if not exclude_self:
+        return [address for address in recent_macs(since) if isinstance(address, ipaddress.IPv4Address)]
+    sightings = (
+        AddressSighting.objects.filter(last_seen__gte=since, interface__is_self=False)
+        .order_by("last_seen", "pk")
+        .values_list("address", flat=True)
+    )
+    host_ips = settings.NETRECON_HOST_IPS
+    result: list[ipaddress.IPv4Address] = []
+    seen: set[ipaddress.IPv4Address] = set()
+    for raw in sightings:
+        address = ipaddress.ip_address(raw)
+        if isinstance(address, ipaddress.IPv4Address) and address not in host_ips and address not in seen:
+            seen.add(address)
+            result.append(address)
+    return result
 
 
 _IPV6_SCOPE_PRIORITY: dict[Scope, int] = {

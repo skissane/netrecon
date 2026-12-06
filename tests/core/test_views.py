@@ -31,6 +31,7 @@ def test_settings_rows(settings: Settings) -> None:
     settings.NETRECON_LOCKDOWND_INTERVAL = timedelta(seconds=1800)
     settings.NETRECON_MLD_INTERVAL = timedelta(seconds=900)
     settings.NETRECON_SSH_INTERVAL = timedelta(seconds=1800)
+    settings.NETRECON_TUYA_INTERVAL = timedelta(seconds=1800)
     settings.NETRECON_FINGERBANK_INTERVAL = timedelta(seconds=900)
     settings.NETRECON_FINGERBANK_API_KEY_FILE = Path("/data/fingerbank_api_key")
     settings.NETRECON_FINGERBANK_MAX_PER_HOUR = 500
@@ -58,6 +59,7 @@ def test_settings_rows(settings: Settings) -> None:
     assert rows["NETRECON_LOCKDOWND_INTERVAL_SECONDS"] == "1800"
     assert rows["NETRECON_MLD_INTERVAL_SECONDS"] == "900"
     assert rows["NETRECON_SSH_INTERVAL_SECONDS"] == "1800"
+    assert rows["NETRECON_TUYA_INTERVAL_SECONDS"] == "1800"
     assert rows["NETRECON_FINGERBANK_INTERVAL_SECONDS"] == "900"
     assert rows["NETRECON_FINGERBANK_API_KEY_FILE"] == "/data/fingerbank_api_key"
     assert rows["NETRECON_FINGERBANK_MAX_PER_HOUR"] == "500"

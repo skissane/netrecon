@@ -243,6 +243,7 @@ def test_run_checks() -> None:
         "Source lockdownd",
         "Source mld",
         "Source ssh",
+        "Source tuya",
         "Source passive",
         "Fingerbank",
         "Collector errors",

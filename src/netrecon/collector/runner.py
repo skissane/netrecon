@@ -33,6 +33,7 @@ from netrecon.collector.sources import (
     rdns,
     ssdp,
     ssh,
+    tuya,
     wsd,
 )
 from netrecon.collector.tools import ToolError
@@ -79,6 +80,9 @@ MLD_TIMEOUT = 30.0
 
 # How long SSH banner, KEXINIT and host key probes may take.
 SSH_TIMEOUT = 60.0
+
+# How long Tuya TCP 6668 probes and the neighbour table lookup may take.
+TUYA_TIMEOUT = 30.0
 
 # How long Fingerbank API lookups may take in one run.
 FINGERBANK_TIMEOUT = 60.0
@@ -425,6 +429,31 @@ def ssh_job() -> Job:
     return Job(name=ssh.SOURCE, interval=interval.total_seconds(), timeout=SSH_TIMEOUT, run=run)
 
 
+def tuya_job() -> Job:
+    """Probe Tuya devices (TCP 6668) on recently seen non-self IPv4 addresses."""
+    interval = settings.NETRECON_TUYA_INTERVAL
+    gap = interval * settings.NETRECON_GAP_INTERVALS
+
+    def run(timeout: float) -> bool:
+        interface = find_lan_interface()
+        if interface is None:
+            return False
+        targets = ingest.recent_ipv4(online_since(timezone.now()), exclude_self=True)
+        result = scan(
+            tuya.SOURCE,
+            interface,
+            gap,
+            lambda _name: tuya.run(interface, targets, timeout=timeout),
+            parse,
+        )
+        return result.status == ScanRun.Status.OK
+
+    def parse(text: str, seen: datetime) -> list[ingest.Observation]:
+        return tuya.parse(text, seen, ingest.recent_macs(online_since(seen)))
+
+    return Job(name=tuya.SOURCE, interval=interval.total_seconds(), timeout=TUYA_TIMEOUT, run=run)
+
+
 def fingerbank_job() -> Job:
     """Identify devices from DHCP fingerprints via the Fingerbank API."""
     interval = settings.NETRECON_FINGERBANK_INTERVAL
@@ -495,6 +524,7 @@ def jobs(stop: threading.Event | None = None) -> list[Job]:
         lockdownd_job(),
         mld_job(stop),
         ssh_job(),
+        tuya_job(),
         fingerbank_job(),
     ]
     if stop is not None and settings.NETRECON_PASSIVE_ENABLED:
