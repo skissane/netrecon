@@ -22,7 +22,7 @@ from netrecon.collector.scheduler import Job, Scheduler
 from netrecon.collector.sources import arp_scan, ipv6_sweep, mdns, neigh
 from netrecon.collector.tools import ToolError
 from netrecon.inventory.addresses import Scope, address_scope
-from netrecon.inventory.models import CollectorHeartbeat, Event, ScanRun
+from netrecon.inventory.models import CollectorHeartbeat, Event, ScanRun, online_since
 
 logger = logging.getLogger(__name__)
 
@@ -168,8 +168,13 @@ def mdns_job() -> Job:
         interface = find_lan_interface()
         if interface is None:
             return False
-        result = scan(mdns.SOURCE, interface, gap, lambda _name: mdns.run(interface, timeout=timeout), mdns.parse)
+        result = scan(mdns.SOURCE, interface, gap, lambda _name: mdns.run(interface, timeout=timeout), parse)
         return result.status == ScanRun.Status.OK
+
+    def parse(text: str, seen: datetime) -> list[ingest.Observation]:
+        # The collector's neighbour table rarely has IPv4 entries (arp-scan
+        # doesn't add any), so fall back to addresses other sources saw recently.
+        return mdns.parse(text, seen, ingest.recent_macs(online_since(seen)))
 
     return Job(name=mdns.SOURCE, interval=interval.total_seconds(), timeout=MDNS_TIMEOUT, run=run)
 

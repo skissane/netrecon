@@ -11,7 +11,7 @@ from django.core.management import call_command
 from django.utils import timezone
 from pytest_django.fixtures import Settings
 
-from netrecon.collector import lan, runner
+from netrecon.collector import ingest, lan, runner
 from netrecon.collector.scheduler import Job, Scheduler
 from netrecon.collector.sources import arp_scan, ipv6_sweep, mdns, neigh
 from netrecon.collector.tools import ToolError
@@ -458,6 +458,25 @@ def test_mdns_job(monkeypatch: pytest.MonkeyPatch, settings: Settings) -> None:
     ]
     sighting = AddressSighting.objects.get(interface__mac="02:00:5e:00:00:19")
     assert (sighting.address, sighting.sources) == ("192.0.2.25", ["mdns"])
+
+
+@pytest.mark.django_db
+@pytest.mark.usefixtures("lan_found")
+@pytest.mark.parametrize(("age", "found"), [(timedelta(minutes=1), True), (timedelta(days=1), False)])
+def test_mdns_job_uses_recent_sightings(monkeypatch: pytest.MonkeyPatch, age: timedelta, found: bool) -> None:
+    # The fixture's neighbour table has no MAC for 192.0.2.99.
+    sighting = ingest.Observation(
+        mac="02:00:5e:00:00:63",
+        source="arp-scan",
+        seen=timezone.now() - age,
+        address=ipaddress.ip_address("192.0.2.99"),
+    )
+    ingest.ingest([sighting], gap=timedelta(minutes=1))
+    raw = read_fixture("mdns.json")
+    monkeypatch.setattr(mdns, "run", lambda interface, *, timeout: raw)
+    assert runner.mdns_job().run(15)
+    facts = Fact.objects.filter(interface__mac="02:00:5e:00:00:63", source="mdns", key="hostname")
+    assert list(facts.values_list("value", flat=True)) == (["unmapped.local"] if found else [])
 
 
 @pytest.mark.django_db

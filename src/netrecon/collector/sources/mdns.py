@@ -229,10 +229,12 @@ def observations(
     records: Sequence[MdnsRecord],
     neighbours: Sequence[Observation],
     seen: datetime,
+    known: Mapping[IPAddress, str] | None = None,
 ) -> list[Observation]:
     """Correlate mDNS records with neighbour-table entries to produce
-    observations with MACs, addresses, and deduplicated facts per MAC."""
-    ip_to_mac: dict[IPAddress, str] = {}
+    observations with MACs, addresses, and deduplicated facts per MAC.
+    ``known`` maps addresses to MACs for those not in the neighbour table."""
+    ip_to_mac: dict[IPAddress, str] = dict(known or {})
     for neighbour in neighbours:
         if neighbour.address is not None:
             ip_to_mac[neighbour.address] = neighbour.mac
@@ -258,7 +260,7 @@ def observations(
             facts_by_mac.setdefault(mac, set()).update(facts)
 
     if unmapped:
-        logger.info("%d of %d mDNS records have no neighbour entry", unmapped, len(records))
+        logger.info("%d of %d mDNS records have no known MAC", unmapped, len(records))
 
     result: list[Observation] = []
     for mac, mac_addresses in addresses_by_mac.items():
@@ -276,8 +278,9 @@ def observations(
     return result
 
 
-def parse(text: str, seen: datetime) -> list[Observation]:
-    """Parse ``run``'s JSON output into observations."""
+def parse(text: str, seen: datetime, known: Mapping[IPAddress, str] | None = None) -> list[Observation]:
+    """Parse ``run``'s JSON output into observations. ``known`` maps
+    addresses to MACs for those not in the neighbour table."""
     if not text.strip():
         return []
     try:
@@ -299,7 +302,7 @@ def parse(text: str, seen: datetime) -> list[Observation]:
 
     records = [record for entry in raw_records if (record := _record_from_dict(entry)) is not None]
     neighbours = neigh.parse(json.dumps(raw_neighbours), seen)
-    return observations(records, neighbours, seen)
+    return observations(records, neighbours, seen, known)
 
 
 class _CollectorListener(ServiceListener):

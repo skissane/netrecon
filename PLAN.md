@@ -156,7 +156,7 @@ A small loop that runs in the same process as the collector. Each job has an int
 | 3 | MLD query | Send an MLD general query to get reports from every IPv6 node (more complete than echoes to `ff02::1`) | 15 min |
 | 4 | nmap | Runs only on request from the UI (`-sV`, `-O`, top ports), via `ScanRequest` | on demand |
 
-**mDNS: `avahi-browse` or python-zeroconf.** `avahi-browse` needs `avahi-daemon` and D-Bus running inside the collector container. That means running a daemon alongside the collector, and avahi announcing a hostname of its own. The plan is **python-zeroconf** instead: pure Python, no daemon, and it returns TXT records directly. `avahi-browse -arpt` stays available as a manual debugging tool on the host. *To confirm (open question 3).*
+**mDNS: `avahi-browse` or python-zeroconf.** `avahi-browse` needs `avahi-daemon` and D-Bus running inside the collector container. That means running a daemon alongside the collector, and avahi announcing a hostname of its own. The plan is **python-zeroconf** instead: pure Python, no daemon, and it returns TXT records directly. `avahi-browse -arpt` stays available as a manual debugging tool on the host. *Decided in #6.*
 
 **Prefix monitoring.** The collector compares the IPv6 prefix it sees in router advertisements with the configured one. If they differ, it raises a `prefix_mismatch` event telling me to re-run `install.py --reconfigure`.
 
@@ -267,7 +267,7 @@ Write the findings down in the repo. If anything fails, revisit §3 before build
 
 1. **Name.** `netrecon` is a placeholder. Check that the name is free on GitHub and GHCR.
 2. **License** for the public repo (MIT or Apache-2.0?). The taxtracker code being reused is my own, so either works.
-3. **mDNS:** python-zeroconf (planned) or `avahi-browse` with an avahi daemon inside the container?
+3. **mDNS:** python-zeroconf (planned) or `avahi-browse` with an avahi daemon inside the container? *Decided: python-zeroconf (#6).*
 4. **Default intervals and windows** (`ONLINE_WINDOW` 10 min, arp-scan every 5 min, `IPV6_ONLY_WINDOW` 24 h): OK as starting values?
 5. **Owner and category:** free text, or a fixed list of family members and categories?
 6. **Notifications** in Phase 4: which channel, if any?

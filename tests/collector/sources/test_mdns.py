@@ -194,7 +194,22 @@ def test_parse_fixture(caplog: pytest.LogCaptureFixture) -> None:
         ),
     ]
     assert all(o.source == "mdns" and o.seen == SEEN for o in observations)
-    assert "1 of 5 mDNS records have no neighbour entry" in caplog.text
+    assert "1 of 5 mDNS records have no known MAC" in caplog.text
+
+
+def test_parse_falls_back_to_known_macs(caplog: pytest.LogCaptureFixture) -> None:
+    caplog.set_level("INFO")
+    known = {
+        ipaddress.ip_address("192.0.2.99"): "02:00:5e:00:00:63",
+        # The neighbour table wins over known.
+        ipaddress.ip_address("192.0.2.25"): "02:00:5e:00:00:ff",
+    }
+    observations = mdns.parse(read_fixture("mdns.json"), SEEN, known)
+    by_address = {str(o.address): o for o in observations}
+    assert by_address["192.0.2.99"].mac == "02:00:5e:00:00:63"
+    assert by_address["192.0.2.99"].facts == (("hostname", "unmapped.local"), ("service", "_http._tcp"))
+    assert by_address["192.0.2.25"].mac == "02:00:5e:00:00:19"
+    assert "no known MAC" not in caplog.text
 
 
 @pytest.mark.parametrize("text", ["", "   \n", "not json", "[]", '{"records": {}}', '{"neighbours": {}}'])
