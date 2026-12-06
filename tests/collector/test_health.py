@@ -12,7 +12,8 @@ from pytest_django.fixtures import Settings
 
 from netrecon.collector import health, runner
 from netrecon.collector.health import Check, Source, Status
-from netrecon.inventory.models import CollectorHeartbeat, Event, ScanRun
+from netrecon.collector.sources import fingerbank
+from netrecon.inventory.models import CollectorHeartbeat, Event, FingerbankCache, FingerbankState, ScanRun
 from tests.collector.test_runner import SUBNETS
 from tests.fixtures import FIXTURES
 from tests.inventory.factories import T0, make_interface, make_sighting
@@ -212,7 +213,7 @@ def test_sources_follow_settings(settings: Settings) -> None:
     settings.NETRECON_PASSIVE_FLUSH_INTERVAL = timedelta(seconds=15)
     sources = {source.name: source for source in health.sources()}
     periodic = {name: source.timeout.total_seconds() for name, source in sources.items() if name != "passive"}
-    assert periodic == {job.name: job.timeout for job in runner.jobs()}
+    assert periodic == {job.name: job.timeout for job in runner.jobs() if job.name != "fingerbank"}
     assert sources["arp-scan"].interval == timedelta(minutes=7)
     assert sources["passive"] == Source("passive", timedelta(minutes=6), timedelta(seconds=15))
 
@@ -244,11 +245,58 @@ def test_run_checks() -> None:
         "Source ssh",
         "Source tuya",
         "Source passive",
+        "Fingerbank",
         "Collector errors",
         "Devices",
     ]
     # Nothing has run, so the sources and devices are waiting.
     assert checks[-1].status == Status.PENDING
+
+
+@pytest.mark.django_db
+def test_check_fingerbank(tmp_path: Path) -> None:
+    key_file = tmp_path / "fingerbank_api_key"
+    # No key configured -> OK (optional feature).
+    check = health.check_fingerbank(key_file, T0)
+    assert check == Check("Fingerbank", Status.OK, "not configured (no API key)")
+
+    # Key configured, no lookups yet -> OK.
+    fingerbank.write_api_key(key_file, "test-fingerbank-key-1234")
+    check = health.check_fingerbank(key_file, T0)
+    assert check == Check("Fingerbank", Status.OK, "API key set; no lookups yet")
+
+    # Successful lookup with cached entry -> OK.
+    FingerbankCache.objects.create(
+        dhcp_fingerprint="1,3,6",
+        vendor_class="",
+        status=FingerbankCache.Status.OK,
+        device_name="Linux",
+        fetched_at=T0 - timedelta(minutes=5),
+    )
+    state = FingerbankState.objects.create(
+        pk=1,
+        last_lookup_at=T0 - timedelta(minutes=5),
+        last_status=FingerbankState.Status.OK,
+    )
+    check = health.check_fingerbank(key_file, T0)
+    assert check.status == Status.OK
+    assert "1 cached" in check.detail
+
+    # Rate limited -> OK: the cooldown clears it.
+    state.rate_limited_until = T0 + timedelta(minutes=30)
+    state.last_status = FingerbankState.Status.RATE_LIMITED
+    state.save()
+    check = health.check_fingerbank(key_file, T0)
+    assert check == Check("Fingerbank", Status.OK, "API key set; rate limited for 30 min")
+
+    # Auth error -> FAILED.
+    state.rate_limited_until = None
+    state.last_status = FingerbankState.Status.AUTH_ERROR
+    state.last_error = "HTTP 401 authentication failed"
+    state.save()
+    check = health.check_fingerbank(key_file, T0)
+    assert check.status == Status.FAILED
+    assert "HTTP 401 authentication failed" in check.detail
 
 
 @pytest.mark.django_db

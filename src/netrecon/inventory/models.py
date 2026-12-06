@@ -219,3 +219,61 @@ class CollectorHeartbeat(models.Model):
 
     def is_fresh(self, now: datetime | None = None) -> bool:
         return (now or timezone.now()) - self.last_alive <= HEARTBEAT_MAX_AGE
+
+
+class FingerbankCache(models.Model):
+    """Cached Fingerbank API lookup for a unique (dhcp_fingerprint, vendor_class) pair."""
+
+    class Status(models.TextChoices):
+        OK = "ok", "OK"
+        NOT_FOUND = "not_found", "Not found"
+        ERROR = "error", "Error"
+
+    dhcp_fingerprint = models.TextField()
+    vendor_class = models.TextField(blank=True, default="")
+    status = models.CharField(max_length=16, choices=Status)
+    device_name = models.CharField(max_length=255, blank=True, default="")
+    device_parents = models.JSONField(default=list, blank=True)
+    os_name = models.CharField(max_length=255, blank=True, default="")
+    version = models.CharField(max_length=100, blank=True, default="")
+    score = models.PositiveSmallIntegerField(null=True, blank=True)
+    fetched_at = models.DateTimeField(db_index=True)
+    next_retry_at = models.DateTimeField(null=True, blank=True, db_index=True)
+    consecutive_errors = models.PositiveSmallIntegerField(default=0)
+    last_error = models.TextField(blank=True, default="")
+
+    class Meta:
+        constraints = [
+            models.UniqueConstraint(
+                fields=["dhcp_fingerprint", "vendor_class"],
+                name="unique_fingerbank_combination",
+            )
+        ]
+
+    @override
+    def __str__(self) -> str:
+        return self.device_name or f"{self.dhcp_fingerprint} ({self.status})"
+
+
+class FingerbankState(models.Model):
+    """A single row (pk 1) tracking Fingerbank API rate limits and last lookup status."""
+
+    class Status(models.TextChoices):
+        OK = "ok", "OK"
+        RATE_LIMITED = "rate_limited", "Rate limited"
+        AUTH_ERROR = "auth_error", "Auth error"
+        ERROR = "error", "Error"
+
+    hour_window_start = models.DateTimeField(null=True, blank=True)
+    hour_request_count = models.PositiveIntegerField(default=0)
+    rate_limited_until = models.DateTimeField(null=True, blank=True)
+    last_lookup_at = models.DateTimeField(null=True, blank=True)
+    last_status = models.CharField(max_length=16, choices=Status, blank=True, default="")
+    last_error = models.TextField(blank=True, default="")
+
+    class Meta:
+        constraints = [models.CheckConstraint(condition=models.Q(pk=1), name="single_fingerbank_state")]
+
+    @override
+    def __str__(self) -> str:
+        return f"Fingerbank state ({self.last_status or 'idle'})"

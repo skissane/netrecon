@@ -1,12 +1,18 @@
-"""The admin's Settings page, showing the settings this install runs with, read-only."""
+"""The admin's Settings page, showing the settings this install runs with and
+letting superusers manage the optional Fingerbank API key."""
 
 from collections.abc import Iterable
 from datetime import timedelta
 
 from django.conf import settings
-from django.contrib import admin
+from django.contrib import admin, messages
+from django.core.exceptions import PermissionDenied
 from django.http import HttpRequest, HttpResponse
+from django.shortcuts import redirect
 from django.template.response import TemplateResponse
+from django.views.decorators.http import require_POST
+
+from netrecon.collector.sources import fingerbank
 
 
 def _show(value: object) -> str:
@@ -60,6 +66,9 @@ def settings_rows() -> list[tuple[str, str]]:
         ("NETRECON_MLD_INTERVAL_SECONDS", _show(settings.NETRECON_MLD_INTERVAL)),
         ("NETRECON_SSH_INTERVAL_SECONDS", _show(settings.NETRECON_SSH_INTERVAL)),
         ("NETRECON_TUYA_INTERVAL_SECONDS", _show(settings.NETRECON_TUYA_INTERVAL)),
+        ("NETRECON_FINGERBANK_INTERVAL_SECONDS", _show(settings.NETRECON_FINGERBANK_INTERVAL)),
+        ("NETRECON_FINGERBANK_API_KEY_FILE", _show(settings.NETRECON_FINGERBANK_API_KEY_FILE)),
+        ("NETRECON_FINGERBANK_MAX_PER_HOUR", _show(settings.NETRECON_FINGERBANK_MAX_PER_HOUR)),
         ("NETRECON_PASSIVE_ENABLED", _show(settings.NETRECON_PASSIVE_ENABLED)),
         ("NETRECON_PASSIVE_FLUSH_INTERVAL_SECONDS", _show(settings.NETRECON_PASSIVE_FLUSH_INTERVAL)),
         ("NETRECON_PASSIVE_REPORT_INTERVAL_SECONDS", _show(settings.NETRECON_PASSIVE_REPORT_INTERVAL)),
@@ -71,11 +80,53 @@ def settings_rows() -> list[tuple[str, str]]:
 
 
 def settings_page(request: HttpRequest) -> HttpResponse:
+    fingerbank_key_status = "Not set"
+    fingerbank_key_set = False
+    fingerbank_key_error = ""
+    try:
+        key = fingerbank.read_api_key(settings.NETRECON_FINGERBANK_API_KEY_FILE)
+    except OSError as error:
+        fingerbank_key_error = str(error)
+    else:
+        if key is not None:
+            fingerbank_key_set = True
+            fingerbank_key_status = f"Set ({fingerbank.mask_api_key(key)})"
+
     context = {
         **admin.site.each_context(request),
         "title": "Settings",
         "rows": settings_rows(),
         # How this request reached Django, to check a proxy's Host and X-Forwarded-Proto headers.
         "request_url": request.build_absolute_uri("/"),
+        "fingerbank_key_status": fingerbank_key_status,
+        "fingerbank_key_set": fingerbank_key_set,
+        "fingerbank_key_error": fingerbank_key_error,
+        "can_edit_fingerbank_key": request.user.is_superuser,
     }
     return TemplateResponse(request, "admin/settings.html", context)
+
+
+@require_POST
+def set_fingerbank_api_key(request: HttpRequest) -> HttpResponse:
+    if not request.user.is_superuser:
+        raise PermissionDenied
+    action = request.POST.get("action", "save")
+    key_file = settings.NETRECON_FINGERBANK_API_KEY_FILE
+    if action == "remove":
+        try:
+            fingerbank.delete_api_key(key_file)
+        except OSError as error:
+            messages.error(request, f"Could not remove Fingerbank API key: {error}")
+        else:
+            messages.success(request, "Fingerbank API key removed.")
+    else:
+        raw_key = request.POST.get("api_key", "")
+        try:
+            fingerbank.write_api_key(key_file, raw_key)
+        except ValueError as error:
+            messages.error(request, str(error))
+        except OSError as error:
+            messages.error(request, f"Could not save Fingerbank API key: {error}")
+        else:
+            messages.success(request, "Fingerbank API key saved.")
+    return redirect("settings")

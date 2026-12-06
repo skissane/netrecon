@@ -217,6 +217,14 @@ NETRECON_LOCKDOWND_INTERVAL = timedelta(seconds=_env_positive_int("NETRECON_LOCK
 NETRECON_MLD_INTERVAL = timedelta(seconds=_env_positive_int("NETRECON_MLD_INTERVAL_SECONDS", 900))
 NETRECON_SSH_INTERVAL = timedelta(seconds=_env_positive_int("NETRECON_SSH_INTERVAL_SECONDS", 1800))
 NETRECON_TUYA_INTERVAL = timedelta(seconds=_env_positive_int("NETRECON_TUYA_INTERVAL_SECONDS", 1800))
+NETRECON_FINGERBANK_INTERVAL = timedelta(seconds=_env_positive_int("NETRECON_FINGERBANK_INTERVAL_SECONDS", 900))
+
+# Optional Fingerbank API key file (settable from the Settings page) and hourly
+# lookup cap (free account limit is 600/hour; 500 leaves headroom).
+NETRECON_FINGERBANK_API_KEY_FILE = (
+    _env_path("NETRECON_FINGERBANK_API_KEY_FILE") or NETRECON_DATA_DIR / "fingerbank_api_key"
+)
+NETRECON_FINGERBANK_MAX_PER_HOUR = _env_positive_int("NETRECON_FINGERBANK_MAX_PER_HOUR", 500)
 
 # Passive LAN sniffer: enabled by default; batches observations every flush
 # interval and writes a summary ScanRun every report interval.
