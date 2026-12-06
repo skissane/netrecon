@@ -765,6 +765,14 @@ def test_render_unit() -> None:
     assert unit.endswith("[Install]\nWantedBy=multi-user.target\n")
 
 
+def test_render_upgrade_script() -> None:
+    script = install.render_upgrade_script(Path("/srv/netrecon"))
+    assert script.startswith("#!/bin/sh\n")
+    assert 'exec /usr/bin/env python3 /srv/netrecon/install/upgrade.py "$@"\n' in script
+    quoted = install.render_upgrade_script(Path("/srv/my repo/netrecon"))
+    assert "exec /usr/bin/env python3 '/srv/my repo/netrecon/install/upgrade.py' \"$@\"\n" in quoted
+
+
 def image_line(reference: str, created: str) -> str:
     repository, tag = reference.rsplit(":", 1)
     return json.dumps({"Repository": repository, "Tag": tag, "ID": "0123", "CreatedAt": f"{created} +0000 UTC"})
@@ -815,6 +823,7 @@ def paths(root: Path) -> install.Paths:
         config_dir=root / "etc",
         state_dir=root / "var",
         unit_file=root / "systemd" / "netrecon.service",
+        upgrade_script=root / "sbin" / "netrecon-upgrade",
     )
 
 
@@ -851,6 +860,8 @@ def test_first_install(tmp_path: Path) -> None:
         assert (directory, 10001, 10001) in system.chowned
     assert where.unit_file.read_text() == install.render_unit("/usr/bin/docker", where, where.env_file)
     assert mode(where.unit_file) == 0o644
+    assert where.upgrade_script.read_text() == install.render_upgrade_script(install.REPO_DIR)
+    assert mode(where.upgrade_script) == 0o755
 
     assert system.commands[-9:] == [
         f"docker image inspect {image}",
@@ -906,10 +917,13 @@ def test_upgrade(tmp_path: Path) -> None:
     assert "systemctl restart netrecon" in system.commands
     assert "http://127.0.0.1:8001/" in stdout
 
-    # Running it again changes nothing.
+    # Running it again changes nothing; even rewriting the upgrade wrapper doesn't restart the service.
+    where.upgrade_script.write_text("#!/bin/sh\n# outdated\n")
     system = FakeSystem(files=True, active=True, local_images=[image])
     status, stdout, stderr = run_main(system, where)
     assert status == 0, stderr
+    assert where.upgrade_script.read_text() == install.render_upgrade_script(install.REPO_DIR)
+    assert mode(where.upgrade_script) == 0o755
     assert "netrecon is already running and up to date" in stdout
     assert not any(command.startswith(("systemctl restart", "systemctl start")) for command in system.commands)
 
@@ -1009,12 +1023,19 @@ def test_install_needs_docker_on_the_path(tmp_path: Path) -> None:
 
 def installed(tmp_path: Path) -> install.Paths:
     where = paths(tmp_path)
-    for directory in (where.compose_dir, where.config_dir, where.data_dir, where.unit_file.parent):
+    for directory in (
+        where.compose_dir,
+        where.config_dir,
+        where.data_dir,
+        where.unit_file.parent,
+        where.upgrade_script.parent,
+    ):
         directory.mkdir(parents=True)
     where.compose_file.write_text(COMPOSE)
     where.env_file.write_text(upgrade_env(where))
     (where.data_dir / "netrecon.sqlite3").write_text("")
     where.unit_file.write_text("[Unit]\n")
+    where.upgrade_script.write_text("#!/bin/sh\n")
     return where
 
 
@@ -1026,6 +1047,8 @@ def test_uninstall(tmp_path: Path) -> None:
     assert system.commands == ["systemctl disable --now --quiet netrecon", "systemctl daemon-reload"]
     assert not where.unit_file.exists()
     assert not where.compose_dir.exists()
+    assert not where.upgrade_script.exists()
+    assert f"Removed {where.upgrade_script}" in stdout
     assert where.env_file.exists()
     assert (where.data_dir / "netrecon.sqlite3").exists()
     assert "(use --purge to remove them)" in stdout
@@ -1052,7 +1075,7 @@ def test_purge(tmp_path: Path) -> None:
     status, stdout, stderr = run_main(system, where, "--uninstall", "--purge")
     assert status == 0, stderr
     assert "Delete the settings and database" in system.prompts[0]
-    assert sorted(path.name for path in tmp_path.iterdir()) == ["systemd"]
+    assert sorted(path.name for path in tmp_path.iterdir()) == ["sbin", "systemd"]
     assert f"Removed {where.state_dir}" in stdout
 
 

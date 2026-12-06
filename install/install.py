@@ -2,11 +2,13 @@
 """Install netrecon on this host (PLAN.md section 9).
 
 Run it as ``sudo ./install/install.py`` from a checkout of the repository.
-It detects the network, writes the env file, the Compose file and the systemd
-unit, creates the data directories, gets the image and starts the service.
-Running it again after ``git pull`` is the upgrade; ``--dry-run`` prints the
-env file it would write and changes nothing, ``--check`` checks the installed
-stack's health, and ``--uninstall`` (with ``--purge``) removes it again.
+It detects the network, writes the env file, the Compose file, the systemd
+unit and ``/usr/local/sbin/netrecon-upgrade``, creates the data directories,
+gets the image and starts the service.
+Running ``sudo netrecon-upgrade`` (or ``git pull`` and this script) is the
+upgrade; ``--dry-run`` prints the env file it would write and changes nothing,
+``--check`` checks the installed stack's health, and ``--uninstall`` (with
+``--purge``) removes it again.
 
 It uses only the standard library and runs on the host's own Python, so it must
 keep working on Python 3.12 (Ubuntu 24.04's): ruff checks it against 3.12.
@@ -20,6 +22,7 @@ import os
 import re
 import secrets
 import select
+import shlex
 import shutil
 import socket
 import struct
@@ -55,6 +58,7 @@ class Paths:
     config_dir: Path = Path("/etc/opt/netrecon")
     state_dir: Path = Path("/var/opt/netrecon")
     unit_file: Path = Path(f"/etc/systemd/system/{SERVICE}.service")
+    upgrade_script: Path = Path("/usr/local/sbin/netrecon-upgrade")
 
     @property
     def compose_file(self) -> Path:
@@ -464,6 +468,16 @@ WantedBy=multi-user.target
 """
 
 
+def render_upgrade_script(repo_dir: Path) -> str:
+    """The wrapper installed at /usr/local/sbin/netrecon-upgrade, pointing at this checkout."""
+    script = shlex.quote(str(repo_dir / "install" / "upgrade.py"))
+    return (
+        "#!/bin/sh\n"
+        "# Written by netrecon's install.py; it's replaced on every run.\n"
+        f'exec /usr/bin/env python3 {script} "$@"\n'
+    )
+
+
 @dataclasses.dataclass(frozen=True)
 class Image:
     """One line of ``docker image ls --format '{{json .}}'``."""
@@ -848,7 +862,11 @@ def parse_args(argv: Sequence[str]) -> argparse.Namespace:
         metavar="SECONDS",
         help=f"with --check, how long to wait for checks that need the stack to run a while (default: {CHECK_WAIT})",
     )
-    parser.add_argument("--uninstall", action="store_true", help="stop and remove the service and /opt/netrecon")
+    parser.add_argument(
+        "--uninstall",
+        action="store_true",
+        help="stop and remove the service, /opt/netrecon and /usr/local/sbin/netrecon-upgrade",
+    )
     parser.add_argument(
         "--purge",
         action="store_true",
@@ -990,6 +1008,7 @@ def install(args: argparse.Namespace, system: System, paths: Paths, env_file: Pa
         if system.chmod_if_exists(database_file, 0o660):
             system.say(f"Set mode 0660 on {database_file}")
     changed |= system.write_file(paths.unit_file, render_unit(docker, paths, env_file), 0o644)
+    system.write_file(paths.upgrade_script, render_upgrade_script(REPO_DIR), 0o755)
 
     system.run(["systemctl", "daemon-reload"])
     system.run(["systemctl", "enable", "--quiet", SERVICE])
@@ -1024,7 +1043,7 @@ def confirm(system: System, question: str, *, yes: bool, flag: str) -> None:
 
 
 def uninstall(args: argparse.Namespace, system: System, paths: Paths, env_file: Path) -> None:
-    """Stop and remove the service and the Compose file; with ``--purge``, the settings and data too."""
+    """Stop and remove the service, Compose file and netrecon-upgrade; with ``--purge``, settings and data too."""
     values = system.read_env_file(env_file) or {}
     if args.purge:
         confirm(
@@ -1040,7 +1059,11 @@ def uninstall(args: argparse.Namespace, system: System, paths: Paths, env_file: 
         system.run(["systemctl", "daemon-reload"])
     elif system.exists(paths.compose_file) and system.exists(env_file):
         system.run([*compose_command(find_docker(system), paths, env_file), "down"], timeout=600)
-    for path in (paths.compose_dir, *((env_file, paths.config_dir, paths.state_dir) if args.purge else ())):
+    for path in (
+        paths.compose_dir,
+        paths.upgrade_script,
+        *((env_file, paths.config_dir, paths.state_dir) if args.purge else ()),
+    ):
         if system.remove(path):
             system.say(f"Removed {path}")
     data_dir = values.get("NETRECON_DATA_DIR")
