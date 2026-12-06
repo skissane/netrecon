@@ -7,6 +7,7 @@ license = "MIT-0"
 license-files = ["LICENSE"]
 requires-python = "~=3.14.9"
 dependencies = [
+    "cryptography>=51.0.1",
     "django>=6.1.2",
     "django-stubs-ext>=6.1.2",
     "gunicorn>=26.2.0",

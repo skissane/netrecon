@@ -25,6 +25,7 @@ from netrecon.collector.sources import (
     passive,
     rdns,
     ssdp,
+    ssh,
     wsd,
 )
 from netrecon.collector.tools import ToolError
@@ -90,6 +91,7 @@ def test_run_schedules_the_jobs(monkeypatch: pytest.MonkeyPatch, settings: Setti
         "rdns",
         "lockdownd",
         "mld",
+        "ssh",
         "passive",
     ]
 
@@ -141,6 +143,8 @@ def lan_found(monkeypatch: pytest.MonkeyPatch, settings: Settings) -> None:
     monkeypatch.setattr(lockdownd, "run", lambda interface, targets, *, timeout: "")
     # MLD finds nothing, unless a test says otherwise.
     monkeypatch.setattr(mld, "run", lambda interface, *, timeout, stop=None: "")
+    # SSH finds nothing, unless a test says otherwise.
+    monkeypatch.setattr(ssh, "run", lambda interface, targets, *, timeout: "")
 
 
 @pytest.mark.django_db
@@ -1150,3 +1154,82 @@ def test_mld_job_fails_without_lan_interface(monkeypatch: pytest.MonkeyPatch, se
 
     monkeypatch.setattr(lan, "detect_lan_interface", not_found)
     assert not runner.mld_job().run(15)
+
+
+@pytest.mark.django_db
+@pytest.mark.usefixtures("lan_found")
+def test_ssh_job(monkeypatch: pytest.MonkeyPatch, settings: Settings) -> None:
+    settings.NETRECON_SSH_INTERVAL = timedelta(seconds=1200)
+    now = timezone.now()
+    ingest.ingest(
+        [
+            ingest.Observation(
+                mac="02:00:5e:00:00:28",
+                source="arp-scan",
+                seen=now - timedelta(minutes=1),
+                address=ipaddress.ip_address("192.0.2.40"),
+            ),
+            ingest.Observation(
+                mac="02:00:5e:00:00:29",
+                source="ipv6_sweep",
+                seen=now - timedelta(minutes=1),
+                address=ipaddress.ip_address("2001:db8:0:1::41"),
+            ),
+            ingest.Observation(
+                mac="02:00:5e:00:00:01",
+                source="arp-scan",
+                seen=now - timedelta(minutes=1),
+                address=ipaddress.ip_address("192.0.2.10"),
+            ),
+        ],
+        gap=timedelta(minutes=1),
+        self_macs={"02:00:5e:00:00:01"},
+    )
+
+    raw = read_fixture("ssh.json")
+    calls: list[tuple[str, set[IPAddress], float]] = []
+
+    def fake_run(interface: lan.Link, targets: list[IPAddress], *, timeout: float) -> str:
+        calls.append((interface.name, set(targets), timeout))
+        return raw
+
+    monkeypatch.setattr(ssh, "run", fake_run)
+    job = runner.ssh_job()
+    assert (job.name, job.interval, job.timeout) == ("ssh", 1200, runner.SSH_TIMEOUT)
+    assert job.run(30)
+    assert calls == [
+        (
+            "eth1",
+            {ipaddress.ip_address("192.0.2.40"), ipaddress.ip_address("2001:db8:0:1::41")},
+            30,
+        )
+    ]
+
+    scan = ScanRun.objects.get()
+    assert (scan.source, scan.status, scan.observation_count, scan.new_interface_count) == ("ssh", "ok", 3, 1)
+    assert scan.get_raw_output() == raw
+    facts = dict(Fact.objects.filter(interface__mac="02:00:5e:00:00:28", source="ssh").values_list("key", "value"))
+    assert facts["banner"] == "SSH-2.0-OpenSSH_9.9"
+    assert facts["hostkey_ed25519"].startswith("SHA256:")
+
+
+@pytest.mark.django_db
+@pytest.mark.usefixtures("lan_found")
+def test_ssh_job_fails_when_its_source_does(monkeypatch: pytest.MonkeyPatch) -> None:
+    def fail(interface: lan.Link, targets: list[IPAddress], *, timeout: float) -> str:
+        raise ToolError("ssh-keyscan not found")
+
+    monkeypatch.setattr(ssh, "run", fail)
+    assert not runner.ssh_job().run(30)
+    assert ScanRun.objects.get().error == "ssh-keyscan not found"
+
+
+@pytest.mark.django_db
+def test_ssh_job_fails_without_lan_interface(monkeypatch: pytest.MonkeyPatch, settings: Settings) -> None:
+    settings.NETRECON_LAN_SUBNETS = SUBNETS
+
+    def not_found(subnets: object) -> lan.Link:
+        raise lan.LanInterfaceNotFound("nope")
+
+    monkeypatch.setattr(lan, "detect_lan_interface", not_found)
+    assert not runner.ssh_job().run(30)

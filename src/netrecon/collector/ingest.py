@@ -17,7 +17,7 @@ from django.db.models import Count, Max, Min
 from django.utils import timezone
 
 from netrecon.collector import oui
-from netrecon.inventory.addresses import IPAddress, address_scope, is_locally_administered, normalize_mac
+from netrecon.inventory.addresses import IPAddress, Scope, address_scope, is_locally_administered, normalize_mac
 from netrecon.inventory.models import AddressSighting, Device, Event, Fact, Interface
 
 # Source name recorded on AddressSightings seeded from NETRECON_HOST_IPS.
@@ -187,6 +187,48 @@ def recent_ipv4(since: datetime) -> list[ipaddress.IPv4Address]:
     """The IPv4 addresses seen at or after ``since``, for sources that query
     known hosts one by one."""
     return [address for address in recent_macs(since) if isinstance(address, ipaddress.IPv4Address)]
+
+
+_IPV6_SCOPE_PRIORITY: dict[Scope, int] = {
+    Scope.GLOBAL: 0,
+    Scope.ULA: 1,
+    Scope.LINK_LOCAL: 2,
+}
+
+
+def recent_targets(since: datetime) -> list[IPAddress]:
+    """Recent addresses seen at or after ``since``, at most one IPv4 and one
+    IPv6 per MAC, skipping ``is_self`` interfaces and ``NETRECON_HOST_IPS``.
+
+    For IPv6, global addresses are preferred over ULA, and ULA over
+    link-local, choosing the most recent sighting within the best scope.
+    """
+    sightings = (
+        AddressSighting.objects.filter(last_seen__gte=since, interface__is_self=False)
+        .order_by("-last_seen", "-pk")
+        .values_list("address", "interface__mac")
+    )
+    host_ips = settings.NETRECON_HOST_IPS
+
+    v4_by_mac: dict[str, ipaddress.IPv4Address] = {}
+    v6_by_mac: dict[str, tuple[int, ipaddress.IPv6Address]] = {}
+    for raw_address, mac in sightings:
+        address = ipaddress.ip_address(raw_address)
+        if address in host_ips:
+            continue
+        if isinstance(address, ipaddress.IPv4Address):
+            v4_by_mac.setdefault(mac, address)
+            continue
+        priority = _IPV6_SCOPE_PRIORITY.get(address_scope(address))
+        if priority is None:
+            continue
+        current = v6_by_mac.get(mac)
+        if current is None or priority < current[0]:
+            v6_by_mac[mac] = (priority, address)
+
+    targets: list[IPAddress] = list(v4_by_mac.values())
+    targets.extend(address for _priority, address in v6_by_mac.values())
+    return list(dict.fromkeys(targets))
 
 
 def ingest(

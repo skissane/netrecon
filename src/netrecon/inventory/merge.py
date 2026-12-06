@@ -19,6 +19,12 @@ from django.utils import timezone
 from netrecon.inventory.models import Device, Event, Fact, Interface
 
 _IGNORED_HOSTNAMES = frozenset({"localhost"})
+_HOSTKEY_PRIORITY: dict[str, int] = {
+    "hostkey_ed25519": 0,
+    "hostkey_ecdsa": 1,
+    "hostkey_rsa": 2,
+    "hostkey_dsa": 3,
+}
 
 
 @dataclasses.dataclass(frozen=True)
@@ -201,8 +207,8 @@ def split_interface(
 
 def suggest_merges() -> list[MergeSuggestion]:
     """Suggest groups of non-ignored devices that share a normalised
-    ``hostname`` fact (from mDNS, WSD, NetBIOS or reverse DNS) or lockdownd
-    device name."""
+    ``hostname`` fact (from mDNS, WSD, NetBIOS or reverse DNS), a lockdownd
+    device name, or an SSH host key fingerprint."""
     rows = (
         Fact.objects.filter(Q(key="hostname") | Q(key="friendly_name", source="lockdownd"))
         .filter(interface__device__ignored=False)
@@ -218,24 +224,52 @@ def suggest_merges() -> list[MergeSuggestion]:
             continue
         by_hostname[hostname].add(device_id)
 
-    multi_device_groups = {hostname: ids for hostname, ids in by_hostname.items() if len(ids) >= 2}
-    if not multi_device_groups:
+    hostkey_rows = (
+        Fact.objects.filter(source="ssh", key__startswith="hostkey_", interface__device__ignored=False)
+        .exclude(value="")
+        .values_list("key", "value", "interface__device_id")
+        .distinct()
+    )
+    by_hostkey: dict[str, set[int]] = defaultdict(set)
+    hostkey_priority: dict[str, int] = {}
+    for key, raw_value, device_id in hostkey_rows:
+        fingerprint = raw_value.strip()
+        if not fingerprint.startswith("SHA256:") or len(fingerprint) <= len("SHA256:"):
+            continue
+        by_hostkey[fingerprint].add(device_id)
+        priority = _HOSTKEY_PRIORITY.get(key, 9)
+        if fingerprint not in hostkey_priority or priority < hostkey_priority[fingerprint]:
+            hostkey_priority[fingerprint] = priority
+
+    candidate_groups: list[tuple[str, frozenset[int]]] = []
+    seen_sets: set[frozenset[int]] = set()
+    for hostname in sorted(by_hostname):
+        ids = frozenset(by_hostname[hostname])
+        if len(ids) >= 2 and ids not in seen_sets:
+            seen_sets.add(ids)
+            candidate_groups.append((hostname, ids))
+
+    for fingerprint in sorted(by_hostkey, key=lambda fp: (hostkey_priority[fp], fp)):
+        ids = frozenset(by_hostkey[fingerprint])
+        if len(ids) >= 2 and ids not in seen_sets:
+            seen_sets.add(ids)
+            candidate_groups.append((f"SSH host key {fingerprint}", ids))
+
+    if not candidate_groups:
         return []
 
-    all_device_ids = {pk for ids in multi_device_groups.values() for pk in ids}
+    all_device_ids = {pk for _label, ids in candidate_groups for pk in ids}
     devices_by_id = {
         device.pk: device for device in Device.objects.filter(pk__in=all_device_ids).prefetch_related("interfaces")
     }
 
     suggestions: list[MergeSuggestion] = []
-    for hostname in sorted(multi_device_groups):
-        ordered = tuple(
-            order_devices_for_merge([devices_by_id[pk] for pk in multi_device_groups[hostname] if pk in devices_by_id])
-        )
+    for label, ids in candidate_groups:
+        ordered = tuple(order_devices_for_merge([devices_by_id[pk] for pk in ids if pk in devices_by_id]))
         if len(ordered) >= 2:
             suggestions.append(
                 MergeSuggestion(
-                    hostname=hostname,
+                    hostname=label,
                     devices=ordered,
                     suggested_target=ordered[0],
                 )
