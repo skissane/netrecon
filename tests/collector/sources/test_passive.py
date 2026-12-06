@@ -184,6 +184,23 @@ def test_capture_frames_receives_and_calls_on_idle() -> None:
     assert idle_calls >= 2
 
 
+def test_capture_frames_stops_at_deadline_while_frames_keep_arriving() -> None:
+    sender, receiver = socket.socketpair(socket.AF_UNIX, socket.SOCK_DGRAM)
+    receiver.setblocking(False)
+    clock = iter([0.0, 0.0, 0.5, 0.9, 1.0])
+
+    with sender, receiver:
+        for n in range(3):
+            sender.send(f"frame-{n}".encode())
+        received = [
+            frame
+            for frame, _seen in passive.capture_frames(
+                receiver, threading.Event(), timeout=1.0, monotonic=lambda: next(clock), wall_clock=lambda: T0
+            )
+        ]
+    assert received == [b"frame-0", b"frame-1"]
+
+
 @pytest.mark.django_db
 def test_passive_run_ingests_batches_reports_and_checks_prefixes() -> None:
     sender, receiver = socket.socketpair(socket.AF_UNIX, socket.SOCK_DGRAM)

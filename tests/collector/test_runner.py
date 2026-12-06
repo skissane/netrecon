@@ -12,9 +12,9 @@ from django.core.management import call_command
 from django.utils import timezone
 from pytest_django.fixtures import Settings
 
-from netrecon.collector import ingest, lan, runner
+from netrecon.collector import events, ingest, lan, runner
 from netrecon.collector.scheduler import Job, Scheduler
-from netrecon.collector.sources import arp_scan, ipv6_sweep, mdns, neigh, netbios, passive, rdns, ssdp, wsd
+from netrecon.collector.sources import arp_scan, ipv6_sweep, mdns, mld, neigh, netbios, passive, rdns, ssdp, wsd
 from netrecon.collector.tools import ToolError
 from netrecon.inventory.addresses import IPAddress
 from netrecon.inventory.models import AddressSighting, CollectorHeartbeat, Event, Fact, Interface, ScanRun
@@ -76,6 +76,7 @@ def test_run_schedules_the_jobs(monkeypatch: pytest.MonkeyPatch, settings: Setti
         "wsd",
         "netbios",
         "rdns",
+        "mld",
         "passive",
     ]
 
@@ -123,6 +124,8 @@ def lan_found(monkeypatch: pytest.MonkeyPatch, settings: Settings) -> None:
     monkeypatch.setattr(netbios, "run", lambda interface, targets, *, timeout: "")
     # rDNS finds nothing, unless a test says otherwise.
     monkeypatch.setattr(rdns, "run", lambda interface, resolver, targets, *, timeout: "")
+    # MLD finds nothing, unless a test says otherwise.
+    monkeypatch.setattr(mld, "run", lambda interface, *, timeout, stop=None: "")
 
 
 @pytest.mark.django_db
@@ -1004,3 +1007,58 @@ def test_passive_job_omitted_when_disabled(settings: Settings) -> None:
     settings.NETRECON_LAN_SUBNETS = SUBNETS
     settings.NETRECON_PASSIVE_ENABLED = False
     assert "passive" not in [job.name for job in runner.jobs(threading.Event())]
+
+
+@pytest.mark.django_db
+@pytest.mark.usefixtures("lan_found")
+def test_mld_job(monkeypatch: pytest.MonkeyPatch, settings: Settings) -> None:
+    settings.NETRECON_MLD_INTERVAL = timedelta(seconds=600)
+    raw = read_fixture("mld.json")
+    stop = threading.Event()
+    calls: list[tuple[str, float, threading.Event | None]] = []
+    ipv6_only_checks: list[bool] = []
+
+    def fake_run(interface: lan.Link, *, timeout: float, stop: threading.Event | None = None) -> str:
+        calls.append((interface.name, timeout, stop))
+        return raw
+
+    monkeypatch.setattr(mld, "run", fake_run)
+    monkeypatch.setattr(events, "check_ipv6_only", lambda: ipv6_only_checks.append(True))
+
+    job = runner.mld_job(stop)
+    assert (job.name, job.interval, job.timeout) == ("mld", 600, runner.MLD_TIMEOUT)
+    assert job.run(15)
+    assert calls == [("eth1", 15, stop)]
+    assert ipv6_only_checks == [True]
+
+    scan = ScanRun.objects.get()
+    assert (scan.source, scan.status, scan.observation_count, scan.new_interface_count) == ("mld", "ok", 3, 3)
+    assert scan.get_raw_output() == raw
+    sightings = AddressSighting.objects.order_by("address")
+    assert [(s.interface.mac, s.address, s.sources) for s in sightings] == [
+        ("02:00:5e:00:00:14", "fe80::14", ["mld"]),
+        ("02:00:5e:00:00:19", "fe80::19", ["mld"]),
+    ]
+    assert Interface.objects.filter(mac="02:00:5e:00:00:20").exists()
+
+
+@pytest.mark.django_db
+@pytest.mark.usefixtures("lan_found")
+def test_mld_job_fails_when_its_source_does(monkeypatch: pytest.MonkeyPatch) -> None:
+    def fail(interface: lan.Link, *, timeout: float, stop: threading.Event | None = None) -> str:
+        raise PermissionError("operation not permitted")
+
+    monkeypatch.setattr(mld, "run", fail)
+    assert not runner.mld_job().run(15)
+    assert ScanRun.objects.get().error == "operation not permitted"
+
+
+@pytest.mark.django_db
+def test_mld_job_fails_without_lan_interface(monkeypatch: pytest.MonkeyPatch, settings: Settings) -> None:
+    settings.NETRECON_LAN_SUBNETS = SUBNETS
+
+    def not_found(subnets: object) -> lan.Link:
+        raise lan.LanInterfaceNotFound("nope")
+
+    monkeypatch.setattr(lan, "detect_lan_interface", not_found)
+    assert not runner.mld_job().run(15)
