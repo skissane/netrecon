@@ -55,13 +55,14 @@ def _device_label(device: Device) -> str:
     return f"Device {device.pk}"
 
 
-def _target_sort_key(device: Device) -> tuple[bool, datetime, int]:
-    return (not device.friendly_name, device.first_seen, device.pk)
+def _target_sort_key(device: Device) -> tuple[bool, bool, datetime, int]:
+    return (not device.is_host(), not device.friendly_name, device.first_seen, device.pk)
 
 
 def order_devices_for_merge(devices: Sequence[Device]) -> list[Device]:
     """Order candidate devices so the best default merge target comes first:
-    named devices before unnamed, then earliest ``first_seen``, then lowest PK."""
+    this machine, then named devices before unnamed, then earliest
+    ``first_seen``, then lowest PK."""
     return sorted(devices, key=_target_sort_key)
 
 
@@ -97,6 +98,8 @@ def merge_devices(
             raise Device.DoesNotExist(f"Source device(s) not found: {missing}")
 
         fetched_sources = [fetched_by_id[pk] for pk in source_ids]
+        if any(device.is_host() for device in fetched_sources):
+            raise ValueError("Cannot merge this machine into another device.")
         merged_labels = [_device_label(device) for device in fetched_sources]
         moved_macs = tuple(sorted(iface.mac for device in fetched_sources for iface in device.interfaces.all()))
 
@@ -127,6 +130,11 @@ def merge_devices(
     )
 
 
+def can_split(interface: Interface) -> bool:
+    """Whether ``interface`` may be split off: not one of this machine's own."""
+    return not (interface.is_self and interface.device.is_host())
+
+
 def split_interface(
     interface: Interface,
     *,
@@ -143,6 +151,8 @@ def split_interface(
         source_device = iface.device
         if source_device.interfaces.count() <= 1:
             raise ValueError(f"Cannot split the only interface ({iface.mac}) from {_device_label(source_device)}.")
+        if not can_split(iface):
+            raise ValueError(f"Cannot split {iface.mac} from this machine.")
 
         actor_part = f" by {actor}" if actor else ""
         new_note = _append_note(

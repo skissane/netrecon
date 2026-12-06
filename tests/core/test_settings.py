@@ -117,6 +117,19 @@ def test_env_macs(monkeypatch: pytest.MonkeyPatch) -> None:
         settings._env_macs("NETRECON_TEST_MACS")
 
 
+def test_env_ip_addresses(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.delenv("NETRECON_TEST_IPS", raising=False)
+    assert settings._env_ip_addresses("NETRECON_TEST_IPS") == frozenset()
+    monkeypatch.setenv("NETRECON_TEST_IPS", " 192.0.2.10, , 2001:db8:0:1::10 ")
+    assert {str(ip) for ip in settings._env_ip_addresses("NETRECON_TEST_IPS")} == {
+        "192.0.2.10",
+        "2001:db8:0:1::10",
+    }
+    monkeypatch.setenv("NETRECON_TEST_IPS", "192.0.2.10,192.0.2.0/24")
+    with pytest.raises(ImproperlyConfigured, match="NETRECON_TEST_IPS must be"):
+        settings._env_ip_addresses("NETRECON_TEST_IPS")
+
+
 def test_env_positive_int(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.delenv("NETRECON_TEST_INT", raising=False)
     assert settings._env_positive_int("NETRECON_TEST_INT", 10) == 10

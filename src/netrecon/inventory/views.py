@@ -27,6 +27,7 @@ from netrecon.inventory.models import (
     Fact,
     Interface,
     ScanRun,
+    online_devices_q,
     online_since,
 )
 
@@ -62,6 +63,7 @@ class DeviceRow:
     hints: tuple[str, ...]
     last_seen: datetime
     last_seen_iso: str
+    is_host: bool = False
 
 
 @dataclass(frozen=True)
@@ -102,7 +104,12 @@ def _extract_hints(interfaces: Iterable[Interface]) -> tuple[str, ...]:
 
 def _device_row(device: Device) -> DeviceRow:
     interfaces = list(device.interfaces.all())
+    is_host = device.is_host()
     name = device.friendly_name.strip()
+    is_unnamed = not name
+    if is_host and not name:
+        name = "This machine"
+        is_unnamed = False
     macs = tuple(interface.mac for interface in interfaces)
     vendors = tuple(
         sorted({interface.vendor.strip() for interface in interfaces if interface.vendor.strip()}, key=str.casefold)
@@ -111,12 +118,14 @@ def _device_row(device: Device) -> DeviceRow:
     found_addresses = {
         sighting.address for interface in interfaces for sighting in getattr(interface, "recent_sightings", ())
     }
+    if is_host and not found_addresses and settings.NETRECON_HOST_IPS:
+        found_addresses = {str(ip) for ip in settings.NETRECON_HOST_IPS}
     addresses = tuple(sorted(found_addresses, key=address_sort_key))
     hints = _extract_hints(interfaces)
     return DeviceRow(
         device_id=device.pk,
         name=name,
-        is_unnamed=not name,
+        is_unnamed=is_unnamed,
         owner=device.owner.strip(),
         category=device.category.strip(),
         macs=macs,
@@ -126,23 +135,25 @@ def _device_row(device: Device) -> DeviceRow:
         hints=hints,
         last_seen=device.last_seen,
         last_seen_iso=format_utc_iso(device.last_seen),
+        is_host=is_host,
     )
 
 
-def online_device_rows(now: datetime) -> tuple[list[DeviceRow], int]:
+def online_device_rows(now: datetime, *, heartbeat_fresh: bool | None = None) -> tuple[list[DeviceRow], int]:
     """Return ``(rows, ignored_online_count)`` for devices online at ``now``."""
     since = online_since(now)
+    online_q = online_devices_q(now, heartbeat_fresh=heartbeat_fresh)
     recent_sightings = AddressSighting.objects.filter(last_seen__gte=since).order_by()
     recent_facts = Fact.objects.filter(last_seen__gte=since, key__in=HINT_FACT_KEYS).order_by("-last_seen", "pk")
     interfaces = Interface.objects.order_by("mac").prefetch_related(
         Prefetch("address_sightings", queryset=recent_sightings, to_attr="recent_sightings"),
         Prefetch("facts", queryset=recent_facts, to_attr="recent_facts"),
     )
-    devices = Device.objects.filter(last_seen__gte=since, ignored=False).prefetch_related(
+    devices = Device.objects.filter(online_q, ignored=False).prefetch_related(
         Prefetch("interfaces", queryset=interfaces)
     )
     rows = [_device_row(device) for device in devices]
-    ignored_online_count = Device.objects.filter(last_seen__gte=since, ignored=True).count()
+    ignored_online_count = Device.objects.filter(online_q, ignored=True).count()
     return rows, ignored_online_count
 
 
@@ -200,10 +211,12 @@ def get_events_banner() -> EventsBanner:
 def now_page(request: HttpRequest) -> HttpResponse:
     now = timezone.now()
     group_by = GROUP_BY_CATEGORY if request.GET.get("group") == GROUP_BY_CATEGORY else GROUP_BY_OWNER
-    rows, ignored_online_count = online_device_rows(now)
+    heartbeat_row = CollectorHeartbeat.objects.filter(pk=1).first()
+    heartbeat_fresh = heartbeat_row is not None and heartbeat_row.is_fresh(now)
+    rows, ignored_online_count = online_device_rows(now, heartbeat_fresh=heartbeat_fresh)
     groups = group_devices(rows, group_by)
     events_banner = get_events_banner()
-    heartbeat = health.check_heartbeat(CollectorHeartbeat.objects.filter(pk=1).first(), now)
+    heartbeat = health.check_heartbeat(heartbeat_row, now)
     online_window_minutes = max(1, round(settings.NETRECON_ONLINE_WINDOW.total_seconds() / 60))
     context = {
         **admin.site.each_context(request),
@@ -357,6 +370,7 @@ class InterfaceRow:
     first_seen_iso: str
     last_seen: datetime
     last_seen_iso: str
+    can_split: bool
 
 
 @dataclass(frozen=True)
@@ -512,6 +526,7 @@ def device_detail_page(request: HttpRequest, device_id: int) -> HttpResponse:
     now = timezone.now()
     device = get_object_or_404(Device, pk=device_id)
     interfaces = list(Interface.objects.filter(device=device).order_by("-last_seen", "mac"))
+    is_host = device.is_host()
     interface_rows = tuple(
         InterfaceRow(
             id=interface.pk,
@@ -523,6 +538,7 @@ def device_detail_page(request: HttpRequest, device_id: int) -> HttpResponse:
             first_seen_iso=format_utc_iso(interface.first_seen),
             last_seen=interface.last_seen,
             last_seen_iso=format_utc_iso(interface.last_seen),
+            can_split=len(interfaces) > 1 and not (is_host and interface.is_self),
         )
         for interface in interfaces
     )
@@ -564,19 +580,29 @@ def device_detail_page(request: HttpRequest, device_id: int) -> HttpResponse:
         for run in runs
     )
 
-    display_name = device.friendly_name.strip() or "(unnamed)"
+    friendly = device.friendly_name.strip()
+    if friendly:
+        display_name = friendly
+        is_unnamed = False
+    elif is_host:
+        display_name = "This machine"
+        is_unnamed = False
+    else:
+        display_name = "(unnamed)"
+        is_unnamed = True
     context = {
         **admin.site.each_context(request),
         "title": display_name,
         "device": device,
         "display_name": display_name,
-        "is_unnamed": not device.friendly_name.strip(),
+        "is_unnamed": is_unnamed,
+        "is_host": is_host,
         "is_online": device.is_online(now),
         "first_seen_iso": format_utc_iso(device.first_seen),
         "last_seen_iso": format_utc_iso(device.last_seen),
         "interfaces": interface_rows,
         "has_multiple_interfaces": len(interface_rows) > 1,
-        "can_split": len(interface_rows) > 1
+        "can_split": any(row.can_split for row in interface_rows)
         and request.user.has_perms(("inventory.change_device", "inventory.add_device")),
         "timeline": timeline,
         "timeline_limit": TIMELINE_LIMIT,

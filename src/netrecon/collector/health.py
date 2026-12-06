@@ -26,10 +26,8 @@ from netrecon.collector import oui, runner
 from netrecon.collector.scheduler import OVERRUN_GRACE, Job
 from netrecon.collector.sources import arp_scan, ipv6_sweep, mdns, neigh
 from netrecon.core.management.commands.ensure_superuser import DEFAULT_USERNAME
-from netrecon.inventory.models import AddressSighting, CollectorHeartbeat, Device, Event, ScanRun
+from netrecon.inventory.models import AddressSighting, CollectorHeartbeat, Device, Event, Interface, ScanRun
 
-# The collector updates its heartbeat at least every MAX_SLEEP (30s) seconds.
-HEARTBEAT_MAX_AGE = timedelta(minutes=2)
 # Slack for slow starts and slow runs, on top of each source's interval and timeout.
 SLACK = timedelta(minutes=1)
 # How far back an unacknowledged collector error counts.
@@ -145,10 +143,25 @@ def check_heartbeat(heartbeat: CollectorHeartbeat | None, now: datetime) -> Chec
     name = "Collector"
     if heartbeat is None:
         return Check(name, Status.PENDING, "not started yet")
-    if now - heartbeat.last_alive > HEARTBEAT_MAX_AGE:
+    if not heartbeat.is_fresh(now):
         return Check(name, Status.FAILED, f"last heartbeat {_ago(heartbeat.last_alive, now)}")
     started = f"; started {_ago(heartbeat.started, now)}" if heartbeat.started else ""
     return Check(name, Status.OK, f"last heartbeat {_ago(heartbeat.last_alive, now)}{started}")
+
+
+def check_host(heartbeat: CollectorHeartbeat | None) -> Check:
+    name = "This machine"
+    macs = settings.NETRECON_HOST_MACS
+    if not macs:
+        return Check(name, Status.FAILED, "NETRECON_HOST_MACS not set")
+    devices = sorted(set(Interface.objects.filter(mac__in=macs).values_list("device_id", flat=True)))
+    if not devices:
+        if heartbeat is None:
+            return Check(name, Status.PENDING, "collector not started yet")
+        return Check(name, Status.FAILED, "no device for NETRECON_HOST_MACS")
+    if len(devices) > 1:
+        return Check(name, Status.FAILED, f"NETRECON_HOST_MACS on {len(devices)} devices: {devices}")
+    return Check(name, Status.OK, f"device {devices[0]}")
 
 
 def check_source(source: Source, heartbeat: CollectorHeartbeat | None, now: datetime) -> Check:
@@ -194,7 +207,9 @@ def check_sightings(pending: bool) -> Check:
     devices = Device.objects.count()
     families = {
         family: set(
-            AddressSighting.objects.filter(family=family).values_list("interface__device", flat=True).distinct()
+            AddressSighting.objects.filter(interface__is_self=False, family=family)
+            .values_list("interface__device", flat=True)
+            .distinct()
         )
         for family in AddressSighting.Family
     }
@@ -218,6 +233,7 @@ def run_checks(now: datetime | None = None) -> list[Check]:
         check_admin_user(),
         check_oui(settings.NETRECON_OUI_FILE),
         check_heartbeat(heartbeat, now),
+        check_host(heartbeat),
     ]
     source_checks = [check_source(source, heartbeat, now) for source in sources()]
     checks += source_checks

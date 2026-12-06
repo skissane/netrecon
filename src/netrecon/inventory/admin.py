@@ -13,7 +13,7 @@ from django.conf import settings
 from django.contrib import admin, messages
 from django.core.exceptions import PermissionDenied
 from django.db import transaction
-from django.db.models import Count, F, Model, Prefetch, QuerySet
+from django.db.models import Count, F, Model, Prefetch, QuerySet, Value
 from django.forms.renderers import BaseRenderer
 from django.forms.widgets import TextInput
 from django.http import HttpRequest, HttpResponse, HttpResponseRedirect
@@ -25,7 +25,13 @@ from django.utils.html import format_html, format_html_join
 from django.utils.safestring import SafeString, mark_safe
 
 from netrecon.inventory.addresses import address_sort_key
-from netrecon.inventory.merge import merge_devices, order_devices_for_merge, split_interface, suggest_merges
+from netrecon.inventory.merge import (
+    can_split,
+    merge_devices,
+    order_devices_for_merge,
+    split_interface,
+    suggest_merges,
+)
 from netrecon.inventory.models import (
     SUGGESTED_CATEGORIES,
     AddressSighting,
@@ -35,7 +41,8 @@ from netrecon.inventory.models import (
     Fact,
     Interface,
     ScanRun,
-    online_since,
+    heartbeat_is_fresh,
+    online_devices_q,
 )
 
 # How many address sightings and facts the device page shows.
@@ -108,11 +115,10 @@ class OnlineFilter(admin.SimpleListFilter):
 
     @override
     def queryset(self, request: HttpRequest, queryset: QuerySet[Any]) -> QuerySet[Any]:
-        since = online_since()
         if self.value() == "yes":
-            return queryset.filter(last_seen__gte=since)
+            return queryset.filter(online_devices_q())
         if self.value() == "no":
-            return queryset.exclude(last_seen__gte=since)
+            return queryset.exclude(online_devices_q())
         return queryset
 
 
@@ -179,7 +185,7 @@ class InterfaceInline(admin.TabularInline[Interface, Device]):
         count: int | None = getattr(interface, "device_interface_count", None)
         if count is None:
             count = interface.device.interfaces.count()
-        if count <= 1:
+        if count <= 1 or not can_split(interface):
             return ""
         return format_html('<a href="{}">Split</a>', reverse("admin:inventory_device_split", args=[interface.pk]))
 
@@ -242,7 +248,10 @@ class DeviceAdmin(admin.ModelAdmin[Device]):
         interfaces = Interface.objects.prefetch_related(
             Prefetch("address_sightings", queryset=latest_sightings, to_attr="latest_sightings")
         )
-        return super().get_queryset(request).prefetch_related(Prefetch("interfaces", queryset=interfaces))
+        queryset = super().get_queryset(request).prefetch_related(Prefetch("interfaces", queryset=interfaces))
+        if settings.NETRECON_HOST_MACS:
+            queryset = queryset.annotate(_heartbeat_fresh=Value(heartbeat_is_fresh()))
+        return queryset
 
     @override
     def get_form(
@@ -256,7 +265,9 @@ class DeviceAdmin(admin.ModelAdmin[Device]):
 
     @admin.display(description="device", ordering="friendly_name")
     def name(self, device: Device) -> SafeString:
-        if device.friendly_name:
+        if device.is_host():
+            label = f"{device.friendly_name} (this machine)" if device.friendly_name else "This machine"
+        elif device.friendly_name:
             label = device.friendly_name
         else:
             macs = [interface.mac for interface in device.interfaces.all()]
@@ -274,13 +285,16 @@ class DeviceAdmin(admin.ModelAdmin[Device]):
             for interface in device.interfaces.all()
             for sighting in getattr(interface, "latest_sightings", ())
         }
+        if not found and device.is_host() and settings.NETRECON_HOST_IPS:
+            found = {str(ip) for ip in settings.NETRECON_HOST_IPS}
         return format_html_join(
             mark_safe("<br>"), "{}", ((address,) for address in sorted(found, key=address_sort_key))
         )
 
     @admin.display(description="online", boolean=True)
     def online(self, device: Device) -> bool:
-        return device.is_online()
+        heartbeat_fresh: bool | None = getattr(device, "_heartbeat_fresh", None)
+        return device.is_online(heartbeat_fresh=heartbeat_fresh)
 
     @admin.display(description="recent addresses")
     def recent_addresses(self, device: Device) -> SafeString:
@@ -524,7 +538,7 @@ class InterfaceAdmin(ReadOnlyAdmin[Interface]):
 
     @admin.display(description="split")
     def split_action(self, interface: Interface) -> str:
-        if interface.device.interfaces.count() <= 1:
+        if interface.device.interfaces.count() <= 1 or not can_split(interface):
             return "—"
         return format_html(
             '<a href="{}">Split into new device</a>',

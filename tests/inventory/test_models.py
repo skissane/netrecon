@@ -1,12 +1,24 @@
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 
 import pytest
 from django.contrib.auth.models import User
 from django.db import IntegrityError
 from django.test import Client
 from django.urls import reverse
+from pytest_django.fixtures import Settings
 
-from netrecon.inventory.models import AddressSighting, CollectorHeartbeat, Device, Event, Fact, Interface, ScanRun
+from netrecon.inventory.models import (
+    HEARTBEAT_MAX_AGE,
+    AddressSighting,
+    CollectorHeartbeat,
+    Device,
+    Event,
+    Fact,
+    Interface,
+    ScanRun,
+    heartbeat_is_fresh,
+    online_devices_q,
+)
 
 pytestmark = pytest.mark.django_db
 
@@ -72,3 +84,50 @@ def test_admin_pages(client: Client, interface: Interface) -> None:
     for url in urls:
         assert client.get(url).status_code == 200, url
     assert "02:00:5e:00:00:14" in client.get(urls[4]).content.decode()
+
+
+def test_device_is_host_and_online_tracks_heartbeat(settings: Settings) -> None:
+    host_mac = "02:00:5e:00:00:01"
+    collector_mac = "02:00:5e:00:00:02"
+    other_mac = "02:00:5e:00:00:03"
+    settings.NETRECON_HOST_MACS = frozenset({host_mac})
+
+    old = T0 - timedelta(hours=1)
+    host_device = Device.objects.create(first_seen=old, last_seen=old)
+    Interface.objects.create(mac=host_mac, device=host_device, is_self=True, first_seen=old, last_seen=old)
+
+    # The collector container is also is_self=True, but not in NETRECON_HOST_MACS.
+    collector_device = Device.objects.create(first_seen=old, last_seen=old)
+    Interface.objects.create(mac=collector_mac, device=collector_device, is_self=True, first_seen=old, last_seen=old)
+
+    other_device = Device.objects.create(first_seen=T0, last_seen=T0)
+    Interface.objects.create(mac=other_mac, device=other_device, is_self=False, first_seen=T0, last_seen=T0)
+
+    assert host_device.is_host()
+    assert not collector_device.is_host()
+    assert not other_device.is_host()
+
+    # No heartbeat yet: host is offline even if its last_seen is recent.
+    assert not heartbeat_is_fresh(T0)
+    assert not host_device.is_online(T0)
+    assert list(Device.objects.filter(online_devices_q(T0)).values_list("pk", flat=True)) == [other_device.pk]
+
+    # Fresh heartbeat: host is online even though its last_seen is old.
+    beat = CollectorHeartbeat.objects.create(pk=1, last_alive=T0 - timedelta(seconds=30))
+    assert beat.is_fresh(T0)
+    assert heartbeat_is_fresh(T0)
+    assert host_device.is_online(T0)
+    assert not collector_device.is_online(T0)
+    assert set(Device.objects.filter(online_devices_q(T0)).values_list("pk", flat=True)) == {
+        host_device.pk,
+        other_device.pk,
+    }
+
+    # Stale heartbeat: host goes offline even when its last_seen is within NETRECON_ONLINE_WINDOW.
+    host_device.last_seen = T0
+    host_device.save(update_fields=["last_seen"])
+    beat.last_alive = T0 - HEARTBEAT_MAX_AGE - timedelta(seconds=1)
+    beat.save(update_fields=["last_alive"])
+    assert not beat.is_fresh(T0)
+    assert not host_device.is_online(T0)
+    assert list(Device.objects.filter(online_devices_q(T0)).values_list("pk", flat=True)) == [other_device.pk]

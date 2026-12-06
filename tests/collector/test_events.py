@@ -4,7 +4,7 @@ from datetime import timedelta
 import pytest
 from pytest_django.fixtures import Settings
 
-from netrecon.collector import events
+from netrecon.collector import events, ingest
 from netrecon.inventory.models import Event, ScanRun
 from tests.inventory.factories import T0, make_interface, make_sighting
 
@@ -208,3 +208,13 @@ def test_check_source_failures_threshold_dedup_and_reset() -> None:
     second = events.check_source_failures("arp-scan", now=T0 + timedelta(minutes=9))
     assert second is not None
     assert second.detail == "arp-scan: failed 3 times in a row: err 7"
+
+
+@pytest.mark.django_db
+def test_host_with_ipv6_only_ips_never_raises_new_interface_or_ipv6_only_events() -> None:
+    host_ips = [ipaddress.ip_address("2001:db8:0:1::1")]
+    ingest.sync_host(["02:00:5e:00:00:01"], host_ips, now=T0)
+    later = T0 + timedelta(hours=30)
+    ingest.sync_host(["02:00:5e:00:00:01"], host_ips, now=later, gap=timedelta(hours=36))
+    assert events.check_ipv6_only(now=later) == []
+    assert not Event.objects.exists()

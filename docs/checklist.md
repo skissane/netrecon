@@ -25,4 +25,4 @@ Write down anything surprising in `docs/`, without addresses, MACs, hostnames or
 - [ ] Merge two devices, then split one back.
 - [ ] **Events** lists a new device after it joins Wi-Fi; acknowledging it clears the "Now" banner.
 
-Not failures: the host itself isn't listed ([#42](https://github.com/skissane/netrecon/issues/42)), clients behind a mesh point are untested ([#41](https://github.com/skissane/netrecon/issues/41)), and sleeping phones may be missing until a later phase adds passive discovery.
+Not failures: clients behind a mesh point are untested ([#41](https://github.com/skissane/netrecon/issues/41)), and sleeping phones may be missing until a later phase adds passive discovery.

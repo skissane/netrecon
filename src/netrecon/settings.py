@@ -17,7 +17,7 @@ import django_stubs_ext
 from django.core.exceptions import ImproperlyConfigured
 
 from netrecon.core.database import SharedConnection
-from netrecon.inventory.addresses import normalize_mac
+from netrecon.inventory.addresses import IPAddress, normalize_mac
 
 # Make Django's generic classes (ModelAdmin, ModelForm, ...) subscriptable at
 # runtime, as django-stubs types them. Settings load before any app module.
@@ -159,6 +159,13 @@ def _env_macs(name: str) -> frozenset[str]:
         raise ImproperlyConfigured(f"{name} must be a comma-separated list of MAC addresses: {e}.") from e
 
 
+def _env_ip_addresses(name: str) -> frozenset[IPAddress]:
+    try:
+        return frozenset(ipaddress.ip_address(item) for item in _env_list(name))
+    except ValueError as e:
+        raise ImproperlyConfigured(f"{name} must be a comma-separated list of IP addresses: {e}.") from e
+
+
 # The LAN's subnets. The collector finds its LAN interface by looking for an
 # address in one of them, and does no discovery if neither is set.
 NETRECON_LAN_SUBNET = _env_network("NETRECON_LAN_SUBNET")
@@ -167,9 +174,11 @@ NETRECON_LAN_SUBNETS: list[ipaddress.IPv4Network | ipaddress.IPv6Network] = [
     subnet for subnet in (NETRECON_LAN_SUBNET, NETRECON_LAN_SUBNET6) if subnet
 ]
 
-# The host's own MACs (install.py records them), marked as "self" when seen.
-# The collector's own MAC is added to these at run time.
+# The host's own MACs and IPs (install.py records them). The host is shown as
+# "This machine" with its interfaces marked "self", and the collector's own MAC
+# is also marked "self" at run time.
 NETRECON_HOST_MACS = _env_macs("NETRECON_HOST_MACS")
+NETRECON_HOST_IPS = _env_ip_addresses("NETRECON_HOST_IPS")
 
 # A device or interface is online if it was last seen within this long.
 NETRECON_ONLINE_WINDOW = timedelta(minutes=_env_positive_int("NETRECON_ONLINE_WINDOW_MINUTES", 10))

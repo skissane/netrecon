@@ -1,3 +1,4 @@
+import ipaddress
 from datetime import timedelta
 
 import pytest
@@ -7,6 +8,7 @@ from django.contrib.contenttypes.models import ContentType
 from django.test import Client
 from django.urls import reverse
 from django.utils import timezone
+from pytest_django.fixtures import Settings
 
 from netrecon.inventory.admin import DatalistTextInput
 from netrecon.inventory.models import CollectorHeartbeat, Device, Event, Interface, ScanRun
@@ -388,3 +390,36 @@ def test_merge_split_and_suggestions_escape_untrusted_text(admin_client: Client)
         html = admin_client.get(url).content.decode()
         assert xss not in html
         assert "&lt;script&gt;" in html
+
+
+def test_host_device_in_device_list_and_online_filter(admin_client: Client, settings: Settings) -> None:
+    now = timezone.now()
+    host_mac = "02:00:5e:00:00:01"
+    settings.NETRECON_HOST_MACS = frozenset({host_mac})
+    settings.NETRECON_HOST_IPS = frozenset({ipaddress.ip_address("192.0.2.10")})
+    host_iface = make_interface(host_mac, is_self=True, first_seen=T0, last_seen=T0)
+    other_iface = make_interface("02:00:5e:00:00:02", first_seen=now, last_seen=now)
+
+    # Fresh heartbeat: host appears as "This machine", is online, and matches online=yes.
+    beat = CollectorHeartbeat.objects.create(pk=1, last_alive=now)
+    changelist = reverse("admin:inventory_device_changelist")
+    content = admin_client.get(changelist).content.decode()
+    assert "This machine" in content
+    assert "192.0.2.10" in content
+    online_resp = admin_client.get(changelist, {"online": "yes"})
+    assert {d.pk for d in online_resp.context["cl"].result_list} == {host_iface.device.pk, other_iface.device.pk}
+    offline_resp = admin_client.get(changelist, {"online": "no"})
+    assert list(offline_resp.context["cl"].result_list) == []
+
+    # Friendly name keeps the "(this machine)" suffix.
+    host_iface.device.friendly_name = "Home Server"
+    host_iface.device.save(update_fields=["friendly_name"])
+    assert "Home Server (this machine)" in admin_client.get(changelist).content.decode()
+
+    # Stale heartbeat flips the host offline in OnlineFilter.
+    beat.last_alive = now - timedelta(minutes=5)
+    beat.save(update_fields=["last_alive"])
+    online_resp = admin_client.get(changelist, {"online": "yes"})
+    assert [d.pk for d in online_resp.context["cl"].result_list] == [other_iface.device.pk]
+    offline_resp = admin_client.get(changelist, {"online": "no"})
+    assert [d.pk for d in offline_resp.context["cl"].result_list] == [host_iface.device.pk]

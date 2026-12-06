@@ -41,9 +41,22 @@ IPV6_SWEEP_TIMEOUT = 30.0
 MDNS_TIMEOUT = 60.0
 
 
+# The collector's own MAC, once a job has found the LAN interface. It is kept
+# on the host's Device, since the collector runs on the host.
+_collector_mac: str | None = None
+
+
+def sync_host_device(now: datetime | None = None) -> None:
+    """Ensure the host's own Device and interfaces exist and stay fresh."""
+    extra = (_collector_mac,) if _collector_mac else ()
+    ingest.sync_host(settings.NETRECON_HOST_MACS, settings.NETRECON_HOST_IPS, extra_macs=extra, now=now)
+
+
 def beat() -> None:
-    """Record that the collector is alive."""
-    CollectorHeartbeat.objects.update_or_create(pk=1, defaults={"last_alive": timezone.now()})
+    """Record that the collector is alive and keep the host device fresh."""
+    now = timezone.now()
+    CollectorHeartbeat.objects.update_or_create(pk=1, defaults={"last_alive": now})
+    sync_host_device(now)
 
 
 def report_collector_error(detail: str) -> None:
@@ -54,11 +67,15 @@ def report_collector_error(detail: str) -> None:
 
 def find_lan_interface() -> lan.Link | None:
     """The LAN interface, or None (with a collector_error Event) if there isn't one."""
+    global _collector_mac
     try:
-        return lan.detect_lan_interface(settings.NETRECON_LAN_SUBNETS)
+        link = lan.detect_lan_interface(settings.NETRECON_LAN_SUBNETS)
     except (lan.LanInterfaceNotFound, ToolError) as e:
         report_collector_error(f"Could not find the LAN interface: {e}")
         return None
+    if link.mac:
+        _collector_mac = link.mac
+    return link
 
 
 def scan(
@@ -229,6 +246,7 @@ def record_start() -> None:
     """Record that the collector has just started (see health.py)."""
     now = timezone.now()
     CollectorHeartbeat.objects.update_or_create(pk=1, defaults={"last_alive": now, "started": now})
+    sync_host_device(now)
 
 
 def run(stop: threading.Event, scheduler: Scheduler | None = None) -> None:

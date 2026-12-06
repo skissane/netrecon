@@ -489,6 +489,7 @@ def test_dry_run_first_install() -> None:
         "NETRECON_LAN_IP_RANGE": "192.0.2.200/29",
         "NETRECON_LAN_SUBNET6": "2001:db8:0:1::/64",
         "NETRECON_HOST_MACS": MAC,
+        "NETRECON_HOST_IPS": "192.0.2.10,fd00:db8:1::10,2001:db8:0:1:0:5eff:fe00:1,fe80::5eff:fe00:1",
     }
     assert int(generated["NETRECON_LAN_MAC"][:2], 16) & 0x03 == 0x02
     assert ipaddress.IPv6Address(generated["NETRECON_LAN_IP6"]) in ipaddress.IPv6Network("2001:db8:0:1::/64")
@@ -548,6 +549,19 @@ def test_dry_run_keeps_the_existing_env_file() -> None:
     assert values["NETRECON_IMAGE"] == f"ghcr.io/skissane/netrecon:sha-{COMMIT}"
     # The netadmin user exists already, so there's no initial password to add.
     assert install.PASSWORD_KEY not in values
+
+
+def test_dry_run_fills_in_missing_host_ips_on_upgrade() -> None:
+    previous = {key: f"kept-{key}" for key in install.ENV_KEYS if key != "NETRECON_HOST_IPS"}
+    previous["NETRECON_LAN_IP_RANGE"] = "192.0.2.200/29"
+    system = FakeSystem(env_file=install.render_env_file(previous))
+    status, stdout, stderr = dry_run(system)
+    assert (status, stderr) == (0, "")
+    values = env_values(stdout)
+    assert values["NETRECON_HOST_MACS"] == "kept-NETRECON_HOST_MACS"
+    assert values["NETRECON_HOST_IPS"] == "192.0.2.10,fd00:db8:1::10,2001:db8:0:1:0:5eff:fe00:1,fe80::5eff:fe00:1"
+    # The temporary privacy address is excluded from NETRECON_HOST_IPS.
+    assert "2001:db8:0:1:3c4d:5e6f:7a8b:9c0d" not in values["NETRECON_HOST_IPS"]
 
 
 def test_dry_run_reconfigure_keeps_the_initial_password() -> None:

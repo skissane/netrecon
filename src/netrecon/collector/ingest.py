@@ -11,11 +11,17 @@ import ipaddress
 from collections.abc import Callable, Collection, Iterable
 from datetime import datetime, timedelta
 
+from django.conf import settings
 from django.db import transaction
+from django.db.models import Count, Max, Min
+from django.utils import timezone
 
 from netrecon.collector import oui
 from netrecon.inventory.addresses import IPAddress, address_scope, is_locally_administered, normalize_mac
 from netrecon.inventory.models import AddressSighting, Device, Event, Fact, Interface
+
+# Source name recorded on AddressSightings seeded from NETRECON_HOST_IPS.
+HOST_SOURCE = "host"
 
 
 @dataclasses.dataclass(frozen=True, kw_only=True)
@@ -204,3 +210,96 @@ def ingest(
         new_interfaces=new_interfaces,
         interface_ids=frozenset(seen_interfaces),
     )
+
+
+def sync_host(
+    host_macs: Collection[str],
+    host_ips: Collection[IPAddress] = (),
+    *,
+    extra_macs: Collection[str] = (),
+    now: datetime | None = None,
+    gap: timedelta | None = None,
+) -> Device | None:
+    """Create or update the host's Device and its configured interfaces and IPs.
+
+    The interfaces for ``host_macs`` and ``extra_macs`` (the collector's own
+    MAC) are marked ``is_self=True`` and kept on one Device, without raising
+    ``new_interface`` events. An interface found on another Device is moved,
+    with its events, and a Device left empty is deleted. Returns the host
+    ``Device``, or ``None`` if ``host_macs`` is empty.
+    """
+    host = {normalize_mac(mac) for mac in host_macs}
+    if not host:
+        return None
+    macs = sorted(host | {normalize_mac(mac) for mac in extra_macs})
+    seen = now or timezone.now()
+    if seen.tzinfo is None:
+        raise ValueError("sync_host now must be timezone-aware")
+    address_gap = gap if gap is not None else settings.NETRECON_ONLINE_WINDOW
+    lookup = oui.default_database().lookup
+    with transaction.atomic():
+        existing = {
+            interface.mac: interface for interface in Interface.objects.select_related("device").filter(mac__in=macs)
+        }
+        host_devices = [interface.device for mac, interface in existing.items() if mac in host]
+        if host_devices:
+            device = min(host_devices, key=lambda d: (d.first_seen, d.pk))
+        else:
+            device = Device.objects.create(first_seen=seen, last_seen=seen)
+
+        interfaces: dict[str, Interface] = {}
+        emptied: set[int] = set()
+        for mac in macs:
+            interface = existing.get(mac)
+            if interface is None:
+                locally_administered = is_locally_administered(mac)
+                interface = Interface.objects.create(
+                    mac=mac,
+                    device=device,
+                    vendor="" if locally_administered else lookup(mac),
+                    locally_administered=locally_administered,
+                    is_self=True,
+                    first_seen=seen,
+                    last_seen=seen,
+                )
+            else:
+                changed = []
+                if interface.device_id != device.pk:
+                    emptied.add(interface.device_id)
+                    Event.objects.filter(interface=interface).update(device=device)
+                    interface.device = device
+                    changed.append("device")
+                if seen < interface.first_seen:
+                    interface.first_seen = seen
+                    changed.append("first_seen")
+                if seen > interface.last_seen:
+                    interface.last_seen = seen
+                    changed.append("last_seen")
+                if not interface.is_self:
+                    interface.is_self = True
+                    changed.append("is_self")
+                vendor = "" if interface.locally_administered else lookup(mac) or interface.vendor
+                if vendor != interface.vendor:
+                    interface.vendor = vendor
+                    changed.append("vendor")
+                if changed:
+                    interface.save(update_fields=changed)
+            interfaces[mac] = interface
+
+        for old in Device.objects.filter(pk__in=emptied).annotate(n=Count("interfaces")):
+            if old.n == 0:
+                Event.objects.filter(device=old).update(device=device)
+                old.delete()
+
+        bounds = device.interfaces.aggregate(first=Min("first_seen"), last=Max("last_seen"))
+        first, last = min(bounds["first"], device.first_seen), max(bounds["last"], device.last_seen)
+        if (first, last) != (device.first_seen, device.last_seen):
+            device.first_seen, device.last_seen = first, last
+            device.save(update_fields=["first_seen", "last_seen"])
+
+        if host_ips:
+            primary = interfaces[min(host)]
+            observation = Observation(mac=primary.mac, source=HOST_SOURCE, seen=seen)
+            for address in sorted(set(host_ips), key=lambda ip: (ip.version, ip.packed)):
+                _address(primary, observation, address, address_gap)
+    return device

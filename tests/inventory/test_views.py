@@ -1,3 +1,4 @@
+import ipaddress
 from datetime import UTC, datetime, timedelta
 from unittest.mock import patch
 
@@ -9,9 +10,8 @@ from django.utils import timezone
 from pytest_django import DjangoAssertNumQueries
 from pytest_django.fixtures import Settings
 
-from netrecon.collector import health
 from netrecon.inventory import views as inventory_views
-from netrecon.inventory.models import CollectorHeartbeat, Device, Event, ScanRun
+from netrecon.inventory.models import HEARTBEAT_MAX_AGE, CollectorHeartbeat, Device, Event, ScanRun
 from netrecon.inventory.views import (
     MIN_BAR_WIDTH_PCT,
     DeviceRow,
@@ -183,7 +183,7 @@ def test_now_page_events_and_heartbeat_banners(admin_client: Client) -> None:
     # Add unacknowledged events and make heartbeat stale.
     Event.objects.create(kind=Event.Kind.NEW_INTERFACE, created=now, acknowledged=False)
     Event.objects.create(kind=Event.Kind.IPV6_ONLY, created=now, acknowledged=False)
-    CollectorHeartbeat.objects.filter(pk=1).update(last_alive=now - health.HEARTBEAT_MAX_AGE - timedelta(minutes=2))
+    CollectorHeartbeat.objects.filter(pk=1).update(last_alive=now - HEARTBEAT_MAX_AGE - timedelta(minutes=2))
 
     content = admin_client.get("/admin/now/").content.decode()
     assert "2 unacknowledged events" in content
@@ -630,3 +630,82 @@ def test_device_detail_bounded_queries(admin_client: Client, django_assert_num_q
     with django_assert_num_queries(7):
         response = admin_client.get(reverse("device_detail", args=[device.pk]))
     assert response.status_code == 200
+
+
+def test_now_page_shows_host_device_while_heartbeat_is_fresh(admin_client: Client, settings: Settings) -> None:
+    now = timezone.now()
+    host_mac = "02:00:5e:00:00:01"
+    settings.NETRECON_HOST_MACS = frozenset({host_mac})
+    settings.NETRECON_HOST_IPS = frozenset(
+        {ipaddress.ip_address("192.0.2.10"), ipaddress.ip_address("2001:db8:0:1::10")}
+    )
+    # Even with an old last_seen, fresh heartbeat keeps the host online.
+    host_iface = make_interface(host_mac, is_self=True, first_seen=T0, last_seen=T0)
+    beat = CollectorHeartbeat.objects.create(pk=1, last_alive=now)
+
+    response = admin_client.get("/admin/now/")
+    assert response.status_code == 200
+    content = response.content.decode()
+    assert "1 device online" in content
+    assert "This machine" in content
+    assert "192.0.2.10" in content
+    assert "2001:db8:0:1::10" in content
+    # Not in the Unnamed triage group.
+    assert [g.heading for g in response.context["groups"]] == ["Unassigned"]
+    assert not response.context["groups"][0].devices[0].is_unnamed
+
+    # When named, show the custom name with a "This machine" badge.
+    host_iface.device.friendly_name = "Home Server"
+    host_iface.device.save(update_fields=["friendly_name"])
+    named_content = admin_client.get("/admin/now/").content.decode()
+    assert "Home Server" in named_content
+    assert 'class="now-badge-host">This machine<' in named_content
+
+    # Ignored host is counted as ignored online rather than shown in groups.
+    host_iface.device.ignored = True
+    host_iface.device.save(update_fields=["ignored"])
+    ignored_resp = admin_client.get("/admin/now/")
+    assert ignored_resp.context["device_count"] == 0
+    assert ignored_resp.context["ignored_online_count"] == 1
+
+    # Un-ignore, then make the heartbeat stale: host disappears from Now.
+    host_iface.device.ignored = False
+    host_iface.device.last_seen = now
+    host_iface.device.save(update_fields=["ignored", "last_seen"])
+    beat.last_alive = now - timedelta(minutes=5)
+    beat.save(update_fields=["last_alive"])
+    stale_resp = admin_client.get("/admin/now/")
+    assert stale_resp.context["device_count"] == 0
+    assert "Home Server" not in stale_resp.content.decode()
+
+
+def test_device_detail_page_for_host_device(admin_client: Client, settings: Settings) -> None:
+    now = timezone.now()
+    host_mac = "02:00:5e:00:00:01"
+    settings.NETRECON_HOST_MACS = frozenset({host_mac})
+    host_iface = make_interface(host_mac, is_self=True, first_seen=T0, last_seen=T0)
+    beat = CollectorHeartbeat.objects.create(pk=1, last_alive=now)
+
+    url = reverse("device_detail", args=[host_iface.device.pk])
+    response = admin_client.get(url)
+    assert response.status_code == 200
+    assert response.context["display_name"] == "This machine"
+    assert not response.context["is_unnamed"]
+    assert response.context["is_host"]
+    assert response.context["is_online"]
+    content = response.content.decode()
+    assert "This machine" in content
+    assert "dd-badge-online" in content
+
+    # Stale heartbeat flips the host detail page to Offline.
+    beat.last_alive = now - timedelta(minutes=5)
+    beat.save(update_fields=["last_alive"])
+    stale = admin_client.get(url)
+    assert not stale.context["is_online"]
+    assert "dd-badge-offline" in stale.content.decode()
+
+    # Only interfaces that aren't the host's own can be split off.
+    phone = make_interface("02:00:5e:00:00:33", device=host_iface.device)
+    rows = {row.mac: row.can_split for row in admin_client.get(url).context["interfaces"]}
+    assert rows == {host_mac: False, phone.mac: True}
+    assert admin_client.get(url).context["can_split"]

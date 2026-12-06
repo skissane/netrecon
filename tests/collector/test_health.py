@@ -91,6 +91,22 @@ def test_heartbeat() -> None:
 
 
 @pytest.mark.django_db
+def test_host(settings: Settings) -> None:
+    settings.NETRECON_HOST_MACS = frozenset()
+    assert health.check_host(None) == Check("This machine", Status.FAILED, "NETRECON_HOST_MACS not set")
+    settings.NETRECON_HOST_MACS = frozenset({"02:00:5e:00:00:01", "02:00:5e:00:00:02"})
+    assert health.check_host(None).status == Status.PENDING
+    beat = heartbeat()
+    assert health.check_host(beat) == Check("This machine", Status.FAILED, "no device for NETRECON_HOST_MACS")
+    host = make_interface("02:00:5e:00:00:01")
+    assert health.check_host(beat) == Check("This machine", Status.OK, f"device {host.device_id}")
+    other = make_interface("02:00:5e:00:00:02")
+    assert health.check_host(beat) == Check(
+        "This machine", Status.FAILED, f"NETRECON_HOST_MACS on 2 devices: {[host.device_id, other.device_id]}"
+    )
+
+
+@pytest.mark.django_db
 def test_source_ok() -> None:
     beat = heartbeat()
     scan_run(timedelta(minutes=-10), ScanRun.Status.FAILED)
@@ -171,6 +187,16 @@ def test_sightings() -> None:
     assert check == Check("Devices", Status.OK, "2 devices; seen over IPv4: 2, IPv6: 1, both: 1")
 
 
+@pytest.mark.django_db
+def test_sightings_ignores_self_interfaces() -> None:
+    host = make_interface("02:00:5e:00:00:01", is_self=True)
+    make_sighting(host, "192.0.2.10")
+    make_sighting(host, "2001:db8:0:1::10")
+    check = health.check_sightings(pending=True)
+    assert check == Check("Devices", Status.PENDING, "1 devices; seen over IPv4: 0, IPv6: 0, both: 0")
+    assert health.check_sightings(pending=False).status == Status.FAILED
+
+
 def test_overall() -> None:
     ok, pending, failed = (Check("x", status, "") for status in Status)
     assert health.overall([ok, ok]) == Status.OK
@@ -198,6 +224,7 @@ def test_run_checks() -> None:
         "Admin user",
         "OUI database",
         "Collector",
+        "This machine",
         "Source neigh",
         "Source arp-scan",
         "Source ipv6_sweep",

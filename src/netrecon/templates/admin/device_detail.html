@@ -27,6 +27,7 @@
           {% else %}
             <span class="dd-badge dd-badge-offline">Offline</span>
           {% endif %}
+          {% if is_host %}<span class="dd-badge dd-badge-self">This machine</span>{% endif %}
           {% if device.ignored %}<span class="dd-badge dd-badge-ignored">Ignored</span>{% endif %}
           <span class="dd-quiet" data-lt-local-only hidden>
             Times in <span data-lt-time-zone></span>.
@@ -104,7 +105,7 @@
                 </td>
                 {% if can_split %}
                   <td>
-                    <a href="{% url 'admin:inventory_device_split' iface.id %}">Split</a>
+                    {% if iface.can_split %}<a href="{% url 'admin:inventory_device_split' iface.id %}">Split</a>{% endif %}
                   </td>
                 {% endif %}
               </tr>
