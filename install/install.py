@@ -5,8 +5,8 @@ Run it as ``sudo ./install/install.py`` from a checkout of the repository.
 It detects the network, writes the env file, the Compose file and the systemd
 unit, creates the data directories, gets the image and starts the service.
 Running it again after ``git pull`` is the upgrade; ``--dry-run`` prints the
-env file it would write and changes nothing, and ``--uninstall`` (with
-``--purge``) removes it again.
+env file it would write and changes nothing, ``--check`` checks the installed
+stack's health, and ``--uninstall`` (with ``--purge``) removes it again.
 
 It uses only the standard library and runs on the host's own Python, so it must
 keep working on Python 3.12 (Ubuntu 24.04's): ruff checks it against 3.12.
@@ -26,6 +26,8 @@ import struct
 import subprocess
 import sys
 import time
+import urllib.error
+import urllib.request
 from collections.abc import Callable, Iterable, Mapping, Sequence
 from datetime import datetime
 from pathlib import Path
@@ -571,6 +573,22 @@ class System:
     def interactive(self) -> bool:
         return sys.stdin.isatty()
 
+    def now(self) -> float:
+        return time.monotonic()
+
+    def sleep(self, seconds: float) -> None:
+        time.sleep(seconds)
+
+    def http_get(self, url: str) -> tuple[int, str]:
+        """The status and body of a GET, with status 0 and the reason if there's no answer at all."""
+        try:
+            with urllib.request.urlopen(url, timeout=10) as response:
+                return response.status, response.read().decode(errors="replace")
+        except urllib.error.HTTPError as error:
+            return error.code, error.read().decode(errors="replace")
+        except (urllib.error.URLError, OSError) as error:
+            return 0, str(getattr(error, "reason", error))
+
     def ask(self, prompt: str) -> str:
         # On stderr, like the rest of the conversation, so stdout has only the env file.
         print(prompt, end="", file=sys.stderr, flush=True)
@@ -801,6 +819,18 @@ def parse_args(argv: Sequence[str]) -> argparse.Namespace:
         action="store_true",
         help=f"build the image from the checkout, as {LOCAL_IMAGE_REPOSITORY}:local-<commit>, instead of pulling it",
     )
+    parser.add_argument(
+        "--check",
+        action="store_true",
+        help="check the installed stack's health, and change nothing (exits 1 if a check doesn't pass)",
+    )
+    parser.add_argument(
+        "--wait",
+        type=int,
+        default=CHECK_WAIT,
+        metavar="SECONDS",
+        help=f"with --check, how long to wait for checks that need the stack to run a while (default: {CHECK_WAIT})",
+    )
     parser.add_argument("--uninstall", action="store_true", help="stop and remove the service and /opt/netrecon")
     parser.add_argument(
         "--purge",
@@ -946,6 +976,7 @@ def install(args: argparse.Namespace, system: System, paths: Paths, env_file: Pa
     prune_images(system, docker, image)
 
     system.say(f"netrecon is running: the web UI is at http://127.0.0.1:{values['NETRECON_WEB_PORT']}/ on this host")
+    system.say("Check its health in a minute or two with `sudo ./install/install.py --check`")
     if settings.first_install and PASSWORD_KEY in values:
         system.say(
             f"Log in as netadmin with the initial password {values[PASSWORD_KEY]} and change it then.\n"
@@ -994,6 +1025,211 @@ def uninstall(args: argparse.Namespace, system: System, paths: Paths, env_file: 
     system.say("The images are kept too: `docker image ls` lists them, and `docker image rm` removes one")
 
 
+# --- Health check (--check) ---------------------------------------------------------------------------------------
+
+# How long --check waits, by default, for checks that are pending because the stack has only just started.
+CHECK_WAIT = 300
+CHECK_POLL = 15
+# The statuses, as the app's healthcheck command reports them too.
+OK, PENDING, FAILED = "ok", "pending", "failed"
+
+
+@dataclasses.dataclass(frozen=True)
+class CheckResult:
+    name: str
+    status: str
+    detail: str
+
+
+def parse_compose_ps(text: str) -> dict[str, dict[str, Any]]:
+    """``docker compose ps --format json``'s containers by service: one object per line, or (before Compose
+    2.21) a list."""
+    text = text.strip()
+    if text.startswith("["):
+        containers = json.loads(text)
+    else:
+        containers = [json.loads(line) for line in text.splitlines() if line.strip()]
+    return {container["Service"]: container for container in containers}
+
+
+def check_containers(containers: Mapping[str, Mapping[str, Any]]) -> CheckResult:
+    """migrate has exited with status 0, web is running and healthy, and the collector is running."""
+    problems: list[str] = []
+    waiting: list[str] = []
+    migrate = containers.get("migrate")
+    if migrate is None:
+        problems.append("migrate is missing")
+    elif migrate.get("State") == "running":
+        waiting.append("migrate is still running")
+    elif migrate.get("State") != "exited" or migrate.get("ExitCode") != 0:
+        problems.append(f"migrate is {migrate.get('State')} with exit status {migrate.get('ExitCode')}")
+    for service in ("web", "collector"):
+        container = containers.get(service)
+        if container is None:
+            problems.append(f"{service} is missing")
+        elif container.get("State") != "running":
+            problems.append(f"{service} is {container.get('State')}")
+        elif service == "web" and container.get("Health") == "starting":
+            waiting.append("web is starting")
+        elif service == "web" and container.get("Health") != "healthy":
+            problems.append(f"web is {container.get('Health') or 'without a health check'}")
+    if problems:
+        return CheckResult("Containers", FAILED, "; ".join(problems))
+    if waiting:
+        return CheckResult("Containers", PENDING, "; ".join(waiting))
+    return CheckResult("Containers", OK, "migrate exited 0, web is healthy, collector is running")
+
+
+def check_collector_addresses(text: str, values: Mapping[str, str]) -> CheckResult:
+    """The collector's LAN interface (``ip -j addr`` in its container) has the MAC and IPv6 address from the
+    env file, and an IPv4 address in its range."""
+    name = "Collector addresses"
+    mac = values.get("NETRECON_LAN_MAC", "").lower()
+    ip6 = ipaddress.IPv6Address(values["NETRECON_LAN_IP6"])
+    ip_range = ipaddress.IPv4Network(values["NETRECON_LAN_IP_RANGE"], strict=False)
+    link = next((link for link in json.loads(text) if str(link.get("address", "")).lower() == mac), None)
+    if link is None:
+        return CheckResult(name, FAILED, f"No interface has the MAC {mac}")
+    addresses = {ipaddress.ip_address(info["local"]) for info in link.get("addr_info", []) if "local" in info}
+    problems = []
+    if ip6 not in addresses:
+        problems.append(f"it hasn't the IPv6 address {ip6}")
+    if not any(isinstance(address, ipaddress.IPv4Address) and address in ip_range for address in addresses):
+        problems.append(f"it has no IPv4 address in {ip_range}")
+    if problems:
+        return CheckResult(name, FAILED, f"The interface with MAC {mac} is there, but " + " and ".join(problems))
+    return CheckResult(name, OK, f"{link.get('ifname')} has the MAC, IPv6 address and IPv4 range from the env file")
+
+
+def listening_hosts(text: str, port: int) -> list[str]:
+    """The local addresses that listen on TCP ``port``, from ``ss -Hltn``."""
+    hosts = []
+    for line in text.splitlines():
+        fields = line.split()
+        if len(fields) < 4:
+            continue
+        host, _, listen_port = fields[3].rpartition(":")
+        if listen_port == str(port):
+            hosts.append(host.strip("[]").partition("%")[0])
+    return hosts
+
+
+def check_web_port(hosts: Sequence[str], port: int) -> CheckResult:
+    """Nothing listens on the web port except on a loopback address, so other machines can't reach the UI."""
+    name = "Web port"
+    exposed = []
+    for host in hosts:
+        try:
+            loopback = ipaddress.ip_address(host).is_loopback
+        except ValueError:
+            loopback = False
+        if not loopback:
+            exposed.append(host)
+    if exposed:
+        return CheckResult(name, FAILED, f"Port {port} listens on {', '.join(exposed)}, not only on loopback")
+    return CheckResult(name, OK, f"Port {port} listens only on loopback")
+
+
+def check_web(status: int, body: str, url: str) -> CheckResult:
+    """The web UI's /healthz/ answers through the published port."""
+    if status == 200:
+        return CheckResult("Web UI", OK, f"{url} answers")
+    if status == 0:
+        return CheckResult("Web UI", FAILED, f"{url} doesn't answer: {body}")
+    return CheckResult("Web UI", FAILED, f"{url} answered {status}: {body.strip()[:200]}")
+
+
+LOG_PROBLEM = re.compile(r"^(?:ERROR|CRITICAL) |^Traceback ")
+
+
+def check_log(text: str) -> CheckResult:
+    """The collector has logged no errors or tracebacks since it started."""
+    problems = [line for line in text.splitlines() if LOG_PROBLEM.search(line)]
+    if problems:
+        return CheckResult(
+            "Collector log", FAILED, f"{len(problems)} errors since it started; the first: {problems[0]}"
+        )
+    return CheckResult("Collector log", OK, "No errors since it started")
+
+
+def parse_app_checks(text: str) -> list[CheckResult]:
+    """The web container's ``manage.py healthcheck --json``."""
+    return [CheckResult(item["name"], item["status"], item["detail"]) for item in json.loads(text)]
+
+
+def health_checks(system: System, paths: Paths, env_file: Path, values: Mapping[str, str]) -> list[CheckResult]:
+    """One round of every check, from the host and (through ``docker compose exec``) inside the containers."""
+    docker = find_docker(system)
+    compose = compose_command(docker, paths, env_file)
+    results = []
+    active = system.succeeds(["systemctl", "is-active", "--quiet", SERVICE])
+    results.append(CheckResult("Service", OK if active else FAILED, f"{SERVICE} is {'' if active else 'not '}active"))
+
+    try:
+        containers = parse_compose_ps(system.run([*compose, "ps", "--all", "--format", "json"]))
+    except (InstallError, ValueError, KeyError) as error:
+        containers = {}
+        results.append(CheckResult("Containers", FAILED, f"Couldn't list them: {error}"))
+    else:
+        results.append(check_containers(containers))
+    running = {service for service, container in containers.items() if container.get("State") == "running"}
+
+    if "collector" in running:
+        try:
+            results.append(
+                check_collector_addresses(system.run([*compose, "exec", "-T", "collector", "ip", "-j", "addr"]), values)
+            )
+        except (InstallError, ValueError, KeyError) as error:
+            results.append(CheckResult("Collector addresses", FAILED, f"Couldn't read them: {error}"))
+        try:
+            started = system.run(
+                [docker, "inspect", "--format", "{{.State.StartedAt}}", containers["collector"]["Name"]]
+            ).strip()
+            log = system.run([*compose, "logs", "--no-color", "--no-log-prefix", "--since", started, "collector"])
+        except (InstallError, KeyError) as error:
+            results.append(CheckResult("Collector log", FAILED, f"Couldn't read it: {error}"))
+        else:
+            results.append(check_log(log))
+
+    port = int(values.get("NETRECON_WEB_PORT", WEB_PORT))
+    try:
+        results.append(check_web_port(listening_hosts(system.run(["ss", "-Hltn"]), port), port))
+    except InstallError as error:
+        results.append(CheckResult("Web port", FAILED, f"Couldn't list the listening sockets: {error}"))
+    url = f"http://127.0.0.1:{port}/healthz/"
+    results.append(check_web(*system.http_get(url), url))
+
+    if "web" in running:
+        try:
+            output = system.run([*compose, "exec", "-T", "web", "python", "manage.py", "healthcheck", "--json"])
+            results += parse_app_checks(output)
+        except (InstallError, ValueError, KeyError) as error:
+            results.append(CheckResult("App checks", FAILED, f"Couldn't run them: {error}"))
+    return results
+
+
+def check(args: argparse.Namespace, system: System, paths: Paths, env_file: Path) -> None:
+    """Run the health checks, waiting up to ``args.wait`` seconds for pending ones, and print the results."""
+    values = system.read_env_file(env_file)
+    if values is None:
+        raise InstallError(f"netrecon isn't installed here: there's no {env_file}")
+    deadline = system.now() + args.wait
+    while True:
+        results = health_checks(system, paths, env_file, values)
+        statuses = {result.status for result in results}
+        if PENDING not in statuses or FAILED in statuses or system.now() >= deadline:
+            break
+        waiting = ", ".join(result.name for result in results if result.status == PENDING)
+        system.say(f"Waiting for: {waiting}")
+        system.sleep(CHECK_POLL)
+    for result in results:
+        system.say(f"{result.status.upper():8} {result.name}: {result.detail}")
+    bad = [result for result in results if result.status != OK]
+    if bad:
+        raise InstallError(f"{len(bad)} of {len(results)} checks didn't pass")
+    system.say(f"All {len(results)} checks passed")
+
+
 def run(args: argparse.Namespace, system: System, paths: Paths) -> None:
     """Do what the arguments ask."""
     env_file = args.env_file or paths.env_file
@@ -1001,10 +1237,15 @@ def run(args: argparse.Namespace, system: System, paths: Paths) -> None:
         raise InstallError("--purge goes with --uninstall")
     if args.uninstall and args.dry_run:
         raise InstallError("--dry-run doesn't go with --uninstall")
+    if args.check and (args.uninstall or args.dry_run):
+        raise InstallError("--check doesn't go with --uninstall or --dry-run")
     if not args.dry_run and not system.is_root():
-        raise InstallError("install.py changes the host's files and services: run it with sudo")
+        raise InstallError("install.py changes the host's files and services, and --check reads them: run it with sudo")
     if args.uninstall:
         uninstall(args, system, paths, env_file)
+        return
+    if args.check:
+        check(args, system, paths, env_file)
         return
     settings = settle(args, system, paths, env_file)
     if args.dry_run:

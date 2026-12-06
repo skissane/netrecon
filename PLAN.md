@@ -203,6 +203,7 @@ Run it with `sudo ./install/install.py [options]` from a checkout of the repo. R
 5. **Start:** `systemctl daemon-reload && systemctl enable --now netrecon`, or `restart` if it was already running. `migrate` runs automatically as part of this.
 6. **Other modes:**
    - `--dry-run` prints what would be written and changes nothing.
+   - `--check` checks the installed stack's health: the host's side (service, containers, the collector's addresses and log, the web port) and, through `docker compose exec`, the app's own checks, which the admin's Health page shows too.
    - `--uninstall` stops and removes the service and the files in `/opt`.
    - `--purge` also removes `/etc/opt/netrecon` and `/var/opt/netrecon`.
 

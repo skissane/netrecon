@@ -329,4 +329,4 @@ class EventAdmin(ReadOnlyAdmin[Event]):
 
 @admin.register(CollectorHeartbeat)
 class CollectorHeartbeatAdmin(ReadOnlyAdmin[CollectorHeartbeat]):
-    list_display = ("last_alive",)
+    list_display = ("last_alive", "started")

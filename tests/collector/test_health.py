@@ -1,0 +1,236 @@
+import json
+import os
+from datetime import timedelta
+from io import StringIO
+from pathlib import Path
+
+import pytest
+from django.contrib.auth.models import User
+from django.core.management import CommandError, call_command
+from django.test import Client
+from pytest_django.fixtures import Settings
+
+from netrecon.collector import health, runner
+from netrecon.collector.health import Check, Source, Status
+from netrecon.inventory.models import CollectorHeartbeat, Event, ScanRun
+from tests.collector.test_runner import SUBNETS
+from tests.inventory.factories import T0, make_interface, make_sighting
+
+SOURCE = Source("arp-scan", timedelta(minutes=5), timedelta(minutes=2))
+
+
+def heartbeat(
+    *, started: timedelta | None = timedelta(minutes=-30), alive: timedelta = timedelta(0)
+) -> CollectorHeartbeat:
+    return CollectorHeartbeat.objects.create(
+        pk=1, last_alive=T0 + alive, started=None if started is None else T0 + started
+    )
+
+
+def scan_run(started: timedelta, status: ScanRun.Status = ScanRun.Status.OK, **fields: object) -> ScanRun:
+    finished = None if status == ScanRun.Status.RUNNING else T0 + started + timedelta(seconds=5)
+    return ScanRun.objects.create(source=SOURCE.name, started=T0 + started, finished=finished, status=status, **fields)
+
+
+@pytest.mark.django_db
+def test_migrations() -> None:
+    assert health.check_migrations().status == Status.OK
+
+
+def test_files(tmp_path: Path) -> None:
+    gid = os.getgid()
+    database = tmp_path / "netrecon.sqlite3"
+    tmp_path.chmod(0o2770)
+    database.touch(0o660)
+    database.chmod(0o660)
+    assert health.check_files(tmp_path, database, gid).status == Status.OK
+
+    wal = tmp_path / "netrecon.sqlite3-wal"
+    wal.touch()
+    wal.chmod(0o640)
+    check = health.check_files(tmp_path, database, gid)
+    assert check.status == Status.FAILED
+    assert check.detail == f"{wal} has mode 0640, not 0660"
+
+    check = health.check_files(tmp_path, tmp_path / "missing.sqlite3", gid + 1)
+    assert check.status == Status.FAILED
+    assert f"{tmp_path} has group {gid}, not {gid + 1}" in check.detail
+    assert f"{tmp_path / 'missing.sqlite3'} is missing" in check.detail
+
+
+@pytest.mark.django_db
+def test_admin_user() -> None:
+    assert health.check_admin_user().status == Status.FAILED
+    user = User.objects.create_user(username="netadmin")
+    assert health.check_admin_user().detail == "netadmin isn't an active superuser"
+    user.is_staff = user.is_superuser = True
+    user.save()
+    assert health.check_admin_user() == Check("Admin user", Status.OK, "netadmin exists")
+
+
+@pytest.mark.django_db
+def test_heartbeat() -> None:
+    assert health.check_heartbeat(None, T0).status == Status.PENDING
+    beat = heartbeat(alive=timedelta(seconds=-10))
+    assert health.check_heartbeat(beat, T0) == Check("Collector", Status.OK, "Alive 10s ago, started 30 min ago")
+    assert health.check_heartbeat(beat, T0 + timedelta(minutes=3)).status == Status.FAILED
+
+
+@pytest.mark.django_db
+def test_source_ok() -> None:
+    beat = heartbeat()
+    scan_run(timedelta(minutes=-10), ScanRun.Status.FAILED)
+    scan_run(timedelta(minutes=-5), observation_count=12)
+    check = health.check_source(SOURCE, beat, T0)
+    assert check == Check("Source arp-scan", Status.OK, "Last ran 4 min ago, with 12 observations")
+    # A run in progress doesn't count, unless it's stuck.
+    scan_run(timedelta(seconds=-10), ScanRun.Status.RUNNING)
+    assert health.check_source(SOURCE, beat, T0).status == Status.OK
+
+
+@pytest.mark.django_db
+def test_source_failed() -> None:
+    beat = heartbeat()
+    scan_run(timedelta(minutes=-1), ScanRun.Status.FAILED, error="arp-scan isn't installed")
+    check = health.check_source(SOURCE, beat, T0)
+    assert check.status == Status.FAILED
+    assert check.detail == "Last run, 60s ago, failed: arp-scan isn't installed"
+
+
+@pytest.mark.django_db
+def test_source_stale() -> None:
+    beat = heartbeat(started=timedelta(hours=-1))
+    scan_run(timedelta(minutes=-20))
+    check = health.check_source(SOURCE, beat, T0)
+    assert check.status == Status.FAILED
+    assert check.detail.startswith("Last ran 19 min ago")
+
+
+@pytest.mark.django_db
+def test_source_stuck() -> None:
+    beat = heartbeat()
+    scan_run(timedelta(minutes=-10), ScanRun.Status.RUNNING)
+    check = health.check_source(SOURCE, beat, T0)
+    assert check == Check("Source arp-scan", Status.FAILED, "A run has been going since 10 min ago")
+
+
+@pytest.mark.django_db
+def test_source_after_a_restart() -> None:
+    # A run from before the collector started doesn't count.
+    scan_run(timedelta(hours=-2))
+    beat = heartbeat(started=timedelta(seconds=-20))
+    assert health.check_source(SOURCE, beat, T0) == Check("Source arp-scan", Status.PENDING, "Hasn't run yet")
+    # By the interval's jitter, the timeout and a minute's slack, it should have run.
+    later = T0 + timedelta(minutes=3, seconds=30)
+    check = health.check_source(SOURCE, beat, later)
+    assert check.status == Status.FAILED
+    assert check.detail == "Hasn't run since the collector started 3 min ago"
+
+
+@pytest.mark.django_db
+def test_source_before_the_collector_starts() -> None:
+    assert health.check_source(SOURCE, None, T0).status == Status.PENDING
+
+
+@pytest.mark.django_db
+def test_errors() -> None:
+    Event.objects.create(kind=Event.Kind.COLLECTOR_ERROR, detail="old", created=T0 - timedelta(hours=2))
+    Event.objects.create(kind=Event.Kind.NEW_INTERFACE, created=T0)
+    assert health.check_errors(T0).status == Status.OK
+    Event.objects.create(kind=Event.Kind.COLLECTOR_ERROR, detail="first", created=T0 - timedelta(minutes=5))
+    Event.objects.create(kind=Event.Kind.COLLECTOR_ERROR, detail="second", created=T0 - timedelta(minutes=1))
+    assert health.check_errors(T0) == Check("Collector errors", Status.FAILED, "2 in the last hour; the latest: second")
+
+
+@pytest.mark.django_db
+def test_sightings() -> None:
+    assert health.check_sightings(pending=True).status == Status.PENDING
+    assert health.check_sightings(pending=False).status == Status.FAILED
+    both = make_interface("02:00:5e:00:00:01")
+    make_sighting(both, "192.0.2.10")
+    make_sighting(both, "fe80::1")
+    make_sighting(make_interface("02:00:5e:00:00:02"), "192.0.2.11")
+    check = health.check_sightings(pending=False)
+    assert check == Check("Devices", Status.OK, "2 devices: 2 seen over IPv4, 1 over IPv6, 1 over both")
+
+
+def test_overall() -> None:
+    ok, pending, failed = (Check("x", status, "") for status in Status)
+    assert health.overall([ok, ok]) == Status.OK
+    assert health.overall([ok, pending]) == Status.PENDING
+    assert health.overall([pending, failed, ok]) == Status.FAILED
+
+
+def test_sources_follow_settings(settings: Settings) -> None:
+    settings.NETRECON_LAN_SUBNETS = SUBNETS
+    settings.NETRECON_ARP_SCAN_INTERVAL = timedelta(minutes=7)
+    sources = {source.name: source for source in health.sources()}
+    assert {name: source.timeout.total_seconds() for name, source in sources.items()} == {
+        job.name: job.timeout for job in runner.jobs()
+    }
+    assert sources["arp-scan"].interval == timedelta(minutes=7)
+
+
+@pytest.mark.django_db
+def test_run_checks() -> None:
+    checks = health.run_checks(T0)
+    names = [check.name for check in checks]
+    assert names == [
+        "Database",
+        "Database files",
+        "Admin user",
+        "Collector",
+        "Source neigh",
+        "Source arp-scan",
+        "Source ipv6_sweep",
+        "Collector errors",
+        "Devices",
+    ]
+    # Nothing has run, so the sources and devices are waiting.
+    assert checks[-1].status == Status.PENDING
+
+
+@pytest.mark.django_db
+def test_run_checks_stops_at_the_database(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(health, "check_migrations", lambda: Check("Database", Status.FAILED, "Unapplied"))
+    assert [check.name for check in health.run_checks(T0)] == ["Database"]
+
+
+@pytest.mark.django_db
+def test_command(monkeypatch: pytest.MonkeyPatch) -> None:
+    checks = [Check("Database", Status.OK, "Fine"), Check("Collector", Status.PENDING, "Hasn't started yet")]
+    monkeypatch.setattr(health, "run_checks", lambda: checks)
+    out = StringIO()
+    call_command("healthcheck", "--json", stdout=out)
+    assert json.loads(out.getvalue()) == [
+        {"name": "Database", "status": "ok", "detail": "Fine"},
+        {"name": "Collector", "status": "pending", "detail": "Hasn't started yet"},
+    ]
+    out = StringIO()
+    with pytest.raises(CommandError, match="pending"):
+        call_command("healthcheck", stdout=out)
+    assert out.getvalue().splitlines() == ["OK       Database: Fine", "PENDING  Collector: Hasn't started yet"]
+
+
+@pytest.mark.django_db
+def test_command_passes(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(health, "run_checks", lambda: [Check("Database", Status.OK, "Fine")])
+    call_command("healthcheck", stdout=StringIO())
+
+
+@pytest.mark.django_db
+def test_health_page(client: Client, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(health, "run_checks", lambda: [Check("Source neigh", Status.FAILED, "It <broke>")])
+    assert client.get("/admin/health/").status_code == 302
+    client.force_login(User.objects.create_superuser(username="netadmin", password="x"))
+    content = client.get("/admin/health/").content.decode()
+    assert "Some checks failed." in content
+    assert "It &lt;broke&gt;" in content
+    assert 'href="/admin/health/"' in client.get("/admin/").content.decode()
+
+
+@pytest.mark.django_db
+def test_record_start() -> None:
+    runner.record_start()
+    beat = CollectorHeartbeat.objects.get()
+    assert beat.started == beat.last_alive
