@@ -10,9 +10,8 @@ from django.utils import timezone
 from pytest_django import DjangoAssertNumQueries
 from pytest_django.fixtures import Settings
 
-from netrecon.collector import health
 from netrecon.inventory import views as inventory_views
-from netrecon.inventory.models import CollectorHeartbeat, Device, Event, ScanRun
+from netrecon.inventory.models import HEARTBEAT_MAX_AGE, CollectorHeartbeat, Device, Event, ScanRun
 from netrecon.inventory.views import (
     MIN_BAR_WIDTH_PCT,
     DeviceRow,
@@ -184,7 +183,7 @@ def test_now_page_events_and_heartbeat_banners(admin_client: Client) -> None:
     # Add unacknowledged events and make heartbeat stale.
     Event.objects.create(kind=Event.Kind.NEW_INTERFACE, created=now, acknowledged=False)
     Event.objects.create(kind=Event.Kind.IPV6_ONLY, created=now, acknowledged=False)
-    CollectorHeartbeat.objects.filter(pk=1).update(last_alive=now - health.HEARTBEAT_MAX_AGE - timedelta(minutes=2))
+    CollectorHeartbeat.objects.filter(pk=1).update(last_alive=now - HEARTBEAT_MAX_AGE - timedelta(minutes=2))
 
     content = admin_client.get("/admin/now/").content.decode()
     assert "2 unacknowledged events" in content
@@ -655,12 +654,12 @@ def test_now_page_shows_host_device_while_heartbeat_is_fresh(admin_client: Clien
     assert [g.heading for g in response.context["groups"]] == ["Unassigned"]
     assert not response.context["groups"][0].devices[0].is_unnamed
 
-    # When named, show the custom name with a "this machine" badge.
+    # When named, show the custom name with a "This machine" badge.
     host_iface.device.friendly_name = "Home Server"
     host_iface.device.save(update_fields=["friendly_name"])
     named_content = admin_client.get("/admin/now/").content.decode()
     assert "Home Server" in named_content
-    assert 'class="now-badge-host">this machine<' in named_content
+    assert 'class="now-badge-host">This machine<' in named_content
 
     # Ignored host is counted as ignored online rather than shown in groups.
     host_iface.device.ignored = True
@@ -704,3 +703,9 @@ def test_device_detail_page_for_host_device(admin_client: Client, settings: Sett
     stale = admin_client.get(url)
     assert not stale.context["is_online"]
     assert "dd-badge-offline" in stale.content.decode()
+
+    # Only interfaces that aren't the host's own can be split off.
+    phone = make_interface("02:00:5e:00:00:33", device=host_iface.device)
+    rows = {row.mac: row.can_split for row in admin_client.get(url).context["interfaces"]}
+    assert rows == {host_mac: False, phone.mac: True}
+    assert admin_client.get(url).context["can_split"]

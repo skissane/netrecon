@@ -19,6 +19,11 @@ from netrecon.inventory.models import AddressSighting, CollectorHeartbeat, Event
 from tests.fixtures import read_fixture
 
 
+@pytest.fixture(autouse=True)
+def _reset_collector_mac(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(runner, "_collector_mac", None)
+
+
 def test_stop_on_signals() -> None:
     previous = signal.getsignal(signal.SIGTERM), signal.getsignal(signal.SIGINT)
     try:
@@ -118,10 +123,14 @@ def test_run_once_discovers_neighbours(monkeypatch: pytest.MonkeyPatch) -> None:
     assert set(first.interfaces.values_list("mac", flat=True)) == {"02:00:5e:00:00:01", "02:00:5e:00:00:14"}
     assert set(second.interfaces.values_list("mac", flat=True)) == {"02:00:5e:00:00:01", "02:00:5e:00:00:14"}
     assert not ScanRun.objects.filter(source="arp-scan", interfaces__isnull=False).exists()
+    # The second pass's heartbeat put the collector's own MAC on the host device.
     assert dict(Interface.objects.values_list("mac", "is_self")) == {
         "02:00:5e:00:00:01": True,
         "02:00:5e:00:00:14": False,
+        "02:00:5e:00:00:f8": True,
     }
+    host = Interface.objects.get(mac="02:00:5e:00:00:01").device
+    assert Interface.objects.get(mac="02:00:5e:00:00:f8").device == host
     assert AddressSighting.objects.filter(interface__mac="02:00:5e:00:00:14").count() == 4
     # The second pass extended the first pass's intervals.
     assert AddressSighting.objects.count() == 6

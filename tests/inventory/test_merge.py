@@ -2,9 +2,10 @@ import ipaddress
 from datetime import timedelta
 
 import pytest
+from pytest_django.fixtures import Settings
 
 from netrecon.collector.ingest import Observation, ingest
-from netrecon.inventory.merge import merge_devices, split_interface, suggest_merges
+from netrecon.inventory.merge import can_split, merge_devices, order_devices_for_merge, split_interface, suggest_merges
 from netrecon.inventory.models import Device, Event, Interface
 from tests.inventory.factories import T0, make_fact, make_interface, make_sighting
 
@@ -275,3 +276,24 @@ def test_suggest_merges_groups_normalised_hostnames_and_filters_noise() -> None:
     assert suggestion.hostname == "laptop.local"
     assert suggestion.suggested_target.pk == named_later.device.pk
     assert [device.pk for device in suggestion.devices] == [named_later.device.pk, unnamed_early.device.pk]
+
+
+def test_this_machine_is_the_merge_target_and_keeps_its_own_macs(settings: Settings) -> None:
+    settings.NETRECON_HOST_MACS = frozenset({"02:00:5e:00:00:01"})
+    host = make_interface("02:00:5e:00:00:01", is_self=True, first_seen=T0 + timedelta(days=1))
+    collector = make_interface("02:00:5e:00:00:f8", is_self=True, device=host.device)
+    phone = make_interface("02:00:5e:00:00:33")
+    phone.device.friendly_name = "Phone"
+    phone.device.save()
+
+    assert order_devices_for_merge([phone.device, host.device])[0] == host.device
+    with pytest.raises(ValueError, match="Cannot merge this machine into another device"):
+        merge_devices(phone.device, [host.device])
+    assert not can_split(host) and not can_split(collector)
+
+    merge_devices(host.device, [phone.device])
+    phone.refresh_from_db()
+    assert can_split(phone)
+    with pytest.raises(ValueError, match="Cannot split 02:00:5e:00:00:f8 from this machine"):
+        split_interface(collector)
+    split_interface(phone)

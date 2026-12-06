@@ -89,7 +89,7 @@
                       {{ row.name }}
                     {% endif %}
                   </a>
-                  {% if row.is_host and row.name != "This machine" %}<span class="now-badge-host">this machine</span>{% endif %}
+                  {% if row.is_host and row.name != "This machine" %}<span class="now-badge-host">This machine</span>{% endif %}
                   {% if row.macs %}<div class="now-meta now-mono">{{ row.macs|join:", " }}</div>{% endif %}
                 </td>
                 <td>

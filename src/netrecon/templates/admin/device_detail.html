@@ -105,7 +105,7 @@
                 </td>
                 {% if can_split %}
                   <td>
-                    <a href="{% url 'admin:inventory_device_split' iface.id %}">Split</a>
+                    {% if iface.can_split %}<a href="{% url 'admin:inventory_device_split' iface.id %}">Split</a>{% endif %}
                   </td>
                 {% endif %}
               </tr>

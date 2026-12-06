@@ -27,7 +27,6 @@ from netrecon.inventory.models import (
     Fact,
     Interface,
     ScanRun,
-    heartbeat_is_fresh,
     online_devices_q,
     online_since,
 )
@@ -371,6 +370,7 @@ class InterfaceRow:
     first_seen_iso: str
     last_seen: datetime
     last_seen_iso: str
+    can_split: bool
 
 
 @dataclass(frozen=True)
@@ -526,6 +526,7 @@ def device_detail_page(request: HttpRequest, device_id: int) -> HttpResponse:
     now = timezone.now()
     device = get_object_or_404(Device, pk=device_id)
     interfaces = list(Interface.objects.filter(device=device).order_by("-last_seen", "mac"))
+    is_host = device.is_host()
     interface_rows = tuple(
         InterfaceRow(
             id=interface.pk,
@@ -537,6 +538,7 @@ def device_detail_page(request: HttpRequest, device_id: int) -> HttpResponse:
             first_seen_iso=format_utc_iso(interface.first_seen),
             last_seen=interface.last_seen,
             last_seen_iso=format_utc_iso(interface.last_seen),
+            can_split=len(interfaces) > 1 and not (is_host and interface.is_self),
         )
         for interface in interfaces
     )
@@ -578,8 +580,6 @@ def device_detail_page(request: HttpRequest, device_id: int) -> HttpResponse:
         for run in runs
     )
 
-    host_macs = settings.NETRECON_HOST_MACS
-    is_host = bool(host_macs) and any(interface.mac in host_macs for interface in interfaces)
     friendly = device.friendly_name.strip()
     if friendly:
         display_name = friendly
@@ -590,7 +590,6 @@ def device_detail_page(request: HttpRequest, device_id: int) -> HttpResponse:
     else:
         display_name = "(unnamed)"
         is_unnamed = True
-    is_online = heartbeat_is_fresh(now) if is_host else device.last_seen >= online_since(now)
     context = {
         **admin.site.each_context(request),
         "title": display_name,
@@ -598,12 +597,12 @@ def device_detail_page(request: HttpRequest, device_id: int) -> HttpResponse:
         "display_name": display_name,
         "is_unnamed": is_unnamed,
         "is_host": is_host,
-        "is_online": is_online,
+        "is_online": device.is_online(now),
         "first_seen_iso": format_utc_iso(device.first_seen),
         "last_seen_iso": format_utc_iso(device.last_seen),
         "interfaces": interface_rows,
         "has_multiple_interfaces": len(interface_rows) > 1,
-        "can_split": len(interface_rows) > 1
+        "can_split": any(row.can_split for row in interface_rows)
         and request.user.has_perms(("inventory.change_device", "inventory.add_device")),
         "timeline": timeline,
         "timeline_limit": TIMELINE_LIMIT,

@@ -25,7 +25,13 @@ from django.utils.html import format_html, format_html_join
 from django.utils.safestring import SafeString, mark_safe
 
 from netrecon.inventory.addresses import address_sort_key
-from netrecon.inventory.merge import merge_devices, order_devices_for_merge, split_interface, suggest_merges
+from netrecon.inventory.merge import (
+    can_split,
+    merge_devices,
+    order_devices_for_merge,
+    split_interface,
+    suggest_merges,
+)
 from netrecon.inventory.models import (
     SUGGESTED_CATEGORIES,
     AddressSighting,
@@ -179,7 +185,7 @@ class InterfaceInline(admin.TabularInline[Interface, Device]):
         count: int | None = getattr(interface, "device_interface_count", None)
         if count is None:
             count = interface.device.interfaces.count()
-        if count <= 1:
+        if count <= 1 or not can_split(interface):
             return ""
         return format_html('<a href="{}">Split</a>', reverse("admin:inventory_device_split", args=[interface.pk]))
 
@@ -532,7 +538,7 @@ class InterfaceAdmin(ReadOnlyAdmin[Interface]):
 
     @admin.display(description="split")
     def split_action(self, interface: Interface) -> str:
-        if interface.device.interfaces.count() <= 1:
+        if interface.device.interfaces.count() <= 1 or not can_split(interface):
             return "—"
         return format_html(
             '<a href="{}">Split into new device</a>',

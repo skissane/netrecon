@@ -91,6 +91,22 @@ def test_heartbeat() -> None:
 
 
 @pytest.mark.django_db
+def test_host(settings: Settings) -> None:
+    settings.NETRECON_HOST_MACS = frozenset()
+    assert health.check_host(None) == Check("This machine", Status.FAILED, "NETRECON_HOST_MACS not set")
+    settings.NETRECON_HOST_MACS = frozenset({"02:00:5e:00:00:01", "02:00:5e:00:00:02"})
+    assert health.check_host(None).status == Status.PENDING
+    beat = heartbeat()
+    assert health.check_host(beat) == Check("This machine", Status.FAILED, "no device for NETRECON_HOST_MACS")
+    host = make_interface("02:00:5e:00:00:01")
+    assert health.check_host(beat) == Check("This machine", Status.OK, f"device {host.device_id}")
+    other = make_interface("02:00:5e:00:00:02")
+    assert health.check_host(beat) == Check(
+        "This machine", Status.FAILED, f"NETRECON_HOST_MACS on 2 devices: {[host.device_id, other.device_id]}"
+    )
+
+
+@pytest.mark.django_db
 def test_source_ok() -> None:
     beat = heartbeat()
     scan_run(timedelta(minutes=-10), ScanRun.Status.FAILED)
@@ -208,6 +224,7 @@ def test_run_checks() -> None:
         "Admin user",
         "OUI database",
         "Collector",
+        "This machine",
         "Source neigh",
         "Source arp-scan",
         "Source ipv6_sweep",

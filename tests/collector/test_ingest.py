@@ -9,6 +9,7 @@ from pytest_django.fixtures import Settings
 from netrecon.collector.ingest import HOST_SOURCE, Observation, ingest, recent_macs, sync_host
 from netrecon.inventory.models import AddressSighting, Device, Event, Fact, Interface
 from tests.fixtures import FIXTURES
+from tests.inventory.factories import make_interface
 
 pytestmark = pytest.mark.django_db
 
@@ -334,3 +335,24 @@ def test_sync_host_reuses_existing_interface_and_marks_self() -> None:
     assert device is not None and device.pk == existing.device_id
     assert dict(Interface.objects.values_list("mac", "is_self")) == {MAC: True, OTHER_MAC: True}
     assert set(Interface.objects.values_list("device_id", flat=True)) == {existing.device_id}
+
+
+def test_sync_host_gathers_its_macs_onto_one_device() -> None:
+    collector_mac = "02:00:5e:00:00:f8"
+    host = make_interface(MAC)
+    other = make_interface(OTHER_MAC, first_seen=T0 + timedelta(minutes=1))
+    collector = make_interface(collector_mac, first_seen=T0 + timedelta(minutes=2))
+    phone = make_interface("02:00:5e:00:00:33", device=collector.device)
+    Event.objects.create(kind=Event.Kind.NEW_INTERFACE, created=T0, interface=other, device=other.device)
+    Event.objects.create(kind=Event.Kind.NEW_INTERFACE, created=T0, interface=phone, device=phone.device)
+
+    device = sync_host([MAC, OTHER_MAC], extra_macs=[collector_mac], now=T0 + timedelta(minutes=5))
+
+    assert device is not None and device.pk == host.device_id
+    assert set(device.interfaces.values_list("mac", flat=True)) == {MAC, OTHER_MAC, collector_mac}
+    assert all(device.interfaces.values_list("is_self", flat=True))
+    # The emptied device is gone; the one still holding another MAC stays, with that MAC's events.
+    assert not Device.objects.filter(pk=other.device_id).exists()
+    assert Device.objects.filter(pk=phone.device_id).exists()
+    assert set(Event.objects.values_list("device_id", flat=True)) == {device.pk, phone.device_id}
+    assert device.first_seen == T0
