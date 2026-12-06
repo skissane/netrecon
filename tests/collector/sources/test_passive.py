@@ -11,6 +11,7 @@ from netrecon.collector import lan, packets
 from netrecon.collector.ingest import Observation
 from netrecon.collector.sources import passive
 from netrecon.inventory.models import AddressSighting, Event, Fact, Interface, ScanRun
+from tests.collector.sources.test_tuya import build_6667_broadcast
 from tests.collector.test_packets import (
     MAC_A,
     MAC_B,
@@ -37,7 +38,7 @@ def test_build_passive_bpf_is_well_formed() -> None:
     assert len(prog) % 8 == 0
     insns = [struct.unpack_from("=HBBI", prog, i) for i in range(0, len(prog), 8)]
     count = len(insns)
-    assert count == 27
+    assert count == 30
     for idx, (code, jt, jf, _k) in enumerate(insns):
         if (code & 0x07) == passive._BPF_JMP:
             assert idx + 1 + jt < count
@@ -322,3 +323,65 @@ def test_passive_run_records_failed_scan_run_on_socket_error() -> None:
     run = ScanRun.objects.get(source="passive")
     assert run.status == ScanRun.Status.FAILED
     assert "operation not permitted" in run.error
+
+
+@pytest.mark.django_db
+def test_passive_run_coalesces_tuya_broadcasts() -> None:
+    sender, receiver = socket.socketpair(socket.AF_UNIX, socket.SOCK_DGRAM)
+    receiver.setblocking(False)
+    stop = threading.Event()
+
+    tuya_payload = build_6667_broadcast(
+        {
+            "ip": "192.0.2.50",
+            "gwId": "bfexampledeviceid001",
+            "productKey": "keyexample33",
+            "version": "3.3",
+            "ablilty": 0,
+        }
+    )
+    tuya_frame = build_eth(
+        MAC_A,
+        MAC_BCAST,
+        packets.ETH_P_IP,
+        build_ipv4("192.0.2.50", "255.255.255.255", packets.IPPROTO_UDP, build_udp(50000, 6667, tuya_payload)),
+    )
+
+    now_mono = [100.0]
+
+    def fake_monotonic() -> float:
+        now_mono[0] += 6.0
+        if now_mono[0] > 120.0:
+            stop.set()
+        return now_mono[0]
+
+    def fake_wall() -> datetime:
+        return T0 + timedelta(seconds=now_mono[0] - 100.0)
+
+    with sender:
+        sender.send(tuya_frame)
+        sender.send(tuya_frame)
+        ok = passive.run(
+            LAN,
+            stop,
+            flush_interval=timedelta(seconds=10),
+            report_interval=timedelta(seconds=20),
+            gap=timedelta(minutes=5),
+            subnet4=ipaddress.IPv4Network("192.0.2.0/24"),
+            open_socket=lambda _name: receiver,
+            monotonic=fake_monotonic,
+            wall_clock=fake_wall,
+            poll_interval=0.01,
+        )
+
+    assert ok
+    assert AddressSighting.objects.filter(interface__mac=MAC_A, address="192.0.2.50").exists()
+    assert list(
+        Fact.objects.filter(interface__mac=MAC_A, source="tuya").order_by("key").values_list("key", "value")
+    ) == [
+        ("device_id", "bfexampledeviceid001"),
+        ("discovery_method", "broadcast"),
+        ("framing", "55aa"),
+        ("product_key", "keyexample33"),
+        ("protocol_version", "3.3"),
+    ]

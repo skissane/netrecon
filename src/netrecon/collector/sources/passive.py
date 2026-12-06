@@ -26,6 +26,7 @@ from datetime import datetime, timedelta
 from django.utils import timezone
 
 from netrecon.collector import events, ingest, lan, packets
+from netrecon.collector.sources import tuya
 from netrecon.inventory.addresses import IPAddress
 from netrecon.inventory.models import ScanRun
 
@@ -69,7 +70,8 @@ def _bpf_jump(code: int, k: int, jt: int, jf: int) -> bytes:
 
 def build_passive_bpf() -> bytes:
     """Classic BPF program passing only ARP, VLAN-tagged frames, non-fragmented
-    IPv4 UDP on ports 67/68/5353, and IPv6 ICMPv6 / Hop-by-Hop / UDP 5353."""
+    IPv4 UDP on ports 67/68/5353/6666/6667/7000, and IPv6 ICMPv6 / Hop-by-Hop /
+    UDP 5353."""
     ld_h_abs = _BPF_LD | _BPF_H | _BPF_ABS
     ld_b_abs = _BPF_LD | _BPF_B | _BPF_ABS
     ld_h_ind = _BPF_LD | _BPF_H | _BPF_IND
@@ -81,42 +83,45 @@ def build_passive_bpf() -> bytes:
     instructions = [
         # 0: EtherType at byte 12.
         _bpf_stmt(ld_h_abs, 12),
-        # 1..3: ARP or VLAN-tagged frames -> ACCEPT (25).
-        _bpf_jump(jeq, packets.ETH_P_ARP, 23, 0),
-        _bpf_jump(jeq, packets.ETH_P_8021Q, 22, 0),
-        _bpf_jump(jeq, packets.ETH_P_8021AD, 21, 0),
-        # 4: IPv4 -> 5, else check IPv6 at 18.
-        _bpf_jump(jeq, packets.ETH_P_IP, 0, 13),
-        # 5..6: IPv4 protocol must be UDP (17), else REJECT (26).
+        # 1..3: ARP or VLAN-tagged frames -> ACCEPT (28).
+        _bpf_jump(jeq, packets.ETH_P_ARP, 26, 0),
+        _bpf_jump(jeq, packets.ETH_P_8021Q, 25, 0),
+        _bpf_jump(jeq, packets.ETH_P_8021AD, 24, 0),
+        # 4: IPv4 -> 5, else check IPv6 at 21.
+        _bpf_jump(jeq, packets.ETH_P_IP, 0, 16),
+        # 5..6: IPv4 protocol must be UDP (17), else REJECT (29).
         _bpf_stmt(ld_b_abs, 23),
-        _bpf_jump(jeq, packets.IPPROTO_UDP, 0, 19),
+        _bpf_jump(jeq, packets.IPPROTO_UDP, 0, 22),
         # 7..8: Reject fragmented IPv4 packets (non-zero fragment offset).
         _bpf_stmt(ld_h_abs, 20),
-        _bpf_jump(jset, 0x1FFF, 17, 0),
-        # 9..13: UDP source port (67, 68, 5353 -> ACCEPT at 25).
+        _bpf_jump(jset, 0x1FFF, 20, 0),
+        # 9..13: UDP source port (67, 68, 5353 -> ACCEPT at 28).
         _bpf_stmt(ldx_b_msh, 14),
         _bpf_stmt(ld_h_ind, 14),
-        _bpf_jump(jeq, packets.DHCP_SERVER_PORT, 13, 0),
-        _bpf_jump(jeq, packets.DHCP_CLIENT_PORT, 12, 0),
-        _bpf_jump(jeq, packets.MDNS_PORT, 11, 0),
-        # 14..17: UDP destination port (67, 68, 5353 -> ACCEPT at 25, else REJECT at 26).
+        _bpf_jump(jeq, packets.DHCP_SERVER_PORT, 16, 0),
+        _bpf_jump(jeq, packets.DHCP_CLIENT_PORT, 15, 0),
+        _bpf_jump(jeq, packets.MDNS_PORT, 14, 0),
+        # 14..20: UDP destination port (67, 68, 5353, 6666, 6667, 7000 -> ACCEPT at 28, else REJECT at 29).
         _bpf_stmt(ld_h_ind, 16),
-        _bpf_jump(jeq, packets.DHCP_SERVER_PORT, 9, 0),
-        _bpf_jump(jeq, packets.DHCP_CLIENT_PORT, 8, 0),
-        _bpf_jump(jeq, packets.MDNS_PORT, 7, 8),
-        # 18: IPv6 -> 19, else REJECT (26).
+        _bpf_jump(jeq, packets.DHCP_SERVER_PORT, 12, 0),
+        _bpf_jump(jeq, packets.DHCP_CLIENT_PORT, 11, 0),
+        _bpf_jump(jeq, packets.MDNS_PORT, 10, 0),
+        _bpf_jump(jeq, tuya.BROADCAST_PORT_V31, 9, 0),
+        _bpf_jump(jeq, tuya.BROADCAST_PORT_V33, 8, 0),
+        _bpf_jump(jeq, tuya.BROADCAST_PORT_V35, 7, 8),
+        # 21: IPv6 -> 22, else REJECT (29).
         _bpf_jump(jeq, packets.ETH_P_IPV6, 0, 7),
-        # 19..22: IPv6 next header: ICMPv6 (58) or Hop-by-Hop (0) -> ACCEPT (25), UDP (17) -> 23, else REJECT (26).
+        # 22..25: IPv6 next header: ICMPv6 (58) or Hop-by-Hop (0) -> ACCEPT (28), UDP (17) -> 26, else REJECT (29).
         _bpf_stmt(ld_b_abs, 20),
         _bpf_jump(jeq, packets.IPPROTO_ICMPV6, 4, 0),
         _bpf_jump(jeq, packets.IPPROTO_HOPOPTS, 3, 0),
         _bpf_jump(jeq, packets.IPPROTO_UDP, 0, 3),
-        # 23..24: IPv6 UDP destination port == 5353 -> ACCEPT (25), else REJECT (26).
+        # 26..27: IPv6 UDP destination port == 5353 -> ACCEPT (28), else REJECT (29).
         _bpf_stmt(ld_h_abs, 56),
         _bpf_jump(jeq, packets.MDNS_PORT, 0, 1),
-        # 25: ACCEPT.
+        # 28: ACCEPT.
         _bpf_stmt(ret, _RECV_BUFFER_BYTES),
-        # 26: REJECT.
+        # 29: REJECT.
         _bpf_stmt(ret, 0),
     ]
     return b"".join(instructions)
