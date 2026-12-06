@@ -27,6 +27,7 @@
           {% else %}
             <span class="dd-badge dd-badge-offline">Offline</span>
           {% endif %}
+          {% if is_host %}<span class="dd-badge dd-badge-self">This machine</span>{% endif %}
           {% if device.ignored %}<span class="dd-badge dd-badge-ignored">Ignored</span>{% endif %}
           <span class="dd-quiet" data-lt-local-only hidden>
             Times in <span data-lt-time-zone></span>.

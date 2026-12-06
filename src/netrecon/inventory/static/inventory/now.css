@@ -53,6 +53,18 @@
   font-family: var(--font-family-monospace);
 }
 
+.now-badge-host {
+  display: inline-block;
+  margin-left: 6px;
+  padding: 1px 6px;
+  border-radius: 3px;
+  font-size: 0.8em;
+  font-weight: 600;
+  border: 1px solid var(--hairline-color);
+  background: var(--message-info-bg, var(--darkened-bg));
+  color: var(--body-fg);
+}
+
 .events-filters {
   display: flex;
   flex-direction: column;

@@ -7,7 +7,7 @@ the open interval while observations keep arriving within a gap of its
 """
 
 import zlib
-from datetime import datetime
+from datetime import datetime, timedelta
 from typing import override
 
 from django.conf import settings
@@ -20,10 +20,32 @@ from netrecon.inventory.addresses import Scope
 # Suggestions for Device.category in the admin, alongside the values in use.
 SUGGESTED_CATEGORIES = ("phone", "tablet", "computer", "TV", "speaker", "IoT", "infrastructure")
 
+# The collector updates its heartbeat at least every MAX_SLEEP (30s) seconds.
+HEARTBEAT_MAX_AGE = timedelta(minutes=2)
+
 
 def online_since(now: datetime | None = None) -> datetime:
     """The earliest ``last_seen`` that still counts as online at ``now``."""
     return (now or timezone.now()) - settings.NETRECON_ONLINE_WINDOW
+
+
+def heartbeat_is_fresh(now: datetime | None = None) -> bool:
+    """Whether the collector's heartbeat exists and is within ``HEARTBEAT_MAX_AGE``."""
+    heartbeat = CollectorHeartbeat.objects.filter(pk=1).first()
+    return heartbeat is not None and heartbeat.is_fresh(now)
+
+
+def online_devices_q(now: datetime | None = None, *, heartbeat_fresh: bool | None = None) -> models.Q:
+    """Query filter matching devices that are online at ``now``."""
+    since = online_since(now)
+    host_macs = settings.NETRECON_HOST_MACS
+    if not host_macs:
+        return models.Q(last_seen__gte=since)
+    host_exists = models.Q(models.Exists(Interface.objects.filter(device=models.OuterRef("pk"), mac__in=host_macs)))
+    fresh = heartbeat_is_fresh(now) if heartbeat_fresh is None else heartbeat_fresh
+    if fresh:
+        return models.Q(last_seen__gte=since) | host_exists
+    return models.Q(last_seen__gte=since) & ~host_exists
 
 
 class Device(models.Model):
@@ -43,7 +65,16 @@ class Device(models.Model):
     def __str__(self) -> str:
         return self.friendly_name or f"Device {self.pk}"
 
-    def is_online(self, now: datetime | None = None) -> bool:
+    def is_host(self) -> bool:
+        """Whether this device owns one of the host's configured MACs."""
+        host_macs = settings.NETRECON_HOST_MACS
+        if not host_macs:
+            return False
+        return any(interface.mac in host_macs for interface in self.interfaces.all())
+
+    def is_online(self, now: datetime | None = None, *, heartbeat_fresh: bool | None = None) -> bool:
+        if self.is_host():
+            return heartbeat_is_fresh(now) if heartbeat_fresh is None else heartbeat_fresh
         return self.last_seen >= online_since(now)
 
     def get_absolute_url(self) -> str:
@@ -185,3 +216,6 @@ class CollectorHeartbeat(models.Model):
     @override
     def __str__(self) -> str:
         return f"Collector last alive at {self.last_alive:%Y-%m-%d %H:%M:%S}"
+
+    def is_fresh(self, now: datetime | None = None) -> bool:
+        return (now or timezone.now()) - self.last_alive <= HEARTBEAT_MAX_AGE

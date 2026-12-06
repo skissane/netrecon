@@ -110,7 +110,8 @@ def test_run_once_discovers_neighbours(monkeypatch: pytest.MonkeyPatch) -> None:
 
     assert CollectorHeartbeat.objects.get().last_alive is not None
     first, second = ScanRun.objects.filter(source="neigh").order_by("started", "pk")
-    assert (first.status, first.observation_count, first.new_interface_count) == ("ok", 6, 2)
+    # 02:00:5e:00:00:01 is already created by beat() from NETRECON_HOST_MACS.
+    assert (first.status, first.observation_count, first.new_interface_count) == ("ok", 6, 1)
     assert (second.status, second.new_interface_count) == ("ok", 0)
     assert first.get_raw_output() == raw
     assert first.finished is not None
@@ -132,7 +133,7 @@ def test_run_once_marks_the_collectors_own_mac(monkeypatch: pytest.MonkeyPatch) 
     raw = '[{"dst": "192.0.2.248", "lladdr": "02:00:5e:00:00:f8", "state": ["PERMANENT"]}]'
     monkeypatch.setattr(neigh, "run", lambda interface, timeout: raw)
     runner.run_once()
-    assert Interface.objects.get().is_self
+    assert Interface.objects.get(mac="02:00:5e:00:00:f8").is_self
 
 
 @pytest.mark.django_db
@@ -147,7 +148,8 @@ def test_run_once_records_a_failed_source(monkeypatch: pytest.MonkeyPatch) -> No
     assert (scan.status, scan.error) == ("failed", "ip exited with status 1: nope")
     assert scan.finished is not None
     assert not scan.interfaces.exists()
-    assert not Interface.objects.exists()
+    # Only the pre-seeded host interface exists; no scanned interfaces were added.
+    assert list(Interface.objects.values_list("mac", flat=True)) == ["02:00:5e:00:00:01"]
     # The other sources still ran.
     assert ScanRun.objects.get(source="arp-scan").status == "ok"
 
@@ -161,7 +163,7 @@ def test_run_once_discovers_arp_scan_replies(monkeypatch: pytest.MonkeyPatch) ->
     runner.run_once()
 
     scan = ScanRun.objects.get(source="arp-scan")
-    assert (scan.status, scan.observation_count, scan.new_interface_count) == ("ok", 6, 6)
+    assert (scan.status, scan.observation_count, scan.new_interface_count) == ("ok", 6, 5)
     assert scan.get_raw_output() == raw
     assert Interface.objects.get(mac="02:00:5e:00:00:01").is_self
     sighting = AddressSighting.objects.get(interface__mac="02:00:5e:00:00:14")
@@ -185,11 +187,32 @@ def test_run_once_records_arp_scans_error(monkeypatch: pytest.MonkeyPatch) -> No
 @pytest.mark.django_db
 def test_run_once_without_subnets(settings: Settings, caplog: pytest.LogCaptureFixture) -> None:
     settings.NETRECON_LAN_SUBNETS = []
+    settings.NETRECON_HOST_MACS = frozenset({"02:00:5e:00:00:01"})
+    settings.NETRECON_HOST_IPS = frozenset({ipaddress.ip_address("192.0.2.10")})
     runner.run_once()
     assert CollectorHeartbeat.objects.exists()
     assert not ScanRun.objects.exists()
     assert "nothing to discover" in caplog.text
     assert runner.jobs() == []
+    host_iface = Interface.objects.get(mac="02:00:5e:00:00:01")
+    assert host_iface.is_self
+    assert list(host_iface.address_sightings.values_list("address", flat=True)) == ["192.0.2.10"]
+    assert not Event.objects.exists()
+
+
+@pytest.mark.django_db
+def test_run_creates_host_device_on_start(settings: Settings) -> None:
+    settings.NETRECON_HOST_MACS = frozenset({"02:00:5e:00:00:01", "02:00:5e:00:00:02"})
+    settings.NETRECON_HOST_IPS = frozenset(
+        {ipaddress.ip_address("192.0.2.10"), ipaddress.ip_address("2001:db8:0:1::1")}
+    )
+    stop = threading.Event()
+    stop.set()
+    runner.run(stop, Scheduler([]))
+    assert Interface.objects.filter(is_self=True).count() == 2
+    assert set(Interface.objects.values_list("device_id", flat=True)) == {Interface.objects.first().device_id}  # type: ignore[union-attr]
+    assert set(AddressSighting.objects.values_list("address", flat=True)) == {"192.0.2.10", "2001:db8:0:1::1"}
+    assert not Event.objects.exists()
 
 
 @pytest.mark.django_db

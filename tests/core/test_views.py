@@ -1,5 +1,5 @@
 from datetime import timedelta
-from ipaddress import IPv6Address, ip_network
+from ipaddress import IPv6Address, ip_address, ip_network
 from pathlib import Path
 
 import pytest
@@ -17,6 +17,7 @@ def test_settings_rows(settings: Settings) -> None:
     settings.NETRECON_LAN_SUBNETS = [ip_network("192.0.2.0/24"), ip_network("2001:db8:0:1::/64")]
     settings.NETRECON_LAN_IP6 = IPv6Address("2001:db8:0:1::7")
     settings.NETRECON_HOST_MACS = frozenset({"02:00:5e:00:00:02", "02:00:5e:00:00:01"})
+    settings.NETRECON_HOST_IPS = frozenset({ip_address("2001:db8:0:1::10"), ip_address("192.0.2.10")})
     settings.NETRECON_ONLINE_WINDOW = timedelta(minutes=10)
     settings.NETRECON_NEIGH_INTERVAL = timedelta(seconds=60)
     settings.NETRECON_OUI_FILE = None
@@ -28,6 +29,7 @@ def test_settings_rows(settings: Settings) -> None:
     assert rows["NETRECON_LAN_SUBNET, NETRECON_LAN_SUBNET6"] == "192.0.2.0/24, 2001:db8:0:1::/64"
     assert rows["NETRECON_LAN_IP6"] == "2001:db8:0:1::7"
     assert rows["NETRECON_HOST_MACS"] == "02:00:5e:00:00:01, 02:00:5e:00:00:02"
+    assert rows["NETRECON_HOST_IPS"] == "192.0.2.10, 2001:db8:0:1::10"
     assert rows["NETRECON_ONLINE_WINDOW_MINUTES"] == "10"
     assert rows["NETRECON_NEIGH_INTERVAL_SECONDS"] == "60"
     assert rows["NETRECON_OUI_FILE"] == ""

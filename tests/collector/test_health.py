@@ -171,6 +171,16 @@ def test_sightings() -> None:
     assert check == Check("Devices", Status.OK, "2 devices; seen over IPv4: 2, IPv6: 1, both: 1")
 
 
+@pytest.mark.django_db
+def test_sightings_ignores_self_interfaces() -> None:
+    host = make_interface("02:00:5e:00:00:01", is_self=True)
+    make_sighting(host, "192.0.2.10")
+    make_sighting(host, "2001:db8:0:1::10")
+    check = health.check_sightings(pending=True)
+    assert check == Check("Devices", Status.PENDING, "1 devices; seen over IPv4: 0, IPv6: 0, both: 0")
+    assert health.check_sightings(pending=False).status == Status.FAILED
+
+
 def test_overall() -> None:
     ok, pending, failed = (Check("x", status, "") for status in Status)
     assert health.overall([ok, ok]) == Status.OK

@@ -6,7 +6,7 @@ from pathlib import Path
 import pytest
 from pytest_django.fixtures import Settings
 
-from netrecon.collector.ingest import Observation, ingest, recent_macs
+from netrecon.collector.ingest import HOST_SOURCE, Observation, ingest, recent_macs, sync_host
 from netrecon.inventory.models import AddressSighting, Device, Event, Fact, Interface
 from tests.fixtures import FIXTURES
 
@@ -272,3 +272,65 @@ def test_ingest_returns_deduplicated_interface_ids() -> None:
     expected = frozenset(Interface.objects.filter(mac__in=[MAC, OTHER_MAC]).values_list("pk", flat=True))
     assert result.interface_ids == expected
     assert len(result.interface_ids) == 2
+
+
+def test_sync_host_creates_and_updates_host_without_events(settings: Settings) -> None:
+    settings.NETRECON_OUI_FILE = FIXTURES / "ieee_oui.txt"
+    device = sync_host(
+        ["00:00:5E:12:34:56", MAC],
+        [V4, V6],
+        now=T0,
+        gap=GAP,
+    )
+    assert device is not None
+    assert Device.objects.count() == 1
+    assert not Event.objects.exists()
+    interfaces = list(device.interfaces.order_by("mac"))
+    assert [(i.mac, i.is_self, i.vendor, i.locally_administered) for i in interfaces] == [
+        ("00:00:5e:12:34:56", True, "Example MA-S Ltd", False),
+        (MAC, True, "", True),
+    ]
+    sightings = list(AddressSighting.objects.order_by("family"))
+    assert [(s.interface.mac, s.address, s.sources, s.first_seen, s.last_seen) for s in sightings] == [
+        ("00:00:5e:12:34:56", "192.0.2.20", [HOST_SOURCE], T0, T0),
+        ("00:00:5e:12:34:56", "2001:db8:0:1::20", [HOST_SOURCE], T0, T0),
+    ]
+
+    # User edits on the host device are preserved and sightings extend cleanly.
+    device.friendly_name = "Home Server"
+    device.owner = "Household"
+    device.save()
+    later = T0 + timedelta(minutes=1)
+    updated = sync_host(["00:00:5e:12:34:56", MAC], [V4, V6], now=later, gap=GAP)
+    assert updated is not None and updated.pk == device.pk
+    device.refresh_from_db()
+    assert (device.friendly_name, device.owner, device.first_seen, device.last_seen) == (
+        "Home Server",
+        "Household",
+        T0,
+        later,
+    )
+    assert AddressSighting.objects.count() == 2
+    assert list(AddressSighting.objects.order_by("family").values_list("first_seen", "last_seen")) == [
+        (T0, later),
+        (T0, later),
+    ]
+    assert not Event.objects.exists()
+
+
+def test_sync_host_empty_is_noop() -> None:
+    assert sync_host([], [V4], now=T0) is None
+    assert not Device.objects.exists()
+    assert not Interface.objects.exists()
+    assert not AddressSighting.objects.exists()
+
+
+def test_sync_host_reuses_existing_interface_and_marks_self() -> None:
+    ingest([obs(T0, mac=MAC)], gap=GAP)
+    existing = Interface.objects.get(mac=MAC)
+    assert not existing.is_self
+
+    device = sync_host([MAC, OTHER_MAC], now=T0 + timedelta(minutes=1))
+    assert device is not None and device.pk == existing.device_id
+    assert dict(Interface.objects.values_list("mac", "is_self")) == {MAC: True, OTHER_MAC: True}
+    assert set(Interface.objects.values_list("device_id", flat=True)) == {existing.device_id}

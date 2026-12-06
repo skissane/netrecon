@@ -26,10 +26,17 @@ from netrecon.collector import oui, runner
 from netrecon.collector.scheduler import OVERRUN_GRACE, Job
 from netrecon.collector.sources import arp_scan, ipv6_sweep, mdns, neigh
 from netrecon.core.management.commands.ensure_superuser import DEFAULT_USERNAME
-from netrecon.inventory.models import AddressSighting, CollectorHeartbeat, Device, Event, ScanRun
+from netrecon.inventory.models import (
+    HEARTBEAT_MAX_AGE as HEARTBEAT_MAX_AGE,
+)
+from netrecon.inventory.models import (
+    AddressSighting,
+    CollectorHeartbeat,
+    Device,
+    Event,
+    ScanRun,
+)
 
-# The collector updates its heartbeat at least every MAX_SLEEP (30s) seconds.
-HEARTBEAT_MAX_AGE = timedelta(minutes=2)
 # Slack for slow starts and slow runs, on top of each source's interval and timeout.
 SLACK = timedelta(minutes=1)
 # How far back an unacknowledged collector error counts.
@@ -145,7 +152,7 @@ def check_heartbeat(heartbeat: CollectorHeartbeat | None, now: datetime) -> Chec
     name = "Collector"
     if heartbeat is None:
         return Check(name, Status.PENDING, "not started yet")
-    if now - heartbeat.last_alive > HEARTBEAT_MAX_AGE:
+    if not heartbeat.is_fresh(now):
         return Check(name, Status.FAILED, f"last heartbeat {_ago(heartbeat.last_alive, now)}")
     started = f"; started {_ago(heartbeat.started, now)}" if heartbeat.started else ""
     return Check(name, Status.OK, f"last heartbeat {_ago(heartbeat.last_alive, now)}{started}")
@@ -194,7 +201,9 @@ def check_sightings(pending: bool) -> Check:
     devices = Device.objects.count()
     families = {
         family: set(
-            AddressSighting.objects.filter(family=family).values_list("interface__device", flat=True).distinct()
+            AddressSighting.objects.filter(interface__is_self=False, family=family)
+            .values_list("interface__device", flat=True)
+            .distinct()
         )
         for family in AddressSighting.Family
     }

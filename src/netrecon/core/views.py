@@ -44,6 +44,7 @@ def settings_rows() -> list[tuple[str, str]]:
         ("NETRECON_LAN_SUBNET, NETRECON_LAN_SUBNET6", _show(settings.NETRECON_LAN_SUBNETS)),
         ("NETRECON_LAN_IP6", _show(settings.NETRECON_LAN_IP6)),
         ("NETRECON_HOST_MACS", _show(settings.NETRECON_HOST_MACS)),
+        ("NETRECON_HOST_IPS", _show(settings.NETRECON_HOST_IPS)),
         ("NETRECON_ONLINE_WINDOW_MINUTES", str(int(settings.NETRECON_ONLINE_WINDOW.total_seconds()) // 60)),
         ("NETRECON_NEIGH_INTERVAL_SECONDS", _show(settings.NETRECON_NEIGH_INTERVAL)),
         ("NETRECON_ARP_SCAN_INTERVAL_SECONDS", _show(settings.NETRECON_ARP_SCAN_INTERVAL)),

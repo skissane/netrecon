@@ -89,6 +89,7 @@ ENV_KEYS = (
     "NETRECON_LAN_MAC",
     "NETRECON_LAN_IP6",
     "NETRECON_HOST_MACS",
+    "NETRECON_HOST_IPS",
 )
 
 # Written on first install only, since the migrate service uses it only to create the netadmin user.
@@ -206,6 +207,7 @@ class Network:
     host_ips: tuple[ipaddress.IPv4Address, ...]
     subnet6: ipaddress.IPv6Network
     host_ip6s: tuple[ipaddress.IPv6Address, ...]
+    host_addresses: tuple[ipaddress.IPv4Address | ipaddress.IPv6Address, ...]
 
 
 def choose_route(routes: Sequence[Route], interface: str | None) -> Route | None:
@@ -249,6 +251,15 @@ def _ipv6_prefix(link: Link) -> ipaddress.IPv6Network | None:
     return candidates[0].network if candidates else None
 
 
+def _stable_host_addresses(link: Link) -> tuple[ipaddress.IPv4Address | ipaddress.IPv6Address, ...]:
+    """The link's non-temporary, non-deprecated, non-tentative LAN addresses."""
+    return tuple(
+        address.interface.ip
+        for address in link.addresses
+        if address.scope in ("global", "link") and not (address.temporary or address.deprecated or address.tentative)
+    )
+
+
 def detect_network(link: Link, route: Route | None, overrides: Overrides) -> Network:
     """Work out the LAN's settings from the interface and its default route."""
     if link.link_type != "ether" or link.mac is None:
@@ -275,6 +286,7 @@ def detect_network(link: Link, route: Route | None, overrides: Overrides) -> Net
         host_ip6s=tuple(
             address.interface.ip for address in link.addresses if isinstance(address.interface, ipaddress.IPv6Interface)
         ),
+        host_addresses=_stable_host_addresses(link),
     )
 
 
@@ -807,6 +819,8 @@ def build_env(
                 values[key] = str(generate_ip6(network.subnet6, avoid=network.host_ip6s))
             case "NETRECON_HOST_MACS":
                 values[key] = network.mac
+            case "NETRECON_HOST_IPS":
+                values[key] = ",".join(str(ip) for ip in network.host_addresses)
             case _:
                 raise AssertionError(key)
     hosts = previous.get(PUBLIC_HOSTS_KEY, "") if public_hosts is None else parse_public_hosts(public_hosts)

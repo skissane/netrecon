@@ -41,9 +41,16 @@ IPV6_SWEEP_TIMEOUT = 30.0
 MDNS_TIMEOUT = 60.0
 
 
+def sync_host_device(now: datetime | None = None) -> None:
+    """Ensure the host's own Device and interfaces exist and stay fresh."""
+    ingest.sync_host(settings.NETRECON_HOST_MACS, settings.NETRECON_HOST_IPS, now=now)
+
+
 def beat() -> None:
-    """Record that the collector is alive."""
-    CollectorHeartbeat.objects.update_or_create(pk=1, defaults={"last_alive": timezone.now()})
+    """Record that the collector is alive and keep the host device fresh."""
+    now = timezone.now()
+    CollectorHeartbeat.objects.update_or_create(pk=1, defaults={"last_alive": now})
+    sync_host_device(now)
 
 
 def report_collector_error(detail: str) -> None:
@@ -229,6 +236,7 @@ def record_start() -> None:
     """Record that the collector has just started (see health.py)."""
     now = timezone.now()
     CollectorHeartbeat.objects.update_or_create(pk=1, defaults={"last_alive": now, "started": now})
+    sync_host_device(now)
 
 
 def run(stop: threading.Event, scheduler: Scheduler | None = None) -> None:
