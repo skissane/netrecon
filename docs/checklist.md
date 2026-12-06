@@ -38,3 +38,4 @@ Not failures: clients behind a mesh point are untested ([#41](https://github.com
 - [ ] **Health** shows `Source mld` OK; **Devices** shows `mld` sightings, unless its scan run says `skipped`.
 - [ ] **Devices** shows `ssh` banners and host key fingerprints for known SSH servers.
 - [ ] **Devices** identifies a known Tuya device as `tuya`, with its protocol version (check whether TCP 6668 probing disturbs any active local Tuya client such as Home Assistant).
+- [ ] **Cast** shows each Chromecast or Google Cast device with its current app, title and playback state (and clears the title once playback stops).

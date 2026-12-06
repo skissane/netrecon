@@ -18,9 +18,11 @@ from django.utils import timezone
 from django.views.decorators.http import require_POST
 
 from netrecon.collector import health
+from netrecon.collector.sources.cast import is_quiet_status
 from netrecon.inventory.addresses import address_sort_key
 from netrecon.inventory.models import (
     AddressSighting,
+    CastStatus,
     CollectorHeartbeat,
     Device,
     Event,
@@ -234,6 +236,111 @@ def now_page(request: HttpRequest) -> HttpResponse:
         "rendered_at_iso": format_utc_iso(now),
     }
     return TemplateResponse(request, "admin/now.html", context)
+
+
+@dataclass(frozen=True)
+class CastRow:
+    device_id: int
+    interface_mac: str
+    name: str
+    is_unnamed: bool
+    reachable: bool
+    is_active: bool
+    is_quiet: bool
+    app_name: str
+    player_state: str
+    player_state_label: str
+    title: str
+    subtitle: str
+    polled_at: datetime
+    polled_at_iso: str
+    freshness_label: str
+    last_reachable_at: datetime | None
+    last_reachable_at_iso: str
+    last_error: str
+
+
+def _cast_display_name(status: CastStatus) -> tuple[str, bool]:
+    device_name = status.interface.device.friendly_name.strip()
+    if device_name:
+        return device_name, False
+    for fact in getattr(status.interface, "cast_friendly_names", ()):
+        value = fact.value.strip()
+        if value:
+            return value, False
+    return "", True
+
+
+def cast_rows(now: datetime) -> tuple[list[CastRow], int]:
+    """Return ``(rows, ignored_count)`` for tracked Cast devices at ``now``."""
+    friendly_name_facts = Fact.objects.filter(key="friendly_name").order_by("-last_seen", "-pk")
+    statuses = (
+        CastStatus.objects.filter(interface__device__ignored=False)
+        .select_related("interface", "interface__device")
+        .prefetch_related(Prefetch("interface__facts", queryset=friendly_name_facts, to_attr="cast_friendly_names"))
+    )
+    rows: list[CastRow] = []
+    for status in statuses:
+        name, is_unnamed = _cast_display_name(status)
+        quiet = not status.reachable or is_quiet_status(status.app_id, status.app_name, status.player_state)
+        is_active = status.reachable and not quiet
+        is_quiet = status.reachable and quiet
+        state_label = "Unreachable" if not status.reachable else str(status.get_player_state_display())
+        rows.append(
+            CastRow(
+                device_id=status.interface.device_id,
+                interface_mac=status.interface.mac,
+                name=name,
+                is_unnamed=is_unnamed,
+                reachable=status.reachable,
+                is_active=is_active,
+                is_quiet=is_quiet,
+                app_name=status.app_name,
+                player_state=status.player_state,
+                player_state_label=state_label,
+                title=status.title,
+                subtitle=status.subtitle,
+                polled_at=status.polled_at,
+                polled_at_iso=format_utc_iso(status.polled_at),
+                freshness_label=f"{_format_duration(now - status.polled_at)} ago",
+                last_reachable_at=status.last_reachable_at,
+                last_reachable_at_iso=format_utc_iso(status.last_reachable_at) if status.last_reachable_at else "",
+                last_error=status.last_error,
+            )
+        )
+    rows.sort(
+        key=lambda row: (
+            0 if row.is_active else (1 if row.reachable else 2),
+            "\uffff" if row.is_unnamed else row.name.casefold(),
+            row.device_id,
+            row.interface_mac,
+        )
+    )
+    ignored_count = CastStatus.objects.filter(interface__device__ignored=True).count()
+    return rows, ignored_count
+
+
+def cast_page(request: HttpRequest) -> HttpResponse:
+    now = timezone.now()
+    heartbeat_row = CollectorHeartbeat.objects.filter(pk=1).first()
+    heartbeat = health.check_heartbeat(heartbeat_row, now)
+    rows, ignored_count = cast_rows(now)
+    active_count = sum(1 for row in rows if row.is_active)
+    unreachable_count = sum(1 for row in rows if not row.reachable)
+    context = {
+        **admin.site.each_context(request),
+        "title": "Cast",
+        "rows": rows,
+        "device_count": len(rows),
+        "active_count": active_count,
+        "unreachable_count": unreachable_count,
+        "ignored_count": ignored_count,
+        "heartbeat": heartbeat,
+        "refresh_seconds": round(settings.NETRECON_CAST_INTERVAL.total_seconds()),
+        "rendered_at": now,
+        "rendered_at_iso": format_utc_iso(now),
+    }
+    return TemplateResponse(request, "admin/cast.html", context)
 
 
 @dataclass(frozen=True)

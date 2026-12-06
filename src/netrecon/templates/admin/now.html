@@ -53,6 +53,7 @@
           <a href="?group=owner">Owner</a>
           | <strong aria-current="page">Category</strong>
         {% endif %}
+        · <a href="{% url 'cast' %}">Cast</a>
         · <a href="{% url 'admin:inventory_device_changelist' %}?online=yes">Device list</a>
       </div>
     </div>

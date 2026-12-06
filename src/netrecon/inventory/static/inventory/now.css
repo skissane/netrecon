@@ -79,3 +79,45 @@
 .events-pagination {
   margin-top: 12px;
 }
+
+.cast-row-active td {
+  background: var(--message-info-bg, var(--darkened-bg));
+}
+
+.cast-row-quiet {
+  color: var(--body-quiet-color);
+}
+
+.cast-row-unreachable {
+  color: var(--body-quiet-color);
+}
+
+.cast-title-active {
+  font-weight: 600;
+}
+
+.cast-badge {
+  display: inline-block;
+  padding: 2px 7px;
+  border-radius: 3px;
+  font-size: 0.85em;
+  font-weight: 600;
+  border: 1px solid var(--hairline-color);
+}
+
+.cast-badge-active {
+  background: var(--message-success-bg, var(--darkened-bg));
+  border-color: var(--border-color);
+  color: var(--body-fg);
+}
+
+.cast-badge-quiet {
+  background: var(--darkened-bg);
+  color: var(--body-quiet-color);
+}
+
+.cast-badge-unreachable {
+  background: var(--message-warning-bg, var(--darkened-bg));
+  border-color: var(--border-color);
+  color: var(--body-fg);
+}

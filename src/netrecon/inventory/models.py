@@ -277,3 +277,40 @@ class FingerbankState(models.Model):
     @override
     def __str__(self) -> str:
         return f"Fingerbank state ({self.last_status or 'idle'})"
+
+
+class CastStatus(models.Model):
+    """Current playback status of a Google Cast interface, overwritten on each poll.
+
+    No viewing history is kept: titles and subtitles are cleared whenever playback
+    stops or the device becomes unreachable.
+    """
+
+    class PlayerState(models.TextChoices):
+        PLAYING = "PLAYING", "Playing"
+        PAUSED = "PAUSED", "Paused"
+        BUFFERING = "BUFFERING", "Buffering"
+        IDLE = "IDLE", "Idle"
+        UNKNOWN = "UNKNOWN", "Unknown"
+
+    interface = models.OneToOneField(Interface, on_delete=models.CASCADE, related_name="cast_status")
+    reachable = models.BooleanField(default=True)
+    app_id = models.CharField(max_length=100, blank=True, default="")
+    app_name = models.CharField(max_length=200, blank=True, default="")
+    player_state = models.CharField(max_length=20, choices=PlayerState, default=PlayerState.UNKNOWN)
+    title = models.CharField(max_length=500, blank=True, default="")
+    subtitle = models.CharField(max_length=500, blank=True, default="")
+    polled_at = models.DateTimeField(db_index=True)
+    last_reachable_at = models.DateTimeField(null=True, blank=True)
+    last_error = models.CharField(max_length=300, blank=True, default="")
+
+    class Meta:
+        verbose_name_plural = "cast statuses"
+
+    @override
+    def __str__(self) -> str:
+        if not self.reachable:
+            return f"{self.interface} (unreachable)"
+        state = self.get_player_state_display()
+        app = self.app_name or "idle"
+        return f"{self.interface}: {app} ({state})"

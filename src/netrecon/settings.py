@@ -217,6 +217,7 @@ NETRECON_LOCKDOWND_INTERVAL = timedelta(seconds=_env_positive_int("NETRECON_LOCK
 NETRECON_MLD_INTERVAL = timedelta(seconds=_env_positive_int("NETRECON_MLD_INTERVAL_SECONDS", 900))
 NETRECON_SSH_INTERVAL = timedelta(seconds=_env_positive_int("NETRECON_SSH_INTERVAL_SECONDS", 1800))
 NETRECON_TUYA_INTERVAL = timedelta(seconds=_env_positive_int("NETRECON_TUYA_INTERVAL_SECONDS", 1800))
+NETRECON_CAST_INTERVAL = timedelta(seconds=_env_positive_int("NETRECON_CAST_INTERVAL_SECONDS", 60))
 NETRECON_FINGERBANK_INTERVAL = timedelta(seconds=_env_positive_int("NETRECON_FINGERBANK_INTERVAL_SECONDS", 900))
 
 # Optional Fingerbank API key file (settable from the Settings page) and hourly
