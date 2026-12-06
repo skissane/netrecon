@@ -240,6 +240,7 @@ def test_run_checks() -> None:
         "Source netbios",
         "Source rdns",
         "Source lockdownd",
+        "Source mld",
         "Source passive",
         "Collector errors",
         "Devices",
