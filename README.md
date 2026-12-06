@@ -39,7 +39,7 @@ sudo ./install/install.py
 
 It detects the LAN interface, its subnets and gateway, asks for the collector's address (or takes `--ip-range`), and checks that nothing answers ARP on it.
 Give a single address, which install.py stores as a /32, or a CIDR block, in which Docker gives the collector the first free address.
-Then it writes the settings to `/etc/opt/netrecon/netrecon.env`, copies `compose/compose.yaml` to `/opt/netrecon/`, creates the database directory `/var/opt/netrecon/db`, pulls the image built from the checkout's commit, and starts the `netrecon` systemd service.
+Then it writes the settings to `/etc/opt/netrecon/netrecon.env`, copies `compose/compose.yaml` to `/opt/netrecon/`, creates the database directory `/var/opt/netrecon/db`, installs `/usr/local/sbin/netrecon-upgrade`, pulls the image built from the checkout's commit, and starts the `netrecon` systemd service.
 On the first install it prints the `netadmin` user's initial password, once: change it after you first log in.
 `sudo ./install/install.py --dry-run` prints the settings it would write and changes nothing, and `--help` lists the other options.
 
@@ -55,10 +55,11 @@ install.py keeps the three newest netrecon images and removes older ones.
 ## Upgrading
 
 ```bash
-git pull
-sudo ./install/install.py
+sudo netrecon-upgrade
 ```
 
+This pulls `master` (`git pull --ff-only`) as the checkout's owner, refusing if the working tree is dirty or on another branch, and then runs the new checkout's `install/install.py`.
+It passes any other options, such as `--build`, `--image` or `--reconfigure`, to `install.py`; `--dry-run` skips the pull too.
 The settings in `/etc/opt/netrecon/netrecon.env` are kept, except that the image becomes the new commit's, and any setting a newer version needs is added.
 To detect the network again and generate the collector's addresses afresh, add `--reconfigure`.
 If nothing has changed, the service is left running as it is.
@@ -80,7 +81,7 @@ Setting `NETRECON_IMAGE` in `/etc/opt/netrecon/netrecon.env` back to the previou
 sudo ./install/install.py --uninstall
 ```
 
-This stops and removes the service and `/opt/netrecon`, but keeps the settings, the database and the images.
+This stops and removes the service, `/opt/netrecon` and `/usr/local/sbin/netrecon-upgrade`, but keeps the settings, the database and the images.
 `--uninstall --purge` deletes the settings and the database (`/etc/opt/netrecon` and `/var/opt/netrecon`) too, after asking.
 
 ## Development

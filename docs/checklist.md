@@ -15,7 +15,7 @@ Write down anything surprising in `docs/`, without addresses, MACs, hostnames or
 - [ ] **Devices** lists devices you recognise; give a few a name.
 - [ ] From another machine on the LAN, the web port can't be reached on the host's address or the collector's.
 - [ ] Reboot the host: `--check` passes again, and the names are still there.
-- [ ] Upgrade (`git pull`, then `sudo ./install/install.py`): `--check` passes again.
+- [ ] Upgrade (`sudo netrecon-upgrade`): `--check` passes again.
 
 ## Phase 2
 
