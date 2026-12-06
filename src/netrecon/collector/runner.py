@@ -19,7 +19,7 @@ from django.utils import timezone
 
 from netrecon.collector import events, ingest, lan
 from netrecon.collector.scheduler import Job, Scheduler
-from netrecon.collector.sources import arp_scan, ipv6_sweep, mdns, neigh
+from netrecon.collector.sources import arp_scan, ipv6_sweep, mdns, neigh, ssdp
 from netrecon.collector.tools import ToolError
 from netrecon.inventory.addresses import IPAddress, Scope, address_scope
 from netrecon.inventory.models import CollectorHeartbeat, ScanRun, online_since
@@ -39,6 +39,10 @@ IPV6_SWEEP_TIMEOUT = 30.0
 # How long active mDNS discovery may take (service-type query, browse window,
 # instance resolution, and the neighbour table).
 MDNS_TIMEOUT = 60.0
+
+# How long active SSDP/UPnP discovery may take (M-SEARCH window, bounded
+# description XML fetches, and the neighbour table).
+SSDP_TIMEOUT = 60.0
 
 
 # The collector's own MAC, once a job has found the LAN interface. It is kept
@@ -210,13 +214,33 @@ def mdns_job() -> Job:
     return Job(name=mdns.SOURCE, interval=interval.total_seconds(), timeout=MDNS_TIMEOUT, run=run)
 
 
+def ssdp_job() -> Job:
+    """Send SSDP M-SEARCH queries on the LAN and fetch UPnP device descriptions."""
+    interval = settings.NETRECON_SSDP_INTERVAL
+    gap = interval * settings.NETRECON_GAP_INTERVALS
+
+    def run(timeout: float) -> bool:
+        interface = find_lan_interface()
+        if interface is None:
+            return False
+        result = scan(ssdp.SOURCE, interface, gap, lambda _name: ssdp.run(interface, timeout=timeout), parse)
+        return result.status == ScanRun.Status.OK
+
+    def parse(text: str, seen: datetime) -> list[ingest.Observation]:
+        # Fall back to addresses other sources saw recently if a device replied
+        # without an XML fetch or expired from the neighbour table.
+        return ssdp.parse(text, seen, ingest.recent_macs(online_since(seen)))
+
+    return Job(name=ssdp.SOURCE, interval=interval.total_seconds(), timeout=SSDP_TIMEOUT, run=run)
+
+
 def jobs() -> list[Job]:
     """The jobs to run. Each new source adds a job here, with its interval
     from settings."""
     if not settings.NETRECON_LAN_SUBNETS:
         logger.warning("Neither NETRECON_LAN_SUBNET nor NETRECON_LAN_SUBNET6 is set, so there's nothing to discover")
         return []
-    return [neigh_job(), arp_scan_job(), ipv6_sweep_job(), mdns_job()]
+    return [neigh_job(), arp_scan_job(), ipv6_sweep_job(), mdns_job(), ssdp_job()]
 
 
 def run_once() -> None:

@@ -1,0 +1,46 @@
+{
+  "responses": [
+    {
+      "address": "192.0.2.1",
+      "raw": "HTTP/1.1 200 OK\r\nCACHE-CONTROL: max-age=1800\r\nLOCATION: http://192.0.2.1:5000/rootDesc.xml\r\nSERVER: Linux/5.15 UPnP/1.1 MiniUPnPd/2.3\r\nST: upnp:rootdevice\r\nUSN: uuid:00000000-0000-0000-0000-000000000001::upnp:rootdevice\r\n\r\n"
+    },
+    {
+      "address": "192.0.2.20",
+      "raw": "HTTP/1.1 200 OK\r\nLOCATION: http://192.0.2.20:8080/description.xml\r\nST: upnp:rootdevice\r\nUSN: uuid:00000000-0000-0000-0000-000000000014::upnp:rootdevice\r\n\r\n"
+    },
+    {
+      "address": "192.0.2.20",
+      "raw": "HTTP/1.1 200 OK\r\nlocation: http://192.0.2.20:8080/description.xml\r\nst: urn:schemas-upnp-org:device:MediaRenderer:1\r\nusn: uuid:00000000-0000-0000-0000-000000000014::urn:schemas-upnp-org:device:MediaRenderer:1\r\n\r\n"
+    },
+    {
+      "address": "fe80::14",
+      "raw": "HTTP/1.1 200 OK\r\nLOCATION: http://192.0.2.20:8080/description.xml\r\nST: upnp:rootdevice\r\n\r\n"
+    },
+    {
+      "address": "192.0.2.25",
+      "raw": "HTTP/1.1 200 OK\r\nLOCATION: http://192.0.2.25:8008/ssdp/device-desc.xml\r\nST: urn:dial-multiscreen-org:service:dial:1\r\nUSN: uuid:00000000-0000-0000-0000-000000000019::urn:dial-multiscreen-org:service:dial:1\r\n\r\n"
+    },
+    {
+      "address": "2001:db8:0:1::30",
+      "raw": "HTTP/1.1 200 OK\r\nLOCATION: http://[2001:db8:0:1::30]:49152/desc.xml\r\nST: upnp:rootdevice\r\n\r\n"
+    },
+    {
+      "address": "192.0.2.99",
+      "raw": "HTTP/1.1 200 OK\r\nLOCATION: http://192.0.2.99:8080/desc.xml\r\nST: upnp:rootdevice\r\n\r\n"
+    }
+  ],
+  "descriptions": {
+    "http://192.0.2.1:5000/rootDesc.xml": "<?xml version=\"1.0\"?>\n<root xmlns=\"urn:schemas-upnp-org:device-1-0\">\n  <device>\n    <deviceType>urn:schemas-upnp-org:device:InternetGatewayDevice:1</deviceType>\n    <friendlyName>Example Gateway</friendlyName>\n    <manufacturer>Example Networks</manufacturer>\n    <modelName>EdgeRouter</modelName>\n    <modelNumber>ER-X</modelNumber>\n    <deviceList>\n      <device>\n        <deviceType>urn:schemas-upnp-org:device:WANDevice:1</deviceType>\n        <friendlyName>WANDevice</friendlyName>\n        <modelName>SubModel</modelName>\n      </device>\n    </deviceList>\n  </device>\n</root>\n",
+    "http://192.0.2.20:8080/description.xml": "<?xml version=\"1.0\" encoding=\"utf-8\"?>\n<root xmlns=\"urn:schemas-upnp-org:device-1-0\">\n  <device>\n    <friendlyName>Living Room TV</friendlyName>\n    <manufacturer>Example Electronics</manufacturer>\n    <modelName>OLED55</modelName>\n    <modelNumber>OLED55-2026</modelNumber>\n  </device>\n</root>\n",
+    "http://192.0.2.25:8008/ssdp/device-desc.xml": "<?xml version=\"1.0\"?>\n<root xmlns=\"urn:schemas-upnp-org:device-1-0\">\n  <device>\n    <friendlyName>Lounge Cast</friendlyName>\n    <manufacturer>Example Inc.</manufacturer>\n    <modelName>Cast Dongle</modelName>\n  </device>\n</root>\n",
+    "http://192.0.2.99:8080/desc.xml": "<?xml version=\"1.0\"?>\n<root xmlns=\"urn:schemas-upnp-org:device-1-0\">\n  <device>\n    <friendlyName>Unmapped Media Box</friendlyName>\n    <manufacturer>Example Media</manufacturer>\n    <modelName>StreamBox</modelName>\n  </device>\n</root>\n"
+  },
+  "neighbours": [
+    {"dst": "192.0.2.1", "lladdr": "02:00:5e:00:00:01", "state": ["REACHABLE"]},
+    {"dst": "192.0.2.20", "lladdr": "02:00:5e:00:00:14", "state": ["REACHABLE"]},
+    {"dst": "fe80::14", "lladdr": "02:00:5e:00:00:14", "state": ["STALE"]},
+    {"dst": "192.0.2.25", "lladdr": "02:00:5e:00:00:19", "state": ["REACHABLE"]},
+    {"dst": "2001:db8:0:1::30", "lladdr": "02:00:5e:00:00:1e", "state": ["REACHABLE"]},
+    {"dst": "192.0.2.99", "state": ["INCOMPLETE"]}
+  ]
+}
