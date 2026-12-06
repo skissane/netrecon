@@ -24,7 +24,7 @@ from django.utils import timezone
 
 from netrecon.collector import oui, runner
 from netrecon.collector.scheduler import OVERRUN_GRACE, Job
-from netrecon.collector.sources import arp_scan, ipv6_sweep, mdns, neigh, ssdp
+from netrecon.collector.sources import arp_scan, ipv6_sweep, mdns, neigh, ssdp, wsd
 from netrecon.core.management.commands.ensure_superuser import DEFAULT_USERNAME
 from netrecon.inventory.models import AddressSighting, CollectorHeartbeat, Device, Event, Interface, ScanRun
 
@@ -69,6 +69,7 @@ def sources() -> list[Source]:
         Source(ipv6_sweep.SOURCE, settings.NETRECON_IPV6_SWEEP_INTERVAL, timedelta(seconds=runner.IPV6_SWEEP_TIMEOUT)),
         Source(mdns.SOURCE, settings.NETRECON_MDNS_INTERVAL, timedelta(seconds=runner.MDNS_TIMEOUT)),
         Source(ssdp.SOURCE, settings.NETRECON_SSDP_INTERVAL, timedelta(seconds=runner.SSDP_TIMEOUT)),
+        Source(wsd.SOURCE, settings.NETRECON_WSD_INTERVAL, timedelta(seconds=runner.WSD_TIMEOUT)),
     ]
 
 
