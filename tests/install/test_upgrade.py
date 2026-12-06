@@ -126,10 +126,12 @@ def test_pulls_new_commits_and_forwards_args(tmp_path: Path) -> None:
     assert system.installer_calls == [(tmp_path / "install" / "install.py", ["--build"])]
 
     system = FakeSystem()
-    status, stdout, stderr = run_main(system, tmp_path, "--image=ghcr.io/skissane/netrecon:sha-1234")
+    status, stdout, stderr = run_main(
+        system, tmp_path, "--image", "ghcr.io/skissane/netrecon:sha-1234", "--reconfigure"
+    )
     assert (status, stdout, stderr) == (0, "", "")
     assert system.installer_calls == [
-        (tmp_path / "install" / "install.py", ["--image=ghcr.io/skissane/netrecon:sha-1234"])
+        (tmp_path / "install" / "install.py", ["--image", "ghcr.io/skissane/netrecon:sha-1234", "--reconfigure"])
     ]
 
 
@@ -164,18 +166,22 @@ def test_refusals(tmp_path: Path, system: FakeSystem, message: str) -> None:
     assert system.installer_calls == []
 
 
-def test_image_and_build_conflict() -> None:
-    with contextlib.redirect_stderr(io.StringIO()), pytest.raises(SystemExit):
-        upgrade.parse_args(["--image=x", "--build"])
+def test_parse_args_keeps_install_py_options() -> None:
+    args, rest = upgrade.parse_args(["--build", "--dry-run", "--public-hosts=a.example"])
+    assert args.dry_run
+    assert rest == ["--build", "--public-hosts=a.example"]
 
 
 # --- Owner resolution and real System -----------------------------------------------------------------------------
 
 
 def test_resolve_owner(tmp_path: Path) -> None:
-    owner = upgrade.resolve_owner(tmp_path)
-    assert owner.uid == tmp_path.stat().st_uid
-    assert owner.uid != 0
+    # Any non-root account, so the test doesn't depend on who runs it.
+    uid = next(entry.pw_uid for entry in pwd.getpwall() if entry.pw_uid != 0)
+    with mock.patch.object(Path, "stat", return_value=mock.MagicMock(st_uid=uid)):
+        owner = upgrade.resolve_owner(tmp_path)
+        assert upgrade.System().checkout_owner(tmp_path) == owner
+    assert owner.uid == uid
     assert owner.name
     assert owner.home
     assert owner.gid in owner.extra_groups
@@ -188,7 +194,10 @@ def test_resolve_owner(tmp_path: Path) -> None:
         with pytest.raises(upgrade.UpgradeError, match="owned by root"):
             upgrade.resolve_owner(tmp_path)
 
-    with mock.patch.object(pwd, "getpwuid", side_effect=KeyError(99999)):
+    with (
+        mock.patch.object(Path, "stat", return_value=mock.MagicMock(st_uid=uid)),
+        mock.patch.object(pwd, "getpwuid", side_effect=KeyError(uid)),
+    ):
         with pytest.raises(upgrade.UpgradeError, match="no passwd entry"):
             upgrade.resolve_owner(tmp_path)
 
@@ -211,6 +220,8 @@ def test_system_run_git_drops_privileges_when_root(tmp_path: Path) -> None:
     assert kwargs["env"]["HOME"] == OWNER.home
     assert kwargs["env"]["USER"] == OWNER.name
     assert kwargs["env"]["LOGNAME"] == OWNER.name
+    assert kwargs["env"]["GIT_TERMINAL_PROMPT"] == "0"
+    assert kwargs["stdin"] == subprocess.DEVNULL
 
 
 def test_system_run_git_without_root_omits_privilege_drop(tmp_path: Path) -> None:
@@ -222,12 +233,12 @@ def test_system_run_git_without_root_omits_privilege_drop(tmp_path: Path) -> Non
     ):
         output = system.run_git(tmp_path, ["branch", "--show-current"], OWNER)
     assert output == "master\n"
-    run.assert_called_once_with(
-        ["git", "-C", str(tmp_path), "branch", "--show-current"],
-        capture_output=True,
-        text=True,
-        timeout=300,
-    )
+    run.assert_called_once()
+    args, kwargs = run.call_args
+    assert args == (["git", "-C", str(tmp_path), "branch", "--show-current"],)
+    assert "user" not in kwargs
+    assert kwargs["env"]["GIT_TERMINAL_PROMPT"] == "0"
+    assert kwargs["stdin"] == subprocess.DEVNULL
 
 
 def test_system_run_git_errors(tmp_path: Path) -> None:
@@ -280,8 +291,8 @@ def test_runs_on_the_hosts_python() -> None:
     script = Path(upgrade.__file__)
     assert os.access(script, os.X_OK)
     result = subprocess.run([sys.executable, "-I", str(script), "--help"], capture_output=True, text=True, check=True)
-    for flag in ("--dry-run", "--build", "--image"):
-        assert flag in result.stdout
+    assert "--dry-run" in result.stdout
+    assert "install.py options" in result.stdout
 
 
 # --- Real git integration tests -----------------------------------------------------------------------------------
@@ -309,6 +320,12 @@ class RealGitSystem(upgrade.System):
     @override
     def is_root(self) -> bool:
         return not self._in_git
+
+    @override
+    def checkout_owner(self, repo_dir: Path) -> upgrade.Owner:
+        # Whoever runs the tests, even root, owns tmp_path.
+        entry = pwd.getpwuid(os.getuid())
+        return upgrade.Owner(entry.pw_uid, entry.pw_gid, entry.pw_name, entry.pw_dir, ())
 
     @override
     def run_git(

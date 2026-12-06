@@ -4,7 +4,7 @@
 Installed as ``/usr/local/sbin/netrecon-upgrade`` by ``install/install.py``.
 It checks that the checkout is clean and on ``master``, runs ``git pull --ff-only``
 as the checkout's non-root owner so ``.git`` stays user-owned, and then runs the
-newly pulled ``install/install.py`` with any forwarded arguments.
+newly pulled ``install/install.py``, passing it every other argument.
 
 It uses only the standard library and runs on the host's own Python, so it must
 keep working on Python 3.12 (Ubuntu 24.04's): ruff checks it against 3.12.
@@ -72,14 +72,14 @@ class System:
     def run_git(self, repo_dir: Path, git_args: Sequence[str], owner: Owner, *, timeout: float = 300) -> str:
         """Run git against ``repo_dir`` as ``owner`` (dropping privileges when root)."""
         command = ["git", "-C", str(repo_dir), *git_args]
+        # Fail rather than wait for credentials nobody will type.
+        env = {**os.environ, "GIT_TERMINAL_PROMPT": "0"}
         try:
             if self.is_root():
-                env = os.environ.copy()
-                env["HOME"] = owner.home
-                env["USER"] = owner.name
-                env["LOGNAME"] = owner.name
+                env.update(HOME=owner.home, USER=owner.name, LOGNAME=owner.name)
                 result = subprocess.run(
                     command,
+                    stdin=subprocess.DEVNULL,
                     capture_output=True,
                     text=True,
                     timeout=timeout,
@@ -89,7 +89,9 @@ class System:
                     env=env,
                 )
             else:
-                result = subprocess.run(command, capture_output=True, text=True, timeout=timeout)
+                result = subprocess.run(
+                    command, stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=timeout, env=env
+                )
         except FileNotFoundError:
             raise UpgradeError("git: command not found") from None
         except subprocess.TimeoutExpired:
@@ -107,39 +109,23 @@ class System:
         print(message, flush=True)
 
 
-def parse_args(argv: Sequence[str]) -> argparse.Namespace:
+def parse_args(argv: Sequence[str]) -> tuple[argparse.Namespace, list[str]]:
+    """Return upgrade.py's own options and the rest, which go to ``install.py`` unchanged."""
     parser = argparse.ArgumentParser(
         prog="netrecon-upgrade",
-        description="Pull the latest netrecon checkout on master and run install.py.",
+        usage="%(prog)s [--dry-run] [install.py options]",
+        description="Pull master and run install.py. Other options go to install.py.",
     )
-    parser.add_argument(
-        "--dry-run",
-        action="store_true",
-        help="check git state and run install.py --dry-run without pulling or changing anything",
-    )
-    image = parser.add_mutually_exclusive_group()
-    image.add_argument("--image", help="pass --image to install.py to run a specific image")
-    image.add_argument(
-        "--build",
-        action="store_true",
-        help="pass --build to install.py to build the image from the checkout",
-    )
-    return parser.parse_args(argv)
+    parser.add_argument("--dry-run", action="store_true", help="don't pull; run install.py --dry-run")
+    return parser.parse_known_args(argv)
 
 
-def installer_args(args: argparse.Namespace) -> list[str]:
-    """The flags to forward to ``install/install.py``."""
-    forwarded: list[str] = []
-    if args.dry_run:
-        forwarded.append("--dry-run")
-    if args.build:
-        forwarded.append("--build")
-    if args.image:
-        forwarded.append(f"--image={args.image}")
-    return forwarded
+def installer_args(args: argparse.Namespace, rest: Sequence[str]) -> list[str]:
+    """The arguments to pass to ``install/install.py``."""
+    return [*(["--dry-run"] if args.dry_run else []), *rest]
 
 
-def upgrade(args: argparse.Namespace, system: System, repo_dir: Path) -> int:
+def upgrade(args: argparse.Namespace, rest: Sequence[str], system: System, repo_dir: Path) -> int:
     """Validate git state, fast-forward master as the checkout's owner, and run ``install.py``."""
     if not args.dry_run and not system.is_root():
         raise UpgradeError("must be run as root (use sudo)")
@@ -158,7 +144,7 @@ def upgrade(args: argparse.Namespace, system: System, repo_dir: Path) -> int:
         after = system.run_git(repo_dir, ["rev-parse", "HEAD"], owner).strip()
         if after != before and output.strip():
             system.say(output.rstrip("\n"))
-    return system.run_installer(repo_dir / "install" / "install.py", installer_args(args))
+    return system.run_installer(repo_dir / "install" / "install.py", installer_args(args, rest))
 
 
 def main(
@@ -166,9 +152,9 @@ def main(
     system: System | None = None,
     repo_dir: Path | None = None,
 ) -> int:
-    args = parse_args(sys.argv[1:] if argv is None else argv)
+    args, rest = parse_args(sys.argv[1:] if argv is None else argv)
     try:
-        return upgrade(args, system or System(), repo_dir or REPO_DIR)
+        return upgrade(args, rest, system or System(), repo_dir or REPO_DIR)
     except UpgradeError as error:
         print(f"netrecon-upgrade: error: {error}", file=sys.stderr)
         return 1

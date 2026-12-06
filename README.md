@@ -59,9 +59,9 @@ sudo netrecon-upgrade
 ```
 
 This pulls `master` (`git pull --ff-only`) as the checkout's owner, refusing if the working tree is dirty or on another branch, and then runs the new checkout's `install/install.py`.
-It forwards `--dry-run`, `--build` and `--image` to `install.py`.
+It passes any other options, such as `--build`, `--image` or `--reconfigure`, to `install.py`; `--dry-run` skips the pull too.
 The settings in `/etc/opt/netrecon/netrecon.env` are kept, except that the image becomes the new commit's, and any setting a newer version needs is added.
-To detect the network again and generate the collector's addresses afresh, run `git pull && sudo ./install/install.py --reconfigure`.
+To detect the network again and generate the collector's addresses afresh, add `--reconfigure`.
 If nothing has changed, the service is left running as it is.
 
 ## Rolling back an upgrade
