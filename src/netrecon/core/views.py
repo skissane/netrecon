@@ -1,0 +1,65 @@
+"""The admin's Settings page, showing the settings this install runs with, read-only."""
+
+from collections.abc import Iterable
+from datetime import timedelta
+
+from django.conf import settings
+from django.contrib import admin
+from django.http import HttpRequest, HttpResponse
+from django.template.response import TemplateResponse
+
+
+def _show(value: object) -> str:
+    """A setting's value as text: lists comma-separated, durations in seconds, unset as empty."""
+    match value:
+        case None:
+            return ""
+        case bool():
+            return "1" if value else "0"
+        case timedelta():
+            return str(int(value.total_seconds()))
+        case str():
+            return value
+        case tuple() | list() | set() | frozenset():
+            items: Iterable[object] = sorted(value, key=str) if isinstance(value, (set, frozenset)) else value
+            return ", ".join(_show(item) for item in items)
+        case _:
+            return str(value)
+
+
+def settings_rows() -> list[tuple[str, str]]:
+    """Each setting's name and value. The environment variables' names where they set it directly
+    (durations in the units their variables take), Django's where it's derived from them."""
+    database = settings.DATABASES["default"]["NAME"]
+    return [
+        ("NETRECON_COMMIT_ID", settings.NETRECON_COMMIT_ID),
+        ("NETRECON_DEBUG", _show(settings.DEBUG)),
+        ("NETRECON_TIME_ZONE", settings.TIME_ZONE),
+        ("NETRECON_DATA_DIR", _show(settings.NETRECON_DATA_DIR)),
+        ("NETRECON_DB_PATH", _show(database)),
+        ("NETRECON_PUBLIC_HOSTS", _show(settings.NETRECON_PUBLIC_HOSTS)),
+        ("ALLOWED_HOSTS", _show(settings.ALLOWED_HOSTS)),
+        ("CSRF_TRUSTED_ORIGINS", _show(settings.CSRF_TRUSTED_ORIGINS)),
+        ("SECURE_PROXY_SSL_HEADER", _show(settings.SECURE_PROXY_SSL_HEADER)),
+        ("NETRECON_LAN_SUBNET, NETRECON_LAN_SUBNET6", _show(settings.NETRECON_LAN_SUBNETS)),
+        ("NETRECON_LAN_IP6", _show(settings.NETRECON_LAN_IP6)),
+        ("NETRECON_HOST_MACS", _show(settings.NETRECON_HOST_MACS)),
+        ("NETRECON_ONLINE_WINDOW_MINUTES", str(int(settings.NETRECON_ONLINE_WINDOW.total_seconds()) // 60)),
+        ("NETRECON_NEIGH_INTERVAL_SECONDS", _show(settings.NETRECON_NEIGH_INTERVAL)),
+        ("NETRECON_ARP_SCAN_INTERVAL_SECONDS", _show(settings.NETRECON_ARP_SCAN_INTERVAL)),
+        ("NETRECON_IPV6_SWEEP_INTERVAL_SECONDS", _show(settings.NETRECON_IPV6_SWEEP_INTERVAL)),
+        ("NETRECON_MDNS_INTERVAL_SECONDS", _show(settings.NETRECON_MDNS_INTERVAL)),
+        ("NETRECON_GAP_INTERVALS", _show(settings.NETRECON_GAP_INTERVALS)),
+        ("NETRECON_OUI_FILE", _show(settings.NETRECON_OUI_FILE)),
+    ]
+
+
+def settings_page(request: HttpRequest) -> HttpResponse:
+    context = {
+        **admin.site.each_context(request),
+        "title": "Settings",
+        "rows": settings_rows(),
+        # How this request reached Django, to check a proxy's Host and X-Forwarded-Proto headers.
+        "request_url": request.build_absolute_uri("/"),
+    }
+    return TemplateResponse(request, "admin/settings.html", context)

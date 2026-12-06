@@ -8,6 +8,7 @@ Nothing here may default to anything specific to a real network (see AGENTS.md).
 
 import ipaddress
 import os
+import re
 import secrets
 from datetime import timedelta
 from pathlib import Path
@@ -101,9 +102,30 @@ SECRET_KEY = _secret_key(_env_path("NETRECON_SECRET_KEY_FILE") or NETRECON_DATA_
 # On for local development; the Docker image turns it off.
 DEBUG = _env_bool("NETRECON_DEBUG", True)
 
-# The UI is only ever reached on the host's loopback address, through an SSH
-# tunnel, so these defaults suit every install.
-ALLOWED_HOSTS = _env_list("NETRECON_ALLOWED_HOSTS") or ["localhost", "127.0.0.1", "[::1]"]
+# Hostnames such as netrecon.example.com at which an HTTPS reverse proxy (such
+# as Cloudflare Tunnel) also serves the UI. Bare names: no scheme, port or path.
+_HOSTNAME = re.compile(r"[A-Za-z0-9]([A-Za-z0-9-]*[A-Za-z0-9])?(\.[A-Za-z0-9]([A-Za-z0-9-]*[A-Za-z0-9])?)*")
+
+
+def _env_hostnames(name: str) -> list[str]:
+    hosts = _env_list(name)
+    for host in hosts:
+        if not _HOSTNAME.fullmatch(host):
+            raise ImproperlyConfigured(f"{name} must be hostnames such as netrecon.example.com, not {host!r}.")
+    return [host.lower() for host in hosts]
+
+
+NETRECON_PUBLIC_HOSTS = _env_hostnames("NETRECON_PUBLIC_HOSTS")
+
+# The UI is published on the host's loopback address only, so it's reached
+# there (directly or through an SSH tunnel) or through the proxy.
+ALLOWED_HOSTS = ["localhost", "127.0.0.1", "[::1]", *NETRECON_PUBLIC_HOSTS]
+# The proxy terminates HTTPS, so a login form posted through it has an https
+# origin, which doesn't match the plain-HTTP request Django sees unless the
+# proxy's X-Forwarded-Proto header says it came over HTTPS. Only the proxy (or
+# something else on the host) can reach the published port to send it.
+CSRF_TRUSTED_ORIGINS = [f"https://{host}" for host in NETRECON_PUBLIC_HOSTS]
+SECURE_PROXY_SSL_HEADER = ("HTTP_X_FORWARDED_PROTO", "https") if NETRECON_PUBLIC_HOSTS else None
 
 # The commit the image was built from, shown in the admin header.
 NETRECON_COMMIT_ID = os.environ.get("NETRECON_COMMIT_ID", "").strip()
