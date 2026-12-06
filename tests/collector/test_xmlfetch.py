@@ -1,0 +1,190 @@
+import contextlib
+import http.server
+import ipaddress
+import socket
+import threading
+import time
+from collections.abc import Iterator
+from typing import override
+
+import pytest
+
+from netrecon.collector import xmlfetch
+
+
+def test_parse_xml() -> None:
+    root = xmlfetch.parse_xml(b'<root xmlns="urn:example"><a>1</a></root>')
+    assert root is not None
+    assert xmlfetch.local_name(root.tag) == "root"
+    assert xmlfetch.parse_xml("") is None
+    assert xmlfetch.parse_xml("<root>") is None
+
+
+def test_parse_xml_rejects_oversized(caplog: pytest.LogCaptureFixture) -> None:
+    oversized = "<root>" + ("A" * xmlfetch.MAX_XML_BYTES) + "</root>"
+    assert xmlfetch.parse_xml(oversized) is None
+    assert "exceeds" in caplog.text
+
+
+@pytest.mark.parametrize(
+    "payload",
+    [
+        '<?xml version="1.0"?><!DOCTYPE foo [<!ENTITY xxe SYSTEM "file:///etc/passwd">]>'
+        "<root><device><friendlyName>&xxe;</friendlyName></device></root>",
+        '<?xml version="1.0"?><!DOCTYPE lolz [<!ENTITY lol "lol"><!ENTITY lol2 "&lol;&lol;">]>'
+        "<root><device><friendlyName>&lol2;</friendlyName></device></root>",
+    ],
+)
+def test_parse_xml_rejects_dtd_and_entities(payload: str, caplog: pytest.LogCaptureFixture) -> None:
+    assert xmlfetch.parse_xml(payload) is None
+    assert "DTD or entity declaration" in caplog.text
+
+
+@pytest.mark.parametrize(
+    ("url", "expected"),
+    [
+        ("http://192.0.2.20:8008/ssdp/device-desc.xml", "http://192.0.2.20:8008/ssdp/device-desc.xml"),
+        ("  http://[2001:db8:0:1::30]:49152/desc.xml  ", "http://[2001:db8:0:1::30]:49152/desc.xml"),
+        ("http://[fe80::14]:8080/desc.xml", "http://[fe80::14]:8080/desc.xml"),
+        ("http://169.254.1.2:8080/desc.xml", "http://169.254.1.2:8080/desc.xml"),
+        # Rejected schemes, hostnames, and non-LAN/special IPs.
+        ("https://192.0.2.20:8443/desc.xml", None),
+        ("file:///etc/passwd", None),
+        ("http://device.local:8080/desc.xml", None),
+        ("http://127.0.0.1:8000/desc.xml", None),
+        ("http://[::1]:8000/desc.xml", None),
+        ("http://239.255.255.250:1900/desc.xml", None),
+        ("http://0.0.0.0:8080/desc.xml", None),
+        ("http://198.51.100.10:8080/desc.xml", None),
+        ("http://user:pass@192.0.2.20:8080/desc.xml", None),
+        ("http://192.0.2.20:99999/desc.xml", None),
+        ("", None),
+    ],
+)
+def test_validate_url(url: str, expected: str | None) -> None:
+    allowed = (ipaddress.ip_network("192.0.2.0/24"), ipaddress.ip_network("2001:db8:0:1::/64"))
+    assert xmlfetch.validate_url(url, allowed) == expected
+
+
+@contextlib.contextmanager
+def _http_server(handler_cls: type[http.server.BaseHTTPRequestHandler]) -> Iterator[str]:
+    server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), handler_cls)
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    try:
+        yield f"http://127.0.0.1:{server.server_port}"
+    finally:
+        server.shutdown()
+        server.server_close()
+        thread.join(timeout=5)
+
+
+def test_fetch_bounds() -> None:
+    release_slow = threading.Event()
+
+    class Handler(http.server.BaseHTTPRequestHandler):
+        @override
+        def log_message(self, format: str, *args: object) -> None:
+            pass
+
+        def do_GET(self) -> None:
+            if self.path == "/ok.xml":
+                body = b"<root><device><friendlyName>OK</friendlyName></device></root>"
+                self.send_response(200)
+                self.send_header("Content-Type", "application/xml; charset=utf-8")
+                self.send_header("Content-Length", str(len(body)))
+                self.end_headers()
+                self.wfile.write(body)
+            elif self.path == "/redirect":
+                self.send_response(302)
+                self.send_header("Location", "/ok.xml")
+                self.end_headers()
+            elif self.path == "/missing":
+                self.send_response(404)
+                self.end_headers()
+            elif self.path == "/too-large-header":
+                self.send_response(200)
+                self.send_header("Content-Length", "1024")
+                self.end_headers()
+            elif self.path == "/too-large-stream":
+                self.send_response(200)
+                self.end_headers()
+                self.wfile.write(b"x" * 200)
+            elif self.path == "/slow":
+                release_slow.wait(timeout=5)
+                try:
+                    self.send_response(200)
+                    self.end_headers()
+                except OSError:
+                    pass
+
+    try:
+        with _http_server(Handler) as base:
+            assert xmlfetch.fetch(f"{base}/ok.xml", timeout=5.0) == (
+                "<root><device><friendlyName>OK</friendlyName></device></root>"
+            )
+            assert xmlfetch.fetch(f"{base}/redirect", timeout=5.0) is None
+            assert xmlfetch.fetch(f"{base}/missing", timeout=5.0) is None
+            assert xmlfetch.fetch(f"{base}/too-large-header", timeout=5.0, max_bytes=100) is None
+            assert xmlfetch.fetch(f"{base}/too-large-stream", timeout=5.0, max_bytes=100) is None
+            assert xmlfetch.fetch(f"{base}/slow", timeout=0.1) is None
+            assert xmlfetch.fetch(f"{base}/ok.xml", timeout=0.0) is None
+    finally:
+        release_slow.set()
+
+
+def test_fetch_stops_a_trickling_device_at_the_deadline() -> None:
+    listener = socket.create_server(("127.0.0.1", 0))
+    stop = threading.Event()
+
+    def trickle() -> None:
+        conn, _ = listener.accept()
+        with conn:
+            conn.recv(4096)
+            conn.sendall(b"HTTP/1.1 200 OK\r\nContent-Type: text/xml\r\n\r\n")
+            while not stop.is_set():
+                try:
+                    conn.sendall(b"x")
+                except OSError:
+                    return
+                time.sleep(0.05)
+
+    thread = threading.Thread(target=trickle, daemon=True)
+    thread.start()
+    try:
+        started = time.monotonic()
+        assert xmlfetch.fetch(f"http://127.0.0.1:{listener.getsockname()[1]}/d.xml", timeout=0.5) is None
+        assert time.monotonic() - started < 2.0
+    finally:
+        stop.set()
+        thread.join(timeout=5)
+        listener.close()
+
+
+def test_fetch_post() -> None:
+    received: list[tuple[bytes, str]] = []
+
+    class Handler(http.server.BaseHTTPRequestHandler):
+        @override
+        def log_message(self, format: str, *args: object) -> None:
+            pass
+
+        def do_POST(self) -> None:
+            length = int(self.headers["Content-Length"])
+            received.append((self.rfile.read(length), self.headers["Content-Type"]))
+            body = b"<ok/>"
+            self.send_response(200)
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+
+    with _http_server(Handler) as base:
+        result = xmlfetch.fetch(
+            f"{base}/get",
+            timeout=5.0,
+            method="POST",
+            body=b"<req/>",
+            headers={"Content-Type": "application/soap+xml"},
+        )
+    assert result == "<ok/>"
+    assert received == [(b"<req/>", "application/soap+xml")]

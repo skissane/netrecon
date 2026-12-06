@@ -229,6 +229,7 @@ def test_run_checks() -> None:
         "Source arp-scan",
         "Source ipv6_sweep",
         "Source mdns",
+        "Source ssdp",
         "Collector errors",
         "Devices",
     ]
