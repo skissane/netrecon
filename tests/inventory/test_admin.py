@@ -79,6 +79,7 @@ def test_device_list(admin_client: Client, interface: Interface) -> None:
     make_interface("00:00:5e:00:00:02", first_seen=T0, vendor="Other").device
     content = admin_client.get(reverse("admin:inventory_device_changelist")).content.decode()
     assert "(unnamed) 02:00:5e:00:00:01" in content
+    assert f'href="{reverse("device_detail", args=[interface.device.pk])}"' in content
     assert "Example" in content
     # The addresses from the interface's latest online period, IPv4 first,
     # and not the one from two days ago.

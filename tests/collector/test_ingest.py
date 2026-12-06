@@ -228,3 +228,16 @@ def test_ingest_uses_configured_oui_file(settings: Settings) -> None:
         "00:00:5e:12:34:56": "Example MA-S Ltd",
         "02:00:5e:00:00:01": "",
     }
+
+
+def test_ingest_returns_deduplicated_interface_ids() -> None:
+    empty = ingest([], gap=GAP)
+    assert empty.interface_ids == frozenset()
+
+    result = ingest(
+        [obs(T0, mac=MAC, address="192.0.2.20"), obs(T0, mac=MAC, address="2001:db8:0:1::20"), obs(T0, mac=OTHER_MAC)],
+        gap=GAP,
+    )
+    expected = frozenset(Interface.objects.filter(mac__in=[MAC, OTHER_MAC]).values_list("pk", flat=True))
+    assert result.interface_ids == expected
+    assert len(result.interface_ids) == 2

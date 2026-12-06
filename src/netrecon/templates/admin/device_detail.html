@@ -1,0 +1,254 @@
+{% extends "admin/base_site.html" %}
+
+{% load static tz %}
+
+{% block extrahead %}
+  {{ block.super }}
+  <script src="{% static 'core/local_times.js' %}" defer></script>
+{% endblock extrahead %}
+{% block extrastyle %}
+  {{ block.super }}
+  <link rel="stylesheet" href="{% static 'inventory/device_detail.css' %}">
+{% endblock extrastyle %}
+{% block breadcrumbs %}
+  <div class="breadcrumbs">
+    <a href="{% url 'admin:index' %}">Home</a>
+    › <a href="{% url 'admin:inventory_device_changelist' %}">Devices</a>
+    › {{ display_name }}
+  </div>
+{% endblock breadcrumbs %}
+{% block content %}
+  <div id="content-main">
+    <section class="module dd-section dd-summary">
+      <div class="dd-summary-header">
+        <div class="dd-badges">
+          {% if is_online %}
+            <span class="dd-badge dd-badge-online">Online</span>
+          {% else %}
+            <span class="dd-badge dd-badge-offline">Offline</span>
+          {% endif %}
+          {% if device.ignored %}<span class="dd-badge dd-badge-ignored">Ignored</span>{% endif %}
+          <span class="dd-quiet" data-lt-local-only hidden>
+            Times in <span data-lt-time-zone></span>.
+          </span>
+        </div>
+        <div class="dd-actions">
+          <a class="button"
+             href="{% url 'admin:inventory_device_change' device.pk %}">Edit device</a>
+        </div>
+      </div>
+      <dl class="dd-meta-list">
+        <div>
+          <dt>Owner</dt>
+          <dd>
+            {{ device.owner|default:"—" }}
+          </dd>
+        </div>
+        <div>
+          <dt>Category</dt>
+          <dd>
+            {{ device.category|default:"—" }}
+          </dd>
+        </div>
+        <div>
+          <dt>First seen</dt>
+          <dd>
+            <time data-lt-local datetime="{{ first_seen_iso }}">{{ device.first_seen|utc|date:"Y-m-d H:i" }} UTC</time>
+          </dd>
+        </div>
+        <div>
+          <dt>Last seen</dt>
+          <dd>
+            <time data-lt-local datetime="{{ last_seen_iso }}">{{ device.last_seen|utc|date:"Y-m-d H:i" }} UTC</time>
+          </dd>
+        </div>
+      </dl>
+      {% if device.notes %}<p class="dd-notes">{{ device.notes }}</p>{% endif %}
+    </section>
+    <section class="module dd-section">
+      <h2>Interfaces ({{ interfaces|length }})</h2>
+      {% if interfaces %}
+        <table class="dd-table">
+          <thead>
+            <tr>
+              <th scope="col">MAC</th>
+              <th scope="col">Vendor</th>
+              <th scope="col">Randomised</th>
+              <th scope="col">First seen</th>
+              <th scope="col">Last seen</th>
+            </tr>
+          </thead>
+          <tbody>
+            {% for iface in interfaces %}
+              <tr>
+                <td class="dd-mono">
+                  <a href="{% url 'admin:inventory_interface_change' iface.id %}">{{ iface.mac }}</a>
+                  {% if iface.is_self %}<span class="dd-badge dd-badge-self">Self</span>{% endif %}
+                </td>
+                <td>{{ iface.vendor|default:"—" }}</td>
+                <td>
+                  {% if iface.locally_administered %}
+                    Yes
+                  {% else %}
+                    No
+                  {% endif %}
+                </td>
+                <td>
+                  <time data-lt-local
+                        datetime="{{ iface.first_seen_iso }}">{{ iface.first_seen|utc|date:"Y-m-d H:i" }} UTC</time>
+                </td>
+                <td>
+                  <time data-lt-local
+                        datetime="{{ iface.last_seen_iso }}">{{ iface.last_seen|utc|date:"Y-m-d H:i" }} UTC</time>
+                </td>
+              </tr>
+            {% endfor %}
+          </tbody>
+        </table>
+      {% else %}
+        <p class="dd-empty">No interfaces.</p>
+      {% endif %}
+    </section>
+    <section class="module dd-section">
+      <h2>Address sightings ({{ timeline.entries|length }})</h2>
+      {% if timeline.entries %}
+        <div class="dd-timeline-header">
+          <div class="dd-timeline-span">
+            <time data-lt-local
+                  datetime="{{ timeline.span_start_iso }}">{{ timeline.span_start|utc|date:"Y-m-d H:i" }} UTC</time>
+            –
+            <time data-lt-local
+                  datetime="{{ timeline.span_end_iso }}">{{ timeline.span_end|utc|date:"Y-m-d H:i" }} UTC</time>
+          </div>
+          <div class="dd-timeline-legend">
+            <span class="dd-legend-item"><span class="dd-swatch dd-family-4"></span> IPv4</span>
+            <span class="dd-legend-item"><span class="dd-swatch dd-family-6"></span> IPv6</span>
+          </div>
+        </div>
+        <div class="dd-timeline">
+          {% for entry in timeline.entries %}
+            <div class="dd-timeline-row">
+              <div class="dd-timeline-label">
+                <div class="dd-timeline-address">
+                  <span class="dd-mono">{{ entry.address }}</span>
+                  <span class="dd-badge dd-badge-family-{{ entry.family }}">IPv{{ entry.family }}</span>
+                  <span class="dd-badge">{{ entry.scope_label }}</span>
+                </div>
+                <div class="dd-quiet">
+                  {% if has_multiple_interfaces %}<span class="dd-mono">{{ entry.mac }}</span> ·{% endif %}
+                  {% if entry.sources %}{{ entry.sources|join:", " }} ·{% endif %}
+                  <time data-lt-local
+                        datetime="{{ entry.first_seen_iso }}">{{ entry.first_seen|utc|date:"Y-m-d H:i" }} UTC</time>
+                  –
+                  <time data-lt-local
+                        datetime="{{ entry.last_seen_iso }}">{{ entry.last_seen|utc|date:"Y-m-d H:i" }} UTC</time>
+                  ({{ entry.duration_label }})
+                </div>
+              </div>
+              <div class="dd-timeline-track">
+                <svg class="dd-timeline-svg"
+                     viewBox="0 0 100 10"
+                     preserveAspectRatio="none"
+                     aria-hidden="true">
+                  <rect class="dd-timeline-bar dd-family-{{ entry.family }}" x="{{ entry.left_pct }}" y="0" width="{{ entry.width_pct }}" height="10"></rect>
+                </svg>
+              </div>
+            </div>
+          {% endfor %}
+        </div>
+        {% if timeline.truncated %}
+          <p class="dd-truncated">
+            Latest {{ timeline_limit }} shown.
+            <a href="{% url 'admin:inventory_addresssighting_changelist' %}?interface__device__id__exact={{ device.pk }}">All sightings</a>
+          </p>
+        {% endif %}
+      {% else %}
+        <p class="dd-empty">No address sightings.</p>
+      {% endif %}
+    </section>
+    <section class="module dd-section">
+      <h2>Facts</h2>
+      {% if fact_groups %}
+        {% for group in fact_groups %}
+          <div class="dd-fact-group">
+            <h3>{{ group.source }} ({{ group.facts|length }})</h3>
+            <table class="dd-table">
+              <thead>
+                <tr>
+                  <th scope="col">Key</th>
+                  <th scope="col">Value</th>
+                  {% if has_multiple_interfaces %}<th scope="col">Interface</th>{% endif %}
+                  <th scope="col">First seen</th>
+                  <th scope="col">Last seen</th>
+                </tr>
+              </thead>
+              <tbody>
+                {% for fact in group.facts %}
+                  <tr>
+                    <td class="dd-mono">{{ fact.key }}</td>
+                    <td>{{ fact.value }}</td>
+                    {% if has_multiple_interfaces %}<td class="dd-mono">{{ fact.mac }}</td>{% endif %}
+                    <td>
+                      <time data-lt-local
+                            datetime="{{ fact.first_seen_iso }}">{{ fact.first_seen|utc|date:"Y-m-d H:i" }} UTC</time>
+                    </td>
+                    <td>
+                      <time data-lt-local
+                            datetime="{{ fact.last_seen_iso }}">{{ fact.last_seen|utc|date:"Y-m-d H:i" }} UTC</time>
+                    </td>
+                  </tr>
+                {% endfor %}
+              </tbody>
+            </table>
+          </div>
+        {% endfor %}
+      {% else %}
+        <p class="dd-empty">No facts.</p>
+      {% endif %}
+    </section>
+    <section class="module dd-section">
+      <h2>Latest scan runs</h2>
+      {% if scan_runs %}
+        <table class="dd-table">
+          <thead>
+            <tr>
+              <th scope="col">Source</th>
+              <th scope="col">Started</th>
+              <th scope="col">Finished</th>
+              <th scope="col">Status</th>
+              <th scope="col">Observations</th>
+              <th scope="col">New interfaces</th>
+            </tr>
+          </thead>
+          <tbody>
+            {% for run in scan_runs %}
+              <tr>
+                <td>
+                  <a href="{% url 'admin:inventory_scanrun_change' run.id %}">{{ run.source }}</a>
+                </td>
+                <td>
+                  <time data-lt-local datetime="{{ run.started_iso }}">{{ run.started|utc|date:"Y-m-d H:i" }} UTC</time>
+                </td>
+                <td>
+                  {% if run.finished %}
+                    <time data-lt-local
+                          datetime="{{ run.finished_iso }}">{{ run.finished|utc|date:"Y-m-d H:i" }} UTC</time>
+                  {% else %}
+                    —
+                  {% endif %}
+                </td>
+                <td>
+                  <span class="dd-badge dd-status-{{ run.status }}">{{ run.status_label }}</span>
+                </td>
+                <td>{{ run.observation_count }}</td>
+                <td>{{ run.new_interface_count }}</td>
+              </tr>
+            {% endfor %}
+          </tbody>
+        </table>
+      {% else %}
+        <p class="dd-empty">No scan runs.</p>
+      {% endif %}
+    </section>
+  </div>
+{% endblock content %}

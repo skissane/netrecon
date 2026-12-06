@@ -12,6 +12,7 @@ from typing import override
 
 from django.conf import settings
 from django.db import models
+from django.urls import reverse
 from django.utils import timezone
 
 from netrecon.inventory.addresses import Scope
@@ -44,6 +45,9 @@ class Device(models.Model):
 
     def is_online(self, now: datetime | None = None) -> bool:
         return self.last_seen >= online_since(now)
+
+    def get_absolute_url(self) -> str:
+        return reverse("device_detail", args=[self.pk])
 
 
 class Interface(models.Model):
@@ -131,6 +135,7 @@ class ScanRun(models.Model):
     error = models.TextField(blank=True)
     observation_count = models.PositiveIntegerField(default=0)
     new_interface_count = models.PositiveIntegerField(default=0)
+    interfaces = models.ManyToManyField(Interface, blank=True, related_name="scan_runs")
     # zlib-compressed UTF-8, kept for debugging and re-parsing.
     raw_output = models.BinaryField(blank=True, default=b"")
 

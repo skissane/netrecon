@@ -90,6 +90,12 @@ ENV_KEYS = (
 # Written on first install only, since the migrate service uses it only to create the netadmin user.
 PASSWORD_KEY = "NETRECON_INITIAL_ADMIN_PASSWORD"
 
+# Optional: set only by --public-hosts, then kept.
+PUBLIC_HOSTS_KEY = "NETRECON_PUBLIC_HOSTS"
+
+# One hostname, as settings.py accepts it.
+HOSTNAME = re.compile(r"[A-Za-z0-9]([A-Za-z0-9-]*[A-Za-z0-9])?(\.[A-Za-z0-9]([A-Za-z0-9-]*[A-Za-z0-9])?)*")
+
 # Probing more addresses than this for ARP replies would take too long, and a
 # range this big is almost certainly a mistake.
 MAX_RANGE_ADDRESSES = 64
@@ -408,7 +414,7 @@ def render_env_file(values: Mapping[str, str]) -> str:
         "# netrecon's settings for this host, written by install.py.",
         "# Kept on later runs unless install.py is given --reconfigure; see compose/example.env.",
     ]
-    ordered = (*ENV_KEYS, PASSWORD_KEY)
+    ordered = (*ENV_KEYS, PUBLIC_HOSTS_KEY, PASSWORD_KEY)
     known = [key for key in ordered if key in values]
     extra = sorted(key for key in values if key not in ordered)
     lines.extend(f"{key}={values[key]}" for key in [*known, *extra])
@@ -716,6 +722,15 @@ def choose_ip_range(
     return ip_range
 
 
+def parse_public_hosts(text: str) -> str:
+    """``--public-hosts``'s comma-separated hostnames, checked and lowercased."""
+    hosts = [host.strip().lower() for host in text.split(",") if host.strip()]
+    for host in hosts:
+        if not HOSTNAME.fullmatch(host):
+            raise InstallError(f"--public-hosts: {host}: not a hostname")
+    return ",".join(hosts)
+
+
 def generate_password() -> str:
     """The netadmin user's initial password."""
     return secrets.token_urlsafe(16)
@@ -728,6 +743,7 @@ def build_env(
     existing: Mapping[str, str] | None,
     reconfigure: bool,
     ip_range: str | None,
+    public_hosts: str | None,
     yes: bool,
     dry_run: bool,
     image: str,
@@ -738,6 +754,7 @@ def build_env(
     An existing env file is kept, with only the values it's missing filled in, unless ``reconfigure`` is set.
     The image is always the one this run installs, since re-running install.py is the upgrade.
     The netadmin user's initial password is generated on first install only: after that the user exists already.
+    The public hostnames are only ever given, so they're kept even with ``reconfigure``, unless given again.
     """
     previous = existing or {}
     values = dict(previous) if existing is not None and not reconfigure else {}
@@ -778,6 +795,10 @@ def build_env(
                 values[key] = network.mac
             case _:
                 raise AssertionError(key)
+    hosts = previous.get(PUBLIC_HOSTS_KEY, "") if public_hosts is None else parse_public_hosts(public_hosts)
+    values.pop(PUBLIC_HOSTS_KEY, None)
+    if hosts:
+        values[PUBLIC_HOSTS_KEY] = hosts
     return values
 
 
@@ -800,6 +821,11 @@ def parse_args(argv: Sequence[str]) -> argparse.Namespace:
         help="the collector's IPv4 range in CIDR form, outside the router's DHCP pool (asked for if not given)",
     )
     parser.add_argument("--ipv6-prefix", help="the LAN's IPv6 /64 (default: from the interface's global address)")
+    parser.add_argument(
+        "--public-hosts",
+        metavar="HOSTS",
+        help="comma-separated hostnames an HTTPS proxy also serves the UI at, kept until given again ('' for none)",
+    )
     image = parser.add_mutually_exclusive_group()
     image.add_argument(
         "--image",
@@ -874,6 +900,7 @@ def settle(args: argparse.Namespace, system: System, paths: Paths, env_file: Pat
         existing=existing,
         reconfigure=args.reconfigure,
         ip_range=args.ip_range,
+        public_hosts=args.public_hosts,
         yes=args.yes,
         dry_run=args.dry_run,
         image=image,
@@ -979,6 +1006,8 @@ def install(args: argparse.Namespace, system: System, paths: Paths, env_file: Pa
     prune_images(system, docker, image)
 
     system.say(f"Web UI: http://127.0.0.1:{values['NETRECON_WEB_PORT']}/ (on this host)")
+    for host in filter(None, values.get(PUBLIC_HOSTS_KEY, "").split(",")):
+        system.say(f"Web UI: https://{host}/")
     system.say("Health check: sudo ./install/install.py --check")
     if settings.first_install and PASSWORD_KEY in values:
         system.say(f"Admin user: netadmin\nInitial password: {values[PASSWORD_KEY]}\nChange it after logging in.")

@@ -187,8 +187,18 @@ class InterfaceInline(admin.TabularInline[Interface, Device]):
 @admin.register(Device)
 class DeviceAdmin(admin.ModelAdmin[Device]):
     actions = ("merge_devices_action",)
-    list_display = ("name", "friendly_name", "owner", "category", "vendors", "addresses", "last_seen", "online")
-    list_display_links = ("name",)
+    list_display = (
+        "name",
+        "friendly_name",
+        "owner",
+        "category",
+        "vendors",
+        "addresses",
+        "last_seen",
+        "online",
+    )
+    # The name links to the detail page, which links to the change form.
+    list_display_links = None
     list_editable = ("friendly_name", "owner", "category")
     list_filter = (
         OnlineFilter,
@@ -245,11 +255,13 @@ class DeviceAdmin(admin.ModelAdmin[Device]):
         return super().get_form(request, obj, change, **kwargs)
 
     @admin.display(description="device", ordering="friendly_name")
-    def name(self, device: Device) -> str:
+    def name(self, device: Device) -> SafeString:
         if device.friendly_name:
-            return device.friendly_name
-        macs = [interface.mac for interface in device.interfaces.all()]
-        return f"(unnamed) {', '.join(macs)}" if macs else str(device)
+            label = device.friendly_name
+        else:
+            macs = [interface.mac for interface in device.interfaces.all()]
+            label = f"(unnamed) {', '.join(macs)}" if macs else str(device)
+        return format_html('<a href="{}">{}</a>', device.get_absolute_url(), label)
 
     @admin.display(description="vendor")
     def vendors(self, device: Device) -> str:
@@ -542,7 +554,7 @@ class ScanRunAdmin(ReadOnlyAdmin[ScanRun]):
     list_display = ("source", "started", "finished", "status", "observation_count", "new_interface_count")
     list_filter = ("source", "status")
     date_hierarchy = "started"
-    exclude = ("raw_output",)
+    exclude = ("raw_output", "interfaces")
     readonly_fields = ("raw_output_display",)
 
     @admin.display(description="raw output")
