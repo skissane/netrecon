@@ -34,9 +34,9 @@ def _env_path(name: str) -> Path | None:
 
 def _env_bool(name: str, default: bool) -> bool:
     value = os.environ.get(name)
-    if value is None:
+    if value is None or not value.strip():
         return default
-    normalized = value.lower()
+    normalized = value.strip().lower()
     if normalized in ("1", "true"):
         return True
     if normalized in ("0", "false"):
@@ -213,6 +213,12 @@ NETRECON_SSDP_INTERVAL = timedelta(seconds=_env_positive_int("NETRECON_SSDP_INTE
 NETRECON_WSD_INTERVAL = timedelta(seconds=_env_positive_int("NETRECON_WSD_INTERVAL_SECONDS", 1800))
 NETRECON_NETBIOS_INTERVAL = timedelta(seconds=_env_positive_int("NETRECON_NETBIOS_INTERVAL_SECONDS", 1800))
 NETRECON_RDNS_INTERVAL = timedelta(seconds=_env_positive_int("NETRECON_RDNS_INTERVAL_SECONDS", 1800))
+
+# Passive LAN sniffer: enabled by default; batches observations every flush
+# interval and writes a summary ScanRun every report interval.
+NETRECON_PASSIVE_ENABLED = _env_bool("NETRECON_PASSIVE_ENABLED", True)
+NETRECON_PASSIVE_FLUSH_INTERVAL = timedelta(seconds=_env_positive_int("NETRECON_PASSIVE_FLUSH_INTERVAL_SECONDS", 10))
+NETRECON_PASSIVE_REPORT_INTERVAL = timedelta(seconds=_env_positive_int("NETRECON_PASSIVE_REPORT_INTERVAL_SECONDS", 300))
 
 # An address sighting stays open while a source keeps seeing the address within
 # this many of its intervals (PLAN.md section 5's GAP).

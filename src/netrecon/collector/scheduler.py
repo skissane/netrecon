@@ -14,6 +14,7 @@ timeout longer than the collector will ever run.
 """
 
 import logging
+import math
 import random
 import threading
 import time
@@ -223,7 +224,7 @@ class Scheduler:
         for state in self._states:
             if state.running is None:
                 wake = min(wake, state.next_due)
-            else:
+            elif not math.isinf(state.job.timeout):
                 wake = min(wake, now + POLL_INTERVAL)
         return max(0.0, wake - now)
 

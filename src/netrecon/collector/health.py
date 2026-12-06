@@ -24,7 +24,7 @@ from django.utils import timezone
 
 from netrecon.collector import oui, runner
 from netrecon.collector.scheduler import OVERRUN_GRACE, Job
-from netrecon.collector.sources import arp_scan, ipv6_sweep, mdns, neigh, netbios, rdns, ssdp, wsd
+from netrecon.collector.sources import arp_scan, ipv6_sweep, mdns, neigh, netbios, passive, rdns, ssdp, wsd
 from netrecon.core.management.commands.ensure_superuser import DEFAULT_USERNAME
 from netrecon.inventory.models import AddressSighting, CollectorHeartbeat, Device, Event, Interface, ScanRun
 
@@ -63,7 +63,7 @@ class Source:
 
 def sources() -> list[Source]:
     """The collector's sources, with the intervals and timeouts runner.py gives them."""
-    return [
+    result = [
         Source(neigh.SOURCE, settings.NETRECON_NEIGH_INTERVAL, timedelta(seconds=runner.NEIGH_TIMEOUT)),
         Source(arp_scan.SOURCE, settings.NETRECON_ARP_SCAN_INTERVAL, timedelta(seconds=runner.ARP_SCAN_TIMEOUT)),
         Source(ipv6_sweep.SOURCE, settings.NETRECON_IPV6_SWEEP_INTERVAL, timedelta(seconds=runner.IPV6_SWEEP_TIMEOUT)),
@@ -73,6 +73,15 @@ def sources() -> list[Source]:
         Source(netbios.SOURCE, settings.NETRECON_NETBIOS_INTERVAL, timedelta(seconds=runner.NETBIOS_TIMEOUT)),
         Source(rdns.SOURCE, settings.NETRECON_RDNS_INTERVAL, timedelta(seconds=runner.RDNS_TIMEOUT)),
     ]
+    if settings.NETRECON_PASSIVE_ENABLED:
+        result.append(
+            Source(
+                passive.SOURCE,
+                settings.NETRECON_PASSIVE_REPORT_INTERVAL,
+                settings.NETRECON_PASSIVE_FLUSH_INTERVAL,
+            )
+        )
+    return result
 
 
 def _ago(then: datetime, now: datetime) -> str:

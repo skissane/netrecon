@@ -1,3 +1,4 @@
+import math
 import threading
 from collections.abc import Callable
 from typing import override
@@ -305,3 +306,23 @@ def test_scheduler_with_real_threads() -> None:
 
     Scheduler([Job("j", 60, 10, run, jitter=0)]).run(stop)
     assert calls == [10]
+
+
+def test_continuous_job_does_not_clamp_sleep_or_timeout() -> None:
+    clock = FakeClock(until=120)
+    stuck = Stuck()
+    timeouts: list[str] = []
+
+    def spawn(name: str, target: Callable[[], None]) -> scheduler.Running:
+        return stuck
+
+    sched = Scheduler(
+        [Job("passive", interval=60, timeout=math.inf, run=lambda timeout: True, jitter=0.0)],
+        clock=clock,
+        spawn=spawn,
+        on_timeout=lambda job: timeouts.append(job.name),
+        random_fraction=lambda: 0.0,
+    )
+    sched.run(threading.Event())
+    assert timeouts == []
+    assert clock.waits == [scheduler.MAX_SLEEP] * 4
