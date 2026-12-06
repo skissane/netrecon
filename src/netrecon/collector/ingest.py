@@ -15,7 +15,7 @@ from django.db import transaction
 
 from netrecon.collector import oui
 from netrecon.inventory.addresses import IPAddress, address_scope, is_locally_administered, normalize_mac
-from netrecon.inventory.models import AddressSighting, Device, Fact, Interface
+from netrecon.inventory.models import AddressSighting, Device, Event, Fact, Interface
 
 
 @dataclasses.dataclass(frozen=True, kw_only=True)
@@ -76,6 +76,15 @@ def _interface(
             first_seen=seen,
             last_seen=seen,
         )
+        if not is_self:
+            label = "randomised MAC" if locally_administered else (vendor or "unknown vendor")
+            Event.objects.create(
+                kind=Event.Kind.NEW_INTERFACE,
+                interface=interface,
+                device=device,
+                detail=f"New interface {interface.mac} ({label}), first seen by {observation.source}.",
+                created=seen,
+            )
         return interface, True
 
     changed = []

@@ -4,13 +4,24 @@ from django.views.generic import RedirectView
 
 from netrecon.collector.views import health_page
 from netrecon.core.health import healthz
-from netrecon.inventory.views import now_page
+from netrecon.inventory.views import acknowledge_all_events, acknowledge_event, events_page, now_page
 
 urlpatterns = [
     # The "Now" page is the home page. Temporary (302) redirect to /admin/now/.
     path("", RedirectView.as_view(pattern_name="now"), name="root"),
     # Ahead of the admin's own URLs, which would take them for an app's.
     path("admin/now/", admin.site.admin_view(now_page), name="now"),
+    path("admin/events/", admin.site.admin_view(events_page), name="events"),
+    path(
+        "admin/events/<int:event_id>/acknowledge/",
+        admin.site.admin_view(acknowledge_event),
+        name="event_acknowledge",
+    ),
+    path(
+        "admin/events/acknowledge-all/",
+        admin.site.admin_view(acknowledge_all_events),
+        name="events_acknowledge_all",
+    ),
     path("admin/health/", admin.site.admin_view(health_page), name="health"),
     path("admin/", admin.site.urls),
     # Unauthenticated, for the container health check (see core/health.py).

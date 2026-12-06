@@ -52,3 +52,18 @@
 .now-mono {
   font-family: var(--font-family-monospace);
 }
+
+.events-filters {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.events-inline-form {
+  display: inline;
+  margin: 0;
+}
+
+.events-pagination {
+  margin-top: 12px;
+}

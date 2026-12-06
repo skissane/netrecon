@@ -499,3 +499,47 @@ def test_mdns_job_fails_without_lan_interface(monkeypatch: pytest.MonkeyPatch, s
 
     monkeypatch.setattr(lan, "detect_lan_interface", not_found)
     assert not runner.mdns_job().run(15)
+
+
+@pytest.mark.django_db
+@pytest.mark.usefixtures("lan_found")
+def test_repeated_source_failures_raise_collector_error(monkeypatch: pytest.MonkeyPatch) -> None:
+    def fail(interface: str, *, timeout: float = 10) -> str:
+        raise ToolError("ip exited with status 1: broken")
+
+    monkeypatch.setattr(neigh, "run", fail)
+    job = runner.neigh_job()
+    assert not job.run(10)
+    assert not job.run(10)
+    assert not Event.objects.filter(kind=Event.Kind.COLLECTOR_ERROR).exists()
+    assert not job.run(10)
+    event = Event.objects.get(kind=Event.Kind.COLLECTOR_ERROR)
+    assert "Source neigh has failed 3 times in a row: ip exited with status 1: broken" == event.detail
+
+
+@pytest.mark.django_db
+def test_neigh_job_checks_prefix_mismatch_for_interface_and_neighbours(
+    monkeypatch: pytest.MonkeyPatch, settings: Settings
+) -> None:
+    configured = ipaddress.IPv6Network("2001:db8:0:1::/64")
+    settings.NETRECON_LAN_SUBNET6 = configured
+    settings.NETRECON_LAN_SUBNETS = [ipaddress.ip_network("192.0.2.0/24"), configured]
+    # Collector has both its fixed address (old prefix) and a new SLAAC prefix.
+    link = lan.Link(
+        name="eth1",
+        mac="02:00:5e:00:00:f8",
+        addresses=(
+            ipaddress.ip_interface("192.0.2.248/24"),
+            ipaddress.ip_interface("2001:db8:0:1::f8/64"),
+            ipaddress.ip_interface("2001:db8:0:2::f8/64"),
+        ),
+    )
+    monkeypatch.setattr(lan, "detect_lan_interface", lambda subnets: link)
+    raw = '[{"dst": "2001:db8:0:3::20", "lladdr": "02:00:5e:00:00:14", "state": ["REACHABLE"]}]'
+    monkeypatch.setattr(neigh, "run", lambda interface, timeout: raw)
+
+    assert runner.neigh_job().run(10)
+    mismatch_details = sorted(Event.objects.filter(kind=Event.Kind.PREFIX_MISMATCH).values_list("detail", flat=True))
+    assert len(mismatch_details) == 2
+    assert "2001:db8:0:2::/64" in mismatch_details[0]
+    assert "2001:db8:0:3::/64" in mismatch_details[1]

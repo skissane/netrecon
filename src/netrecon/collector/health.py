@@ -32,7 +32,7 @@ from netrecon.inventory.models import AddressSighting, CollectorHeartbeat, Devic
 HEARTBEAT_MAX_AGE = timedelta(minutes=2)
 # Slack for slow starts and slow runs, on top of each source's interval and timeout.
 SLACK = timedelta(minutes=1)
-# How far back a collector error counts: Events can't be acknowledged in the admin yet.
+# How far back an unacknowledged collector error counts.
 RECENT_ERRORS = timedelta(hours=1)
 # The data directory's and the database files' modes and group (PLAN.md section 3).
 DATA_DIR_MODE = 0o2770
@@ -176,7 +176,11 @@ def check_source(source: Source, heartbeat: CollectorHeartbeat | None, now: date
 
 def check_errors(now: datetime) -> Check:
     name = "Collector errors"
-    errors = Event.objects.filter(kind=Event.Kind.COLLECTOR_ERROR, created__gte=now - RECENT_ERRORS)
+    errors = Event.objects.filter(
+        kind=Event.Kind.COLLECTOR_ERROR,
+        acknowledged=False,
+        created__gte=now - RECENT_ERRORS,
+    )
     latest = errors.order_by("-created").first()
     if latest is None:
         return Check(name, Status.OK, "none in the last hour")

@@ -7,6 +7,7 @@
 {% endcomment %}
 {% block userlinks %}
   <a href="{% url 'now' %}">Now</a> /
+  <a href="{% url 'events' %}">Events</a> /
   <a href="{% url 'health' %}">Health</a> /
   {{ block.super }}
 {% endblock userlinks %}

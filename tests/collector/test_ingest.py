@@ -7,7 +7,7 @@ import pytest
 from pytest_django.fixtures import Settings
 
 from netrecon.collector.ingest import Observation, ingest, recent_macs
-from netrecon.inventory.models import AddressSighting, Device, Fact, Interface
+from netrecon.inventory.models import AddressSighting, Device, Event, Fact, Interface
 from tests.fixtures import FIXTURES
 
 pytestmark = pytest.mark.django_db
@@ -156,6 +156,7 @@ def test_batch_is_one_transaction() -> None:
         ingest(observations(), gap=GAP)
     assert not Interface.objects.exists()
     assert not Device.objects.exists()
+    assert not Event.objects.exists()
 
 
 def test_recent_macs() -> None:
@@ -228,3 +229,33 @@ def test_ingest_uses_configured_oui_file(settings: Settings) -> None:
         "00:00:5e:12:34:56": "Example MA-S Ltd",
         "02:00:5e:00:00:01": "",
     }
+
+
+def test_new_interface_raises_event_once_and_skips_self(settings: Settings) -> None:
+    settings.NETRECON_OUI_FILE = FIXTURES / "ieee_oui.txt"
+    ingest(
+        [
+            obs(T0, mac="00:00:5e:12:34:56", source="arp-scan"),
+            obs(T0, mac=MAC, source="neigh"),
+            obs(T0, mac=OTHER_MAC, source="neigh"),
+        ],
+        gap=GAP,
+        self_macs={OTHER_MAC},
+    )
+    # Subsequent sighting of existing MACs does not create new events.
+    ingest([obs(T0 + GAP, mac="00:00:5e:12:34:56"), obs(T0 + GAP, mac=MAC)], gap=GAP, self_macs={OTHER_MAC})
+
+    events = list(Event.objects.select_related("interface", "device").order_by("interface__mac"))
+    assert len(events) == 2
+    first, second = events
+    assert first.kind == Event.Kind.NEW_INTERFACE
+    assert first.interface is not None and first.interface.mac == "00:00:5e:12:34:56"
+    assert first.device == first.interface.device
+    assert first.created == T0
+    assert "Example MA-S Ltd" in first.detail
+    assert "arp-scan" in first.detail
+
+    assert second.kind == Event.Kind.NEW_INTERFACE
+    assert second.interface is not None and second.interface.mac == MAC
+    assert "randomised MAC" in second.detail
+    assert "neigh" in second.detail

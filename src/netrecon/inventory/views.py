@@ -1,16 +1,21 @@
-"""The admin's "Now" page: devices online now, grouped by owner or category (PLAN.md §7)."""
+"""The admin's custom inventory pages: "Now" and "Events" (PLAN.md §7)."""
 
 from collections import defaultdict
-from collections.abc import Iterable
+from collections.abc import Iterable, Mapping
 from dataclasses import dataclass
 from datetime import UTC, datetime
+from urllib.parse import urlencode
 
 from django.conf import settings
-from django.contrib import admin
+from django.contrib import admin, messages
+from django.core.paginator import Paginator
 from django.db.models import Count, Prefetch
 from django.http import HttpRequest, HttpResponse
+from django.shortcuts import get_object_or_404, redirect
 from django.template.response import TemplateResponse
+from django.urls import reverse
 from django.utils import timezone
+from django.views.decorators.http import require_POST
 
 from netrecon.collector import health
 from netrecon.inventory.addresses import address_sort_key
@@ -18,6 +23,13 @@ from netrecon.inventory.models import AddressSighting, CollectorHeartbeat, Devic
 
 GROUP_BY_OWNER = "owner"
 GROUP_BY_CATEGORY = "category"
+
+EVENT_STATUS_UNACKNOWLEDGED = "unacknowledged"
+EVENT_STATUS_ACKNOWLEDGED = "acknowledged"
+EVENT_STATUS_ALL = "all"
+EVENT_STATUSES = (EVENT_STATUS_UNACKNOWLEDGED, EVENT_STATUS_ACKNOWLEDGED, EVENT_STATUS_ALL)
+EVENTS_PER_PAGE = 50
+_VALID_EVENT_KINDS = frozenset(kind.value for kind in Event.Kind)
 
 # Fact keys useful for identifying devices (especially unnamed ones), in display priority order.
 HINT_FACT_KEYS: tuple[str, ...] = ("friendly_name", "hostname", "model")
@@ -196,3 +208,126 @@ def now_page(request: HttpRequest) -> HttpResponse:
         "rendered_at_iso": format_utc_iso(now),
     }
     return TemplateResponse(request, "admin/now.html", context)
+
+
+@dataclass(frozen=True)
+class EventRow:
+    event_id: int
+    kind: str
+    kind_label: str
+    detail: str
+    created: datetime
+    created_iso: str
+    acknowledged: bool
+    device_id: int | None
+    device_label: str
+    interface_id: int | None
+    interface_mac: str
+
+
+def _event_row(event: Event) -> EventRow:
+    device = event.device
+    interface = event.interface
+    device_label = ""
+    if device is not None:
+        device_label = device.friendly_name.strip() or f"Device {device.pk}"
+    return EventRow(
+        event_id=event.pk,
+        kind=event.kind,
+        kind_label=event.get_kind_display(),
+        detail=event.detail,
+        created=event.created,
+        created_iso=format_utc_iso(event.created),
+        acknowledged=event.acknowledged,
+        device_id=device.pk if device is not None else None,
+        device_label=device_label,
+        interface_id=interface.pk if interface is not None else None,
+        interface_mac=interface.mac if interface is not None else "",
+    )
+
+
+def _events_filter_params(data: Mapping[str, str]) -> tuple[str, str]:
+    status = data.get("status", EVENT_STATUS_UNACKNOWLEDGED)
+    if status not in EVENT_STATUSES:
+        status = EVENT_STATUS_UNACKNOWLEDGED
+    kind = data.get("kind", "")
+    if kind not in _VALID_EVENT_KINDS:
+        kind = ""
+    return status, kind
+
+
+def _events_query_string(status: str, kind: str) -> str:
+    params: dict[str, str] = {}
+    if status != EVENT_STATUS_UNACKNOWLEDGED:
+        params["status"] = status
+    if kind:
+        params["kind"] = kind
+    return urlencode(params)
+
+
+def _events_redirect_url(status: str, kind: str) -> str:
+    url = reverse("events")
+    query = _events_query_string(status, kind)
+    return f"{url}?{query}" if query else url
+
+
+def events_page(request: HttpRequest) -> HttpResponse:
+    status, kind = _events_filter_params(request.GET)
+    queryset = Event.objects.select_related("interface", "device").order_by("-created", "-pk")
+    if status == EVENT_STATUS_UNACKNOWLEDGED:
+        queryset = queryset.filter(acknowledged=False)
+    elif status == EVENT_STATUS_ACKNOWLEDGED:
+        queryset = queryset.filter(acknowledged=True)
+    if kind:
+        queryset = queryset.filter(kind=kind)
+
+    paginator = Paginator(queryset, EVENTS_PER_PAGE)
+    page_obj = paginator.get_page(request.GET.get("page"))
+    rows = [_event_row(event) for event in page_obj.object_list]
+
+    if status == EVENT_STATUS_UNACKNOWLEDGED:
+        unacknowledged_count = paginator.count
+    else:
+        unack_qs = Event.objects.filter(acknowledged=False)
+        if kind:
+            unack_qs = unack_qs.filter(kind=kind)
+        unacknowledged_count = unack_qs.count()
+
+    context = {
+        **admin.site.each_context(request),
+        "title": "Events",
+        "rows": rows,
+        "page_obj": page_obj,
+        "status_filter": status,
+        "kind_filter": kind,
+        "kind_choices": [(choice.value, str(choice.label)) for choice in Event.Kind],
+        "unacknowledged_count": unacknowledged_count,
+        "filter_query": _events_query_string(status, kind),
+    }
+    return TemplateResponse(request, "admin/events.html", context)
+
+
+@require_POST
+def acknowledge_event(request: HttpRequest, event_id: int) -> HttpResponse:
+    event = get_object_or_404(Event, pk=event_id)
+    if not event.acknowledged:
+        event.acknowledged = True
+        event.save(update_fields=["acknowledged"])
+        messages.success(request, f"Acknowledged {event.get_kind_display().lower()} event.")
+    status, kind = _events_filter_params(request.POST)
+    return redirect(_events_redirect_url(status, kind))
+
+
+@require_POST
+def acknowledge_all_events(request: HttpRequest) -> HttpResponse:
+    status, kind = _events_filter_params(request.POST)
+    queryset = Event.objects.filter(acknowledged=False)
+    if kind:
+        queryset = queryset.filter(kind=kind)
+    updated = queryset.update(acknowledged=True)
+    if updated:
+        noun = "event" if updated == 1 else "events"
+        messages.success(request, f"Acknowledged {updated} {noun}.")
+    else:
+        messages.info(request, "No unacknowledged events to acknowledge.")
+    return redirect(_events_redirect_url(status, kind))

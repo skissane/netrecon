@@ -17,12 +17,12 @@ from types import FrameType
 from django.conf import settings
 from django.utils import timezone
 
-from netrecon.collector import ingest, lan
+from netrecon.collector import events, ingest, lan
 from netrecon.collector.scheduler import Job, Scheduler
 from netrecon.collector.sources import arp_scan, ipv6_sweep, mdns, neigh
 from netrecon.collector.tools import ToolError
-from netrecon.inventory.addresses import Scope, address_scope
-from netrecon.inventory.models import CollectorHeartbeat, Event, ScanRun, online_since
+from netrecon.inventory.addresses import IPAddress, Scope, address_scope
+from netrecon.inventory.models import CollectorHeartbeat, ScanRun, online_since
 
 logger = logging.getLogger(__name__)
 
@@ -49,10 +49,7 @@ def beat() -> None:
 def report_collector_error(detail: str) -> None:
     """Log ``detail`` and raise a collector_error Event for it, unless the same
     one is already waiting to be acknowledged."""
-    logger.error("%s", detail)
-    kind = Event.Kind.COLLECTOR_ERROR
-    if not Event.objects.filter(kind=kind, detail=detail, acknowledged=False).exists():
-        Event.objects.create(kind=kind, detail=detail, created=timezone.now())
+    events.report_collector_error(detail)
 
 
 def find_lan_interface() -> lan.Link | None:
@@ -93,6 +90,8 @@ def scan(
         logger.info("Source %s: %d observations, %d new interfaces", source, result.observations, result.new_interfaces)
     scan.finished = timezone.now()
     scan.save()
+    if scan.status == ScanRun.Status.FAILED:
+        events.check_source_failures(source)
     return scan
 
 
@@ -105,7 +104,18 @@ def neigh_job() -> Job:
         interface = find_lan_interface()
         if interface is None:
             return False
-        result = scan(neigh.SOURCE, interface, gap, lambda name: neigh.run(name, timeout=timeout), neigh.parse)
+        observed_addresses: list[IPAddress] = []
+
+        def parse(text: str, seen: datetime) -> list[ingest.Observation]:
+            observations = neigh.parse(text, seen)
+            observed_addresses.extend(obs.address for obs in observations if obs.address is not None)
+            return observations
+
+        result = scan(neigh.SOURCE, interface, gap, lambda name: neigh.run(name, timeout=timeout), parse)
+        if result.status == ScanRun.Status.OK:
+            addresses: list[IPAddress] = [addr.ip for addr in interface.addresses] + observed_addresses
+            events.check_prefix_mismatch(settings.NETRECON_LAN_SUBNET6, addresses)
+            events.check_ipv6_only()
         return result.status == ScanRun.Status.OK
 
     return Job(name=neigh.SOURCE, interval=interval.total_seconds(), timeout=NEIGH_TIMEOUT, run=run)
@@ -154,6 +164,8 @@ def ipv6_sweep_job() -> Job:
             return ipv6_sweep.run(name, source, timeout=timeout)
 
         result = scan(ipv6_sweep.SOURCE, interface, gap, sweep, ipv6_sweep.parse)
+        if result.status == ScanRun.Status.OK:
+            events.check_ipv6_only()
         return result.status == ScanRun.Status.OK
 
     return Job(name=ipv6_sweep.SOURCE, interval=interval.total_seconds(), timeout=IPV6_SWEEP_TIMEOUT, run=run)
