@@ -198,6 +198,7 @@ NETRECON_ARP_SCAN_INTERVAL = timedelta(seconds=_env_positive_int("NETRECON_ARP_S
 NETRECON_IPV6_SWEEP_INTERVAL = timedelta(seconds=_env_positive_int("NETRECON_IPV6_SWEEP_INTERVAL_SECONDS", 300))
 NETRECON_MDNS_INTERVAL = timedelta(seconds=_env_positive_int("NETRECON_MDNS_INTERVAL_SECONDS", 900))
 NETRECON_SSDP_INTERVAL = timedelta(seconds=_env_positive_int("NETRECON_SSDP_INTERVAL_SECONDS", 1800))
+NETRECON_NETBIOS_INTERVAL = timedelta(seconds=_env_positive_int("NETRECON_NETBIOS_INTERVAL_SECONDS", 1800))
 
 # An address sighting stays open while a source keeps seeing the address within
 # this many of its intervals (PLAN.md section 5's GAP).

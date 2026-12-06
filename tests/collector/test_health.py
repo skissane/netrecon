@@ -230,6 +230,7 @@ def test_run_checks() -> None:
         "Source ipv6_sweep",
         "Source mdns",
         "Source ssdp",
+        "Source netbios",
         "Collector errors",
         "Devices",
     ]

@@ -30,3 +30,4 @@ Not failures: clients behind a mesh point are untested ([#41](https://github.com
 ## Phase 3
 
 - [ ] **Devices** shows `ssdp` friendly names and models (TVs, Chromecasts, routers).
+- [ ] **Devices** shows `netbios` hostnames and workgroups (Windows, Samba, NAS devices).
