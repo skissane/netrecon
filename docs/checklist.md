@@ -33,3 +33,4 @@ Not failures: clients behind a mesh point are untested ([#41](https://github.com
 - [ ] **Devices** shows `wsd` computer names, workgroups/domains and models (Windows machines, WSD printers).
 - [ ] **Devices** shows `netbios` hostnames and workgroups (Windows, Samba, NAS devices).
 - [ ] **Devices** shows `rdns` hostnames from the router's reverse DNS.
+- [ ] **Health** shows `Source passive` as OK, and **Devices** shows `dhcp` facts (hostnames, vendor classes, DHCP fingerprints) and sightings from passive ARP, NDP (including DAD), MLD, and mDNS traffic (verifying `PACKET_MR_ALLMULTI` receives multicast on the macvlan interface).

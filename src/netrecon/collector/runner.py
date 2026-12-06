@@ -8,6 +8,7 @@ pass and stops cleanly on SIGTERM or SIGINT (as ``docker compose down`` sends).
 
 import ipaddress
 import logging
+import math
 import signal
 import threading
 from collections.abc import Callable
@@ -19,7 +20,7 @@ from django.utils import timezone
 
 from netrecon.collector import events, ingest, lan
 from netrecon.collector.scheduler import Job, Scheduler
-from netrecon.collector.sources import arp_scan, ipv6_sweep, mdns, neigh, netbios, rdns, ssdp, wsd
+from netrecon.collector.sources import arp_scan, ipv6_sweep, mdns, neigh, netbios, passive, rdns, ssdp, wsd
 from netrecon.collector.tools import ToolError
 from netrecon.inventory.addresses import IPAddress, Scope, address_scope
 from netrecon.inventory.models import CollectorHeartbeat, ScanRun, online_since
@@ -54,6 +55,9 @@ NETBIOS_TIMEOUT = 30.0
 
 # How long reverse DNS (PTR) lookups against the resolver may take.
 RDNS_TIMEOUT = 30.0
+
+# Retry delay after a passive sniffer failure before exponential backoff.
+PASSIVE_RETRY_INTERVAL = 60.0
 
 
 # The collector's own MAC, once a job has found the LAN interface. It is kept
@@ -317,13 +321,57 @@ def rdns_job() -> Job:
     return Job(name=rdns.SOURCE, interval=interval.total_seconds(), timeout=RDNS_TIMEOUT, run=run)
 
 
-def jobs() -> list[Job]:
+def passive_job(stop: threading.Event) -> Job:
+    """Capture broadcast and multicast LAN traffic continuously until ``stop`` is set."""
+    flush_interval = settings.NETRECON_PASSIVE_FLUSH_INTERVAL
+    report_interval = settings.NETRECON_PASSIVE_REPORT_INTERVAL
+    gap = report_interval * settings.NETRECON_GAP_INTERVALS
+
+    def run(_timeout: float) -> bool:
+        interface = find_lan_interface()
+        if interface is None:
+            return False
+        self_macs = set(settings.NETRECON_HOST_MACS)
+        if interface.mac:
+            self_macs.add(interface.mac)
+        return passive.run(
+            interface,
+            stop,
+            flush_interval=flush_interval,
+            report_interval=report_interval,
+            gap=gap,
+            self_macs=self_macs,
+            configured_subnet6=settings.NETRECON_LAN_SUBNET6,
+        )
+
+    return Job(
+        name=passive.SOURCE,
+        interval=PASSIVE_RETRY_INTERVAL,
+        timeout=math.inf,
+        run=run,
+        jitter=0.0,
+    )
+
+
+def jobs(stop: threading.Event | None = None) -> list[Job]:
     """The jobs to run. Each new source adds a job here, with its interval
-    from settings."""
+    from settings. Continuous jobs are included only when ``stop`` is given."""
     if not settings.NETRECON_LAN_SUBNETS:
         logger.warning("Neither NETRECON_LAN_SUBNET nor NETRECON_LAN_SUBNET6 is set, so there's nothing to discover")
         return []
-    return [neigh_job(), arp_scan_job(), ipv6_sweep_job(), mdns_job(), ssdp_job(), wsd_job(), netbios_job(), rdns_job()]
+    result = [
+        neigh_job(),
+        arp_scan_job(),
+        ipv6_sweep_job(),
+        mdns_job(),
+        ssdp_job(),
+        wsd_job(),
+        netbios_job(),
+        rdns_job(),
+    ]
+    if stop is not None and settings.NETRECON_PASSIVE_ENABLED:
+        result.append(passive_job(stop))
+    return result
 
 
 def run_once() -> None:
@@ -361,7 +409,7 @@ def run(stop: threading.Event, scheduler: Scheduler | None = None) -> None:
     record_start()
     mark_unfinished_runs()
     if scheduler is None:
-        scheduler = Scheduler(jobs(), on_tick=beat, on_timeout=report_timeout)
+        scheduler = Scheduler(jobs(stop), on_tick=beat, on_timeout=report_timeout)
     scheduler.run(stop)
     logger.info("Collector stopped")
 

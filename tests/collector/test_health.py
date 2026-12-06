@@ -207,11 +207,17 @@ def test_overall() -> None:
 def test_sources_follow_settings(settings: Settings) -> None:
     settings.NETRECON_LAN_SUBNETS = SUBNETS
     settings.NETRECON_ARP_SCAN_INTERVAL = timedelta(minutes=7)
+    settings.NETRECON_PASSIVE_ENABLED = True
+    settings.NETRECON_PASSIVE_REPORT_INTERVAL = timedelta(minutes=6)
+    settings.NETRECON_PASSIVE_FLUSH_INTERVAL = timedelta(seconds=15)
     sources = {source.name: source for source in health.sources()}
-    assert {name: source.timeout.total_seconds() for name, source in sources.items()} == {
-        job.name: job.timeout for job in runner.jobs()
-    }
+    periodic = {name: source.timeout.total_seconds() for name, source in sources.items() if name != "passive"}
+    assert periodic == {job.name: job.timeout for job in runner.jobs()}
     assert sources["arp-scan"].interval == timedelta(minutes=7)
+    assert sources["passive"] == Source("passive", timedelta(minutes=6), timedelta(seconds=15))
+
+    settings.NETRECON_PASSIVE_ENABLED = False
+    assert "passive" not in {source.name for source in health.sources()}
 
 
 @pytest.mark.django_db
@@ -233,6 +239,7 @@ def test_run_checks() -> None:
         "Source wsd",
         "Source netbios",
         "Source rdns",
+        "Source passive",
         "Collector errors",
         "Devices",
     ]
