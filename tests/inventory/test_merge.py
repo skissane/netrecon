@@ -273,7 +273,7 @@ def test_suggest_merges_groups_normalised_hostnames_and_filters_noise() -> None:
     suggestions = suggest_merges()
     assert len(suggestions) == 1
     suggestion = suggestions[0]
-    assert suggestion.hostname == "laptop.local"
+    assert suggestion.hostname == "laptop"
     assert suggestion.suggested_target.pk == named_later.device.pk
     assert [device.pk for device in suggestion.devices] == [named_later.device.pk, unnamed_early.device.pk]
 
@@ -297,3 +297,14 @@ def test_this_machine_is_the_merge_target_and_keeps_its_own_macs(settings: Setti
     with pytest.raises(ValueError, match="Cannot split 02:00:5e:00:00:f8 from this machine"):
         split_interface(collector)
     split_interface(phone)
+
+
+def test_suggest_merges_matches_mdns_and_wsd_hostnames() -> None:
+    wired = make_interface("02:00:5e:00:00:01", first_seen=T0)
+    make_fact(wired, "wsd", "hostname", "DESK-PC")
+    wireless = make_interface("02:00:5e:00:00:02", first_seen=T0 + timedelta(hours=1))
+    make_fact(wireless, "mdns", "hostname", "desk-pc.local.")
+
+    [suggestion] = suggest_merges()
+    assert suggestion.hostname == "desk-pc"
+    assert {device.pk for device in suggestion.devices} == {wired.device.pk, wireless.device.pk}

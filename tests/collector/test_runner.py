@@ -13,7 +13,7 @@ from pytest_django.fixtures import Settings
 
 from netrecon.collector import ingest, lan, runner
 from netrecon.collector.scheduler import Job, Scheduler
-from netrecon.collector.sources import arp_scan, ipv6_sweep, mdns, neigh, ssdp
+from netrecon.collector.sources import arp_scan, ipv6_sweep, mdns, neigh, ssdp, wsd
 from netrecon.collector.tools import ToolError
 from netrecon.inventory.models import AddressSighting, CollectorHeartbeat, Event, Fact, Interface, ScanRun
 from tests.fixtures import read_fixture
@@ -65,7 +65,7 @@ def test_run_schedules_the_jobs(monkeypatch: pytest.MonkeyPatch, settings: Setti
 
     monkeypatch.setattr(runner, "Scheduler", FakeScheduler)
     runner.run(stop)
-    assert [job.name for job in created[0].jobs] == ["neigh", "arp-scan", "ipv6_sweep", "mdns", "ssdp"]
+    assert [job.name for job in created[0].jobs] == ["neigh", "arp-scan", "ipv6_sweep", "mdns", "ssdp", "wsd"]
 
 
 @pytest.mark.django_db
@@ -105,6 +105,8 @@ def lan_found(monkeypatch: pytest.MonkeyPatch, settings: Settings) -> None:
     monkeypatch.setattr(mdns, "run", lambda interface, *, timeout: "")
     # SSDP finds nothing, unless a test says otherwise.
     monkeypatch.setattr(ssdp, "run", lambda interface, *, timeout: "")
+    # WSD finds nothing, unless a test says otherwise.
+    monkeypatch.setattr(wsd, "run", lambda interface, *, timeout: "")
 
 
 @pytest.mark.django_db
@@ -612,6 +614,82 @@ def test_ssdp_job_fails_without_lan_interface(monkeypatch: pytest.MonkeyPatch, s
 
     monkeypatch.setattr(lan, "detect_lan_interface", not_found)
     assert not runner.ssdp_job().run(15)
+
+
+@pytest.mark.django_db
+@pytest.mark.usefixtures("lan_found")
+def test_wsd_job(monkeypatch: pytest.MonkeyPatch, settings: Settings) -> None:
+    settings.NETRECON_WSD_INTERVAL = timedelta(seconds=1200)
+    raw = read_fixture("wsd.json")
+    calls: list[tuple[str, float]] = []
+
+    def fake_run(interface: lan.Link, *, timeout: float) -> str:
+        calls.append((interface.name, timeout))
+        return raw
+
+    monkeypatch.setattr(wsd, "run", fake_run)
+    job = runner.wsd_job()
+    assert (job.name, job.interval, job.timeout) == ("wsd", 1200, runner.WSD_TIMEOUT)
+    assert job.run(15)
+    assert calls == [("eth1", 15)]
+
+    scan = ScanRun.objects.get()
+    assert (scan.source, scan.status, scan.observation_count, scan.new_interface_count) == ("wsd", "ok", 5, 4)
+    assert scan.get_raw_output() == raw
+    assert list(
+        Fact.objects.filter(interface__mac="02:00:5e:00:00:14", source="wsd")
+        .order_by("key", "value")
+        .values_list("key", "value")
+    ) == [
+        ("friendly_name", "Study PC"),
+        ("hostname", "DESK-PC"),
+        ("manufacturer", "Example Systems"),
+        ("model", "Desktop Tower"),
+        ("workgroup", "WORKGROUP"),
+    ]
+    sighting = AddressSighting.objects.get(interface__mac="02:00:5e:00:00:19")
+    assert (sighting.address, sighting.sources) == ("192.0.2.25", ["wsd"])
+
+
+@pytest.mark.django_db
+@pytest.mark.usefixtures("lan_found")
+@pytest.mark.parametrize(("age", "found"), [(timedelta(minutes=1), True), (timedelta(days=1), False)])
+def test_wsd_job_uses_recent_sightings(monkeypatch: pytest.MonkeyPatch, age: timedelta, found: bool) -> None:
+    # The fixture's neighbour table has no MAC for 192.0.2.99.
+    sighting = ingest.Observation(
+        mac="02:00:5e:00:00:63",
+        source="arp-scan",
+        seen=timezone.now() - age,
+        address=ipaddress.ip_address("192.0.2.99"),
+    )
+    ingest.ingest([sighting], gap=timedelta(minutes=1))
+    raw = read_fixture("wsd.json")
+    monkeypatch.setattr(wsd, "run", lambda interface, *, timeout: raw)
+    assert runner.wsd_job().run(15)
+    facts = Fact.objects.filter(interface__mac="02:00:5e:00:00:63", source="wsd", key="hostname")
+    assert list(facts.values_list("value", flat=True)) == (["UNMAPPED-PC"] if found else [])
+
+
+@pytest.mark.django_db
+@pytest.mark.usefixtures("lan_found")
+def test_wsd_job_fails_when_its_source_does(monkeypatch: pytest.MonkeyPatch) -> None:
+    def fail(interface: lan.Link, *, timeout: float) -> str:
+        raise OSError("cannot bind multicast socket")
+
+    monkeypatch.setattr(wsd, "run", fail)
+    assert not runner.wsd_job().run(15)
+    assert ScanRun.objects.get().error == "cannot bind multicast socket"
+
+
+@pytest.mark.django_db
+def test_wsd_job_fails_without_lan_interface(monkeypatch: pytest.MonkeyPatch, settings: Settings) -> None:
+    settings.NETRECON_LAN_SUBNETS = SUBNETS
+
+    def not_found(subnets: object) -> lan.Link:
+        raise lan.LanInterfaceNotFound("nope")
+
+    monkeypatch.setattr(lan, "detect_lan_interface", not_found)
+    assert not runner.wsd_job().run(15)
 
 
 @pytest.mark.django_db
