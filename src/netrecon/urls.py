@@ -4,12 +4,13 @@ from django.views.generic import RedirectView
 
 from netrecon.collector.views import health_page
 from netrecon.core.health import healthz
+from netrecon.inventory.views import now_page
 
 urlpatterns = [
-    # The admin is the UI, so send the root URL to it. Temporary (302), so
-    # browsers don't cache it once there's a dashboard of its own.
-    path("", RedirectView.as_view(pattern_name="admin:index"), name="root"),
-    # Ahead of the admin's own URLs, which would take it for an app's.
+    # The "Now" page is the home page. Temporary (302) redirect to /admin/now/.
+    path("", RedirectView.as_view(pattern_name="now"), name="root"),
+    # Ahead of the admin's own URLs, which would take them for an app's.
+    path("admin/now/", admin.site.admin_view(now_page), name="now"),
     path("admin/health/", admin.site.admin_view(health_page), name="health"),
     path("admin/", admin.site.urls),
     # Unauthenticated, for the container health check (see core/health.py).

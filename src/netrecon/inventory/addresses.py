@@ -50,3 +50,9 @@ def address_scope(address: IPAddress) -> Scope:
     if address in _IPV6_ULA:
         return Scope.ULA
     return Scope.GLOBAL
+
+
+def address_sort_key(address: str) -> tuple[int, IPAddress]:
+    """Sort key that puts IPv4 addresses before IPv6, then numerically."""
+    ip = ipaddress.ip_address(address)
+    return ip.version, ip

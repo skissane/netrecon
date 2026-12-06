@@ -4,7 +4,6 @@ Devices are the one thing edited here. Interfaces, sightings, facts, scan runs,
 events and the heartbeat are what the collector found, so they're read-only.
 """
 
-import ipaddress
 from collections.abc import Iterable, Sequence
 from datetime import datetime
 from typing import Any, override
@@ -20,6 +19,7 @@ from django.utils import timezone
 from django.utils.html import format_html, format_html_join
 from django.utils.safestring import SafeString, mark_safe
 
+from netrecon.inventory.addresses import address_sort_key
 from netrecon.inventory.models import (
     SUGGESTED_CATEGORIES,
     AddressSighting,
@@ -76,11 +76,6 @@ def _category_suggestions() -> list[str]:
     in_use = _values_in_use("category")
     lowered = {value.lower() for value in in_use}
     return sorted([*in_use, *(c for c in SUGGESTED_CATEGORIES if c.lower() not in lowered)], key=str.lower)
-
-
-def _address_sort_key(address: str) -> tuple[int, ipaddress.IPv4Address | ipaddress.IPv6Address]:
-    ip = ipaddress.ip_address(address)
-    return ip.version, ip
 
 
 def _format_time(value: datetime) -> str:
@@ -206,7 +201,7 @@ class DeviceAdmin(admin.ModelAdmin[Device]):
             for sighting in getattr(interface, "latest_sightings", ())
         }
         return format_html_join(
-            mark_safe("<br>"), "{}", ((address,) for address in sorted(found, key=_address_sort_key))
+            mark_safe("<br>"), "{}", ((address,) for address in sorted(found, key=address_sort_key))
         )
 
     @admin.display(description="online", boolean=True)

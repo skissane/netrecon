@@ -1,0 +1,54 @@
+/* Styles for the admin's "Now" page, using Django admin CSS variables. */
+
+.now-banner {
+  margin-bottom: 12px;
+  padding: 10px 14px;
+  border-radius: 4px;
+  border: 1px solid var(--hairline-color);
+  background: var(--darkened-bg);
+}
+
+.now-banner-warning {
+  background: var(--message-warning-bg);
+  border-color: var(--border-color);
+}
+
+.now-banner-stale {
+  background: var(--message-error-bg);
+  border-color: var(--error-fg);
+}
+
+.now-banner-pending {
+  background: var(--message-warning-bg);
+  border-color: var(--border-color);
+}
+
+.now-banner-ok {
+  background: var(--darkened-bg);
+}
+
+.now-toolbar {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: space-between;
+  align-items: baseline;
+  gap: 8px 16px;
+  margin-bottom: 16px;
+}
+
+.now-group {
+  margin-bottom: 20px;
+}
+
+.now-table {
+  width: 100%;
+}
+
+.now-meta {
+  color: var(--body-quiet-color);
+  font-size: 0.9em;
+}
+
+.now-mono {
+  font-family: var(--font-family-monospace);
+}

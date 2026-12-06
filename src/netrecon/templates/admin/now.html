@@ -1,0 +1,134 @@
+{% extends "admin/base_site.html" %}
+
+{% load static %}
+
+{% block extrahead %}
+  {{ block.super }}
+  <meta http-equiv="refresh" content="{{ refresh_seconds }}">
+  <script src="{% static 'core/local_times.js' %}" defer></script>
+{% endblock extrahead %}
+{% block extrastyle %}
+  {{ block.super }}
+  <link rel="stylesheet" href="{% static 'inventory/now.css' %}">
+{% endblock extrastyle %}
+{% block breadcrumbs %}
+  <div class="breadcrumbs">
+    <a href="{% url 'admin:index' %}">Home</a>
+    › Now
+  </div>
+{% endblock breadcrumbs %}
+{% block content %}
+  <div id="content-main">
+    {% if events_banner.total %}
+      <div class="now-banner now-banner-warning" role="status">
+        <strong>{{ events_banner.total }} unacknowledged event{{ events_banner.total|pluralize }}</strong>
+        ({% for label, count in events_banner.by_kind %}{{ label }}: {{ count }}{% if not forloop.last %}, {% endif %}{% endfor %})
+        — <a href="{% url 'admin:inventory_event_changelist' %}?acknowledged__exact=0">Review events</a>
+      </div>
+    {% endif %}
+    <div class="now-banner now-banner-{{ heartbeat.status }}" role="status">
+      {% if heartbeat.status == "pending" %}
+        Collector has not started yet.
+      {% elif heartbeat.status == "stale" %}
+        <strong>Collector heartbeat is stale:</strong>
+        last alive {{ heartbeat.age }}
+        (<time data-lt-local
+               datetime="{{ heartbeat.last_alive_iso }}">{{ heartbeat.last_alive|date:"Y-m-d H:i" }} UTC</time>).
+      {% else %}
+        Collector heartbeat: {{ heartbeat.age }}
+        (<time data-lt-local
+               datetime="{{ heartbeat.last_alive_iso }}">{{ heartbeat.last_alive|date:"Y-m-d H:i" }} UTC</time>).
+      {% endif %}
+      <a href="{% url 'health' %}">Health</a>
+    </div>
+    <div class="now-toolbar">
+      <div class="now-summary">
+        <strong>{{ device_count }} device{{ device_count|pluralize }} online</strong>
+        (last {{ online_window_minutes }} minute{{ online_window_minutes|pluralize }}).
+        {% if ignored_online_count %}
+          <a href="{% url 'admin:inventory_device_changelist' %}?online=yes&amp;ignored__exact=1">
+            {{ ignored_online_count }} ignored online
+          </a>.
+        {% endif %}
+        Updated
+        <time data-lt-local datetime="{{ rendered_at_iso }}">{{ rendered_at|date:"Y-m-d H:i" }} UTC</time>.
+        <span data-lt-local-only hidden>
+          Times in <span data-lt-time-zone></span>.
+        </span>
+      </div>
+      <div class="now-controls">
+        Group by:
+        {% if group_by == "owner" %}
+          <strong aria-current="page">Owner</strong>
+          | <a href="?group=category">Category</a>
+        {% else %}
+          <a href="?group=owner">Owner</a>
+          | <strong aria-current="page">Category</strong>
+        {% endif %}
+        · <a href="{% url 'admin:inventory_device_changelist' %}?online=yes">Device list</a>
+      </div>
+    </div>
+    {% if not groups %}
+      <p>No devices online in the last {{ online_window_minutes }} minute{{ online_window_minutes|pluralize }}.</p>
+    {% endif %}
+    {% for group in groups %}
+      <section class="module now-group{% if group.is_unnamed %} now-group-unnamed{% endif %}">
+        <h2>{{ group.heading }} ({{ group.devices|length }})</h2>
+        <table class="now-table">
+          <thead>
+            <tr>
+              <th scope="col">Device</th>
+              <th scope="col">
+                {% if group_by == "owner" %}
+                  Category
+                {% else %}
+                  Owner
+                {% endif %}
+              </th>
+              <th scope="col">Vendor / Hints</th>
+              <th scope="col">Addresses</th>
+              <th scope="col">Last seen</th>
+            </tr>
+          </thead>
+          <tbody>
+            {% for row in group.devices %}
+              <tr>
+                <td>
+                  <a href="{% url 'admin:inventory_device_change' row.device_id %}">
+                    {% if row.is_unnamed %}
+                      (unnamed)
+                    {% else %}
+                      {{ row.name }}
+                    {% endif %}
+                  </a>
+                  {% if row.macs %}<div class="now-meta now-mono">{{ row.macs|join:", " }}</div>{% endif %}
+                </td>
+                <td>
+                  {% if group_by == "owner" %}
+                    {{ row.category }}
+                  {% else %}
+                    {{ row.owner }}
+                  {% endif %}
+                </td>
+                <td>
+                  {% if row.vendors %}
+                    <div>{{ row.vendors|join:", " }}</div>
+                  {% elif row.has_randomised_mac %}
+                    <div class="now-meta">Randomised MAC</div>
+                  {% endif %}
+                  {% if row.hints %}<div class="now-meta">{{ row.hints|join:" · " }}</div>{% endif %}
+                </td>
+                <td class="now-mono">
+                  {% for address in row.addresses %}<div>{{ address }}</div>{% endfor %}
+                </td>
+                <td>
+                  <time data-lt-local datetime="{{ row.last_seen_iso }}">{{ row.last_seen|date:"Y-m-d H:i" }} UTC</time>
+                </td>
+              </tr>
+            {% endfor %}
+          </tbody>
+        </table>
+      </section>
+    {% endfor %}
+  </div>
+{% endblock content %}
