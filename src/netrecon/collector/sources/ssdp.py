@@ -1,29 +1,24 @@
 """Source: SSDP / UPnP device discovery.
 
 Sends SSDP ``M-SEARCH`` multicast queries on the LAN interface (UDP port 1900),
-fetches each answering device's UPnP description XML over HTTP with strict
-URL validation, timeout, and size bounds, extracts ``friendly_name``,
-``manufacturer``, and ``model`` facts, and correlates responder IPs to MACs
-via the kernel's neighbour table and recent sightings.
+fetches each answering device's UPnP description XML (via ``xmlfetch``), extracts
+``friendly_name``, ``manufacturer`` and ``model`` facts, and correlates responder
+IPs to MACs via the kernel's neighbour table and recent sightings.
 """
 
 import contextlib
 import dataclasses
-import http.client
 import ipaddress
 import json
 import logging
 import selectors
 import socket
 import time
-import urllib.parse
-import xml.etree.ElementTree as ET
-import xml.parsers.expat as pyexpat
 from collections.abc import Mapping, Sequence
 from datetime import datetime
-from typing import Any, NoReturn
+from typing import Any
 
-from netrecon.collector import lan
+from netrecon.collector import lan, xmlfetch
 from netrecon.collector.ingest import Observation
 from netrecon.collector.sources import neigh
 from netrecon.inventory.addresses import IPAddress
@@ -38,13 +33,12 @@ SSDP_MULTICAST_V6 = "ff02::c"
 SEARCH_TARGETS: tuple[str, ...] = ("ssdp:all", "upnp:rootdevice")
 
 # Bounds for untrusted device responses and XML fetches.
-MAX_XML_BYTES = 256 * 1024
 MAX_LOCATIONS = 100
+MAX_RESPONSES = 1000
 FETCH_TIMEOUT = 5.0
 _MSEARCH_WINDOW = 4.0
 _MSEARCH_MX = 3
 _NEIGH_RESERVE = 5.0
-_READ_CHUNK_BYTES = 16 * 1024
 _RECV_BUFFER_BYTES = 65535
 
 
@@ -67,31 +61,6 @@ class DeviceDescription:
     manufacturer: str = ""
     model_name: str = ""
     model_number: str = ""
-
-
-class _XmlSecurityError(Exception):
-    """Raised when an XML document contains a forbidden DTD or entity declaration."""
-
-
-def _forbid_xml_entity(*_args: object, **_kwargs: object) -> NoReturn:
-    raise _XmlSecurityError("XML DTD and entity declarations are not allowed")
-
-
-def _local_name(tag: str) -> str:
-    """Strip any ``{namespace}`` prefix from an ElementTree tag."""
-    return tag.rsplit("}", 1)[-1]
-
-
-def _parse_address(text: str) -> IPAddress | None:
-    """Parse an IPv4 or IPv6 address, stripping any ``%zone`` suffix."""
-    cleaned = text.split("%", 1)[0].strip()
-    try:
-        address = ipaddress.ip_address(cleaned)
-    except ValueError:
-        return None
-    if address.is_unspecified:
-        return None
-    return address
 
 
 def parse_msearch_response(text: str, address: IPAddress) -> SsdpResponse | None:
@@ -125,49 +94,22 @@ def parse_msearch_response(text: str, address: IPAddress) -> SsdpResponse | None
 
 
 def parse_description_xml(xml_text: str | bytes) -> DeviceDescription | None:
-    """Parse a UPnP device description XML document.
-
-    Enforces ``MAX_XML_BYTES``, rejects DTD and entity declarations at the
-    Expat layer, and reads only the top-level ``<device>`` element under
-    ``<root>`` (ignoring nested ``<deviceList>`` sub-devices).
-    """
-    raw_bytes = xml_text if isinstance(xml_text, bytes) else xml_text.encode("utf-8")
-    if not raw_bytes.strip():
+    """Parse a UPnP device description document with ``xmlfetch.parse_xml``,
+    reading only the root ``<device>`` (not ``<deviceList>`` sub-devices)."""
+    root = xmlfetch.parse_xml(xml_text)
+    if root is None:
         return None
-    if len(raw_bytes) > MAX_XML_BYTES:
-        logger.warning("Skipping UPnP description XML: size %d exceeds %d bytes", len(raw_bytes), MAX_XML_BYTES)
+    if xmlfetch.local_name(root.tag) != "root":
+        logger.warning("Skipping UPnP description: root element %r", root.tag)
         return None
-
-    builder = ET.TreeBuilder()
-    expat = pyexpat.ParserCreate(namespace_separator="}")
-    expat.buffer_text = True
-    expat.StartDoctypeDeclHandler = _forbid_xml_entity
-    expat.EntityDeclHandler = _forbid_xml_entity
-    expat.UnparsedEntityDeclHandler = _forbid_xml_entity
-    expat.ExternalEntityRefHandler = _forbid_xml_entity
-    expat.StartElementHandler = builder.start
-    expat.EndElementHandler = builder.end
-    expat.CharacterDataHandler = builder.data
-
-    try:
-        expat.Parse(raw_bytes, True)
-        root = builder.close()
-    except (pyexpat.ExpatError, _XmlSecurityError) as error:
-        logger.warning("Skipping UPnP description XML: %s", error)
-        return None
-
-    if _local_name(root.tag) != "root":
-        logger.warning("Skipping UPnP description XML: unexpected root element %r", root.tag)
-        return None
-
-    device = next((child for child in root if _local_name(child.tag) == "device"), None)
+    device = next((child for child in root if xmlfetch.local_name(child.tag) == "device"), None)
     if device is None:
-        logger.warning("Skipping UPnP description XML: missing <device> element")
+        logger.warning("Skipping UPnP description: no <device>")
         return None
 
     fields: dict[str, str] = {}
     for child in device:
-        name = _local_name(child.tag)
+        name = xmlfetch.local_name(child.tag)
         if name in ("friendlyName", "manufacturer", "modelName", "modelNumber"):
             value = (child.text or "").strip()
             if value:
@@ -199,122 +141,6 @@ def description_facts(description: DeviceDescription) -> tuple[tuple[str, str], 
     elif model_number:
         facts.add(("model", model_number))
     return tuple(sorted(facts))
-
-
-def validate_location_url(url: str, allowed_networks: Sequence[lan.IPNetwork]) -> str | None:
-    """Validate an SSDP ``LOCATION`` URL before fetching it.
-
-    Allows only plain ``http`` URLs whose host is a literal IP address that is
-    not loopback, multicast, or unspecified, and either is link-local or falls
-    within ``allowed_networks``.
-    """
-    cleaned = url.strip()
-    if not cleaned:
-        return None
-    try:
-        parsed = urllib.parse.urlsplit(cleaned)
-        _ = parsed.port
-    except ValueError:
-        return None
-    if parsed.scheme.lower() != "http":
-        return None
-    if parsed.hostname is None or parsed.username is not None or parsed.password is not None:
-        return None
-    address = _parse_address(parsed.hostname)
-    if address is None or address.is_loopback or address.is_multicast:
-        return None
-    if not (address.is_link_local or any(address in network for network in allowed_networks)):
-        return None
-    return cleaned
-
-
-def fetch_description(
-    url: str,
-    *,
-    timeout: float,
-    max_bytes: int = MAX_XML_BYTES,
-    interface_name: str = "",
-) -> str | None:
-    """Fetch a UPnP description XML document over HTTP with strict bounds.
-
-    Ignores proxy environment variables, refuses 3xx redirects, enforces both
-    socket timeouts and an overall deadline, and aborts if the body exceeds
-    ``max_bytes``.
-    """
-    if timeout <= 0:
-        return None
-    try:
-        parsed = urllib.parse.urlsplit(url)
-        port = parsed.port
-    except ValueError:
-        logger.debug("Skipping invalid SSDP location URL %r", url)
-        return None
-    if parsed.scheme.lower() != "http" or not parsed.hostname:
-        return None
-
-    hostname = parsed.hostname
-    address = _parse_address(hostname)
-    if isinstance(address, ipaddress.IPv6Address):
-        connect_host = f"{address}%{interface_name}" if address.is_link_local and interface_name else str(address)
-        host_header = f"[{address}]:{port}" if port is not None else f"[{address}]"
-    else:
-        connect_host = hostname
-        host_header = f"{hostname}:{port}" if port is not None else hostname
-
-    path = parsed.path or "/"
-    if parsed.query:
-        path = f"{path}?{parsed.query}"
-
-    deadline = time.monotonic() + timeout
-    conn = http.client.HTTPConnection(connect_host, port or 80, timeout=timeout)
-    try:
-        conn.request("GET", path, headers={"Host": host_header, "User-Agent": "netrecon-ssdp", "Connection": "close"})
-        response = conn.getresponse()
-        if response.status != 200:
-            logger.debug("Ignoring SSDP description %s: HTTP %d", url, response.status)
-            return None
-
-        raw_length = response.getheader("Content-Length")
-        if raw_length is not None:
-            try:
-                content_length = int(raw_length)
-            except ValueError:
-                content_length = -1
-            if content_length > max_bytes:
-                logger.warning(
-                    "Skipping SSDP description %s: Content-Length %d exceeds %d bytes",
-                    url,
-                    content_length,
-                    max_bytes,
-                )
-                return None
-
-        chunks = bytearray()
-        while True:
-            remaining = deadline - time.monotonic()
-            if remaining <= 0:
-                logger.debug("Timed out reading SSDP description %s", url)
-                return None
-            if conn.sock is not None:
-                conn.sock.settimeout(remaining)
-            chunk = response.read(_READ_CHUNK_BYTES)
-            if not chunk:
-                break
-            chunks.extend(chunk)
-            if len(chunks) > max_bytes:
-                logger.warning("Skipping SSDP description %s: body exceeds %d bytes", url, max_bytes)
-                return None
-
-        charset = response.headers.get_content_charset() or "utf-8"
-        try:
-            return chunks.decode(charset, errors="replace")
-        except LookupError:
-            return chunks.decode("utf-8", errors="replace")
-    except (OSError, http.client.HTTPException) as error:
-        logger.debug("Failed to fetch SSDP description %s: %s", url, error)
-        return None
-    finally:
-        conn.close()
 
 
 def observations(
@@ -403,7 +229,7 @@ def parse(text: str, seen: datetime, known: Mapping[IPAddress, str] | None = Non
         if not isinstance(raw_address, str) or not isinstance(raw_text, str):
             logger.warning("Skipping malformed SSDP response %r: wrong field types", entry)
             continue
-        address = _parse_address(raw_address)
+        address = xmlfetch.parse_address(raw_address)
         if address is None:
             logger.warning("Skipping unparseable SSDP responder address %r", raw_address)
             continue
@@ -489,9 +315,12 @@ def discover(interface: lan.Link, *, timeout: float = _MSEARCH_WINDOW) -> list[t
                     data, sender = sock.recvfrom(_RECV_BUFFER_BYTES)
                 except OSError:
                     continue
-                sender_ip = _parse_address(str(sender[0]))
+                sender_ip = xmlfetch.parse_address(str(sender[0]))
                 if sender_ip is not None:
                     responses.append((sender_ip, data.decode("utf-8", errors="replace")))
+                if len(responses) >= MAX_RESPONSES:
+                    logger.warning("SSDP: stopped at %d responses", MAX_RESPONSES)
+                    return responses
 
     return responses
 
@@ -516,11 +345,11 @@ def run(interface: lan.Link, *, timeout: float = 60.0) -> str:
         parsed = parse_msearch_response(raw_text, address)
         if parsed is None or not parsed.location:
             continue
-        valid_url = validate_location_url(parsed.location, allowed_networks)
+        valid_url = xmlfetch.validate_url(parsed.location, allowed_networks)
         if valid_url is None or valid_url in seen_urls:
             continue
         if len(urls_to_fetch) >= MAX_LOCATIONS:
-            logger.warning("SSDP discovery capped at %d unique description URLs", MAX_LOCATIONS)
+            logger.warning("SSDP: more than %d description URLs; fetching the first %d", MAX_LOCATIONS, MAX_LOCATIONS)
             break
         seen_urls.add(valid_url)
         urls_to_fetch.append(valid_url)
@@ -529,9 +358,9 @@ def run(interface: lan.Link, *, timeout: float = 60.0) -> str:
     for url in urls_to_fetch:
         budget = _remaining(deadline, _NEIGH_RESERVE)
         if budget <= 0:
-            logger.warning("SSDP description fetch reached timeout budget; stopping early")
+            logger.warning("SSDP: out of time; %d of %d descriptions fetched", len(descriptions), len(urls_to_fetch))
             break
-        xml_text = fetch_description(url, timeout=min(FETCH_TIMEOUT, budget), interface_name=interface.name)
+        xml_text = xmlfetch.fetch(url, timeout=min(FETCH_TIMEOUT, budget), interface_name=interface.name)
         if xml_text is not None:
             descriptions[url] = xml_text
 

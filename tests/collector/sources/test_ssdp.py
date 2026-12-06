@@ -1,18 +1,14 @@
-import contextlib
-import http.server
 import ipaddress
 import json
 import selectors
 import socket
-import threading
 import time
-from collections.abc import Iterator
 from datetime import UTC, datetime
-from typing import Any, override
+from typing import Any
 
 import pytest
 
-from netrecon.collector import lan
+from netrecon.collector import lan, xmlfetch
 from netrecon.collector.sources import neigh, ssdp
 from tests.fixtures import read_fixture
 
@@ -120,26 +116,6 @@ def test_parse_description_xml(xml_text: str | bytes, expected: ssdp.DeviceDescr
     assert ssdp.parse_description_xml(xml_text) == expected
 
 
-def test_parse_description_xml_rejects_oversized(caplog: pytest.LogCaptureFixture) -> None:
-    oversized = "<root><device><friendlyName>" + ("A" * ssdp.MAX_XML_BYTES) + "</friendlyName></device></root>"
-    assert ssdp.parse_description_xml(oversized) is None
-    assert "exceeds" in caplog.text
-
-
-@pytest.mark.parametrize(
-    "payload",
-    [
-        '<?xml version="1.0"?><!DOCTYPE foo [<!ENTITY xxe SYSTEM "file:///etc/passwd">]>'
-        "<root><device><friendlyName>&xxe;</friendlyName></device></root>",
-        '<?xml version="1.0"?><!DOCTYPE lolz [<!ENTITY lol "lol"><!ENTITY lol2 "&lol;&lol;">]>'
-        "<root><device><friendlyName>&lol2;</friendlyName></device></root>",
-    ],
-)
-def test_parse_description_xml_rejects_dtd_and_entities(payload: str, caplog: pytest.LogCaptureFixture) -> None:
-    assert ssdp.parse_description_xml(payload) is None
-    assert "DTD and entity declarations are not allowed" in caplog.text
-
-
 @pytest.mark.parametrize(
     ("description", "expected"),
     [
@@ -172,99 +148,6 @@ def test_parse_description_xml_rejects_dtd_and_entities(payload: str, caplog: py
 )
 def test_description_facts(description: ssdp.DeviceDescription, expected: tuple[tuple[str, str], ...]) -> None:
     assert ssdp.description_facts(description) == expected
-
-
-@pytest.mark.parametrize(
-    ("url", "expected"),
-    [
-        ("http://192.0.2.20:8008/ssdp/device-desc.xml", "http://192.0.2.20:8008/ssdp/device-desc.xml"),
-        ("  http://[2001:db8:0:1::30]:49152/desc.xml  ", "http://[2001:db8:0:1::30]:49152/desc.xml"),
-        ("http://[fe80::14]:8080/desc.xml", "http://[fe80::14]:8080/desc.xml"),
-        ("http://169.254.1.2:8080/desc.xml", "http://169.254.1.2:8080/desc.xml"),
-        # Rejected schemes, hostnames, and non-LAN/special IPs.
-        ("https://192.0.2.20:8443/desc.xml", None),
-        ("file:///etc/passwd", None),
-        ("http://device.local:8080/desc.xml", None),
-        ("http://127.0.0.1:8000/desc.xml", None),
-        ("http://[::1]:8000/desc.xml", None),
-        ("http://239.255.255.250:1900/desc.xml", None),
-        ("http://0.0.0.0:8080/desc.xml", None),
-        ("http://198.51.100.10:8080/desc.xml", None),
-        ("http://user:pass@192.0.2.20:8080/desc.xml", None),
-        ("http://192.0.2.20:99999/desc.xml", None),
-        ("", None),
-    ],
-)
-def test_validate_location_url(url: str, expected: str | None) -> None:
-    allowed = (ipaddress.ip_network("192.0.2.0/24"), ipaddress.ip_network("2001:db8:0:1::/64"))
-    assert ssdp.validate_location_url(url, allowed) == expected
-
-
-@contextlib.contextmanager
-def _http_server(handler_cls: type[http.server.BaseHTTPRequestHandler]) -> Iterator[str]:
-    server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), handler_cls)
-    thread = threading.Thread(target=server.serve_forever, daemon=True)
-    thread.start()
-    try:
-        yield f"http://127.0.0.1:{server.server_port}"
-    finally:
-        server.shutdown()
-        server.server_close()
-        thread.join(timeout=5)
-
-
-def test_fetch_description_bounds() -> None:
-    release_slow = threading.Event()
-
-    class Handler(http.server.BaseHTTPRequestHandler):
-        @override
-        def log_message(self, format: str, *args: object) -> None:
-            pass
-
-        def do_GET(self) -> None:
-            if self.path == "/ok.xml":
-                body = b"<root><device><friendlyName>OK</friendlyName></device></root>"
-                self.send_response(200)
-                self.send_header("Content-Type", "application/xml; charset=utf-8")
-                self.send_header("Content-Length", str(len(body)))
-                self.end_headers()
-                self.wfile.write(body)
-            elif self.path == "/redirect":
-                self.send_response(302)
-                self.send_header("Location", "/ok.xml")
-                self.end_headers()
-            elif self.path == "/missing":
-                self.send_response(404)
-                self.end_headers()
-            elif self.path == "/too-large-header":
-                self.send_response(200)
-                self.send_header("Content-Length", "1024")
-                self.end_headers()
-            elif self.path == "/too-large-stream":
-                self.send_response(200)
-                self.end_headers()
-                self.wfile.write(b"x" * 200)
-            elif self.path == "/slow":
-                release_slow.wait(timeout=5)
-                try:
-                    self.send_response(200)
-                    self.end_headers()
-                except OSError:
-                    pass
-
-    try:
-        with _http_server(Handler) as base:
-            assert ssdp.fetch_description(f"{base}/ok.xml", timeout=5.0) == (
-                "<root><device><friendlyName>OK</friendlyName></device></root>"
-            )
-            assert ssdp.fetch_description(f"{base}/redirect", timeout=5.0) is None
-            assert ssdp.fetch_description(f"{base}/missing", timeout=5.0) is None
-            assert ssdp.fetch_description(f"{base}/too-large-header", timeout=5.0, max_bytes=100) is None
-            assert ssdp.fetch_description(f"{base}/too-large-stream", timeout=5.0, max_bytes=100) is None
-            assert ssdp.fetch_description(f"{base}/slow", timeout=0.1) is None
-            assert ssdp.fetch_description(f"{base}/ok.xml", timeout=0.0) is None
-    finally:
-        release_slow.set()
 
 
 def test_parse_fixture(caplog: pytest.LogCaptureFixture) -> None:
@@ -492,11 +375,11 @@ def test_run_deduplicates_and_filters_urls(monkeypatch: pytest.MonkeyPatch) -> N
         ],
     )
 
-    def fake_fetch(url: str, *, timeout: float, max_bytes: int = ssdp.MAX_XML_BYTES, interface_name: str = "") -> str:
+    def fake_fetch(url: str, **_kwargs: object) -> str:
         fetched.append(url)
         return "<root><device><friendlyName>Living Room TV</friendlyName><modelName>OLED55</modelName></device></root>"
 
-    monkeypatch.setattr(ssdp, "fetch_description", fake_fetch)
+    monkeypatch.setattr(xmlfetch, "fetch", fake_fetch)
     monkeypatch.setattr(
         neigh,
         "run",
@@ -535,10 +418,62 @@ def test_run_stops_fetching_when_timeout_budget_exhausted(
     def fake_fetch(url: str, **_kwargs: object) -> None:
         fetched.append(url)
 
-    monkeypatch.setattr(ssdp, "fetch_description", fake_fetch)
+    monkeypatch.setattr(xmlfetch, "fetch", fake_fetch)
     monkeypatch.setattr(neigh, "run", lambda interface, *, timeout: "[]")
 
     raw = ssdp.run(link, timeout=10.0)
     assert fetched == []
     assert json.loads(raw)["descriptions"] == {}
-    assert "reached timeout budget" in caplog.text
+    assert "out of time" in caplog.text
+
+
+def test_discover_stops_at_max_responses(monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture) -> None:
+    link = lan.Link(name="eth1", mac="02:00:5e:00:00:f8", addresses=(ipaddress.ip_interface("192.0.2.248/24"),))
+
+    class FloodSocket:
+        def __init__(self, *_args: object) -> None:
+            pass
+
+        def setsockopt(self, *_args: object) -> None:
+            pass
+
+        def bind(self, _address: object) -> None:
+            pass
+
+        def setblocking(self, _flag: bool) -> None:
+            pass
+
+        def sendto(self, data: bytes, _address: object) -> int:
+            return len(data)
+
+        def recvfrom(self, _bufsize: int) -> tuple[bytes, tuple[str, int]]:
+            return b"HTTP/1.1 200 OK\r\n\r\n", ("192.0.2.20", 1900)
+
+        def __enter__(self) -> FloodSocket:
+            return self
+
+        def __exit__(self, *_exc: object) -> None:
+            pass
+
+    class AlwaysReady:
+        def __init__(self) -> None:
+            self.sock: Any = None
+
+        def register(self, fileobj: Any, _events: int) -> None:
+            self.sock = fileobj
+
+        def select(self, timeout: float | None = None) -> list[tuple[Any, int]]:
+            return [(type("Key", (), {"fileobj": self.sock})(), selectors.EVENT_READ)]
+
+        def __enter__(self) -> AlwaysReady:
+            return self
+
+        def __exit__(self, *_exc: object) -> None:
+            pass
+
+    monkeypatch.setattr(socket, "socket", FloodSocket)
+    monkeypatch.setattr(selectors, "DefaultSelector", AlwaysReady)
+    monkeypatch.setattr(ssdp, "MAX_RESPONSES", 5)
+
+    assert len(ssdp.discover(link, timeout=60.0)) == 5
+    assert "stopped at 5 responses" in caplog.text
