@@ -541,6 +541,75 @@ def test_query_handles_send_errors_and_deadline(
     assert "2 of 2 queries not sent" in caplog.text
 
 
+def test_query_frees_slots_of_unanswered_queries(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(rdns, "MAX_IN_FLIGHT", 1)
+    link = lan.Link(
+        name="eth1",
+        mac="02:00:5e:00:00:f8",
+        addresses=(ipaddress.ip_interface("192.0.2.248/24"),),
+    )
+    lost = ipaddress.IPv4Address("192.0.2.21")
+    clock = 0.0
+    waits: list[float] = []
+
+    class FakeSocket:
+        def __init__(self, *_args: object) -> None:
+            self.replies: list[tuple[bytes, tuple[str, int]]] = []
+
+        def bind(self, _address: object) -> None:
+            pass
+
+        def setblocking(self, _flag: bool) -> None:
+            pass
+
+        def sendto(self, data: bytes, _address: tuple[str, int]) -> int:
+            (query_id,) = struct.unpack_from("!H", data, 0)
+            decoded = rdns.decode_dns_name(data, 12)
+            assert decoded is not None
+            if decoded[0] == ADDR4.reverse_pointer:
+                self.replies.append((_build_ptr_response(ADDR4, query_id=query_id), ("192.0.2.1", 53)))
+            return len(data)
+
+        def recvfrom(self, _bufsize: int) -> tuple[bytes, tuple[str, int]]:
+            return self.replies.pop(0)
+
+        def __enter__(self) -> FakeSocket:
+            return self
+
+        def __exit__(self, *_exc: object) -> None:
+            pass
+
+    class FakeSelector:
+        def __init__(self) -> None:
+            self.sock: FakeSocket | None = None
+
+        def register(self, fileobj: FakeSocket, _events: int) -> None:
+            self.sock = fileobj
+
+        def select(self, timeout: float | None = None) -> list[tuple[Any, int]]:
+            nonlocal clock
+            assert self.sock is not None and timeout is not None
+            if self.sock.replies:
+                return [(type("Key", (), {"fileobj": self.sock})(), selectors.EVENT_READ)]
+            waits.append(timeout)
+            clock += timeout
+            return []
+
+        def __enter__(self) -> FakeSelector:
+            return self
+
+        def __exit__(self, *_exc: object) -> None:
+            pass
+
+    monkeypatch.setattr(socket, "socket", FakeSocket)
+    monkeypatch.setattr(selectors, "DefaultSelector", FakeSelector)
+    monkeypatch.setattr(time, "monotonic", lambda: clock)
+
+    responses = rdns.query(link, RESOLVER4, [lost, ADDR4], timeout=10.0)
+    assert [address for address, _packet in responses] == [ADDR4]
+    assert waits == [rdns._PER_QUERY_TIMEOUT]
+
+
 def test_run_without_resolver(caplog: pytest.LogCaptureFixture) -> None:
     caplog.set_level("INFO")
     link = lan.Link(

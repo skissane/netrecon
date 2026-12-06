@@ -291,7 +291,9 @@ def netbios_job() -> Job:
 
 
 def rdns_job() -> Job:
-    """Look up PTR records for known addresses against the configured DNS resolver."""
+    """Look up PTR records for known IPv4 addresses against the configured DNS
+    resolver. IPv6 addresses are left out: home routers rarely hold PTRs for
+    them, and they would be forwarded to the ISP's resolver."""
     interval = settings.NETRECON_RDNS_INTERVAL
     gap = interval * settings.NETRECON_GAP_INTERVALS
 
@@ -299,7 +301,7 @@ def rdns_job() -> Job:
         interface = find_lan_interface()
         if interface is None:
             return False
-        targets = list(ingest.recent_macs(online_since(timezone.now())))
+        targets = ingest.recent_ipv4(online_since(timezone.now()))
         result = scan(
             rdns.SOURCE,
             interface,

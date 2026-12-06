@@ -308,3 +308,16 @@ def test_suggest_merges_matches_mdns_and_wsd_hostnames() -> None:
     [suggestion] = suggest_merges()
     assert suggestion.hostname == "desk-pc"
     assert {device.pk for device in suggestion.devices} == {wired.device.pk, wireless.device.pk}
+
+
+def test_suggest_merges_matches_reverse_dns_names_by_first_label() -> None:
+    wired = make_interface("02:00:5e:00:00:01", first_seen=T0)
+    make_fact(wired, "rdns", "hostname", "desk-pc.lan")
+    wireless = make_interface("02:00:5e:00:00:02", first_seen=T0 + timedelta(hours=1))
+    make_fact(wireless, "mdns", "hostname", "desk-pc.local.")
+    for mac in ("02:00:5e:00:00:03", "02:00:5e:00:00:04"):
+        make_fact(make_interface(mac, first_seen=T0), "rdns", "hostname", "192.0.2.30")
+
+    [suggestion] = suggest_merges()
+    assert suggestion.hostname == "desk-pc"
+    assert {device.pk for device in suggestion.devices} == {wired.device.pk, wireless.device.pk}

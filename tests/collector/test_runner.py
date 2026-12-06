@@ -856,11 +856,7 @@ def test_rdns_job(monkeypatch: pytest.MonkeyPatch, settings: Settings) -> None:
         (
             "eth1",
             ipaddress.IPv4Address("192.0.2.1"),
-            [
-                ipaddress.IPv4Address("192.0.2.20"),
-                ipaddress.IPv6Address("2001:db8:0:1::20"),
-                ipaddress.IPv4Address("192.0.2.25"),
-            ],
+            [ipaddress.IPv4Address("192.0.2.20"), ipaddress.IPv4Address("192.0.2.25")],
             15,
         )
     ]

@@ -5,7 +5,9 @@ can make one physical device appear as several ``Device`` rows. These helpers
 re-home interfaces, events and timestamps atomically without losing history.
 """
 
+import contextlib
 import dataclasses
+import ipaddress
 from collections import defaultdict
 from collections.abc import Sequence
 from datetime import UTC, datetime
@@ -67,9 +69,15 @@ def order_devices_for_merge(devices: Sequence[Device]) -> list[Device]:
 
 
 def _normalize_hostname(value: str) -> str:
-    """Casefold and drop a trailing dot and ``.local``, so an mDNS name
-    (``desk-pc.local``) matches a WSD computer name (``DESK-PC``)."""
-    return value.strip().rstrip(".").casefold().removesuffix(".local")
+    """Casefold and keep only the first label, so an mDNS name
+    (``desk-pc.local``), a reverse DNS name (``desk-pc.lan``) and a WSD
+    computer name (``DESK-PC``) match. An IP address literal normalises to
+    the empty string."""
+    name = value.strip().rstrip(".").casefold()
+    with contextlib.suppress(ValueError):
+        ipaddress.ip_address(name)
+        return ""
+    return name.split(".", 1)[0]
 
 
 def merge_devices(
@@ -193,7 +201,7 @@ def split_interface(
 
 def suggest_merges() -> list[MergeSuggestion]:
     """Suggest groups of non-ignored devices that share a normalised
-    ``hostname`` fact (from mDNS or WSD)."""
+    ``hostname`` fact (from mDNS, WSD, NetBIOS or reverse DNS)."""
     rows = (
         Fact.objects.filter(key="hostname", interface__device__ignored=False)
         .exclude(value="")

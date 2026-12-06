@@ -1,8 +1,8 @@
 """Source: reverse DNS (PTR) hostname discovery.
 
 Sends RFC 1035 DNS ``PTR`` queries over UDP port 53 to a configurable resolver
-(defaulting to ``NETRECON_LAN_GATEWAY``) for recently observed IPv4 and IPv6
-addresses, parses the responses, and records discovered hostnames as facts
+(defaulting to ``NETRECON_LAN_GATEWAY``) for recently observed addresses,
+parses the responses, and records discovered hostnames as facts
 keyed by source ``rdns``.
 """
 
@@ -49,6 +49,8 @@ MAX_TARGETS = 512
 MAX_RESPONSES = 512
 MAX_IN_FLIGHT = 16
 _QUERY_TIMEOUT = 10.0
+# How long one query keeps its slot in the window without an answer.
+_PER_QUERY_TIMEOUT = 2.0
 _RECV_BUFFER_BYTES = 4096
 
 
@@ -360,14 +362,17 @@ def query(
 
         deadline = time.monotonic() + timeout
         base_id = secrets.randbits(16)
-        pending: dict[int, IPAddress] = {}
+        # Query ID -> (target, time its slot expires).
+        pending: dict[int, tuple[IPAddress, float]] = {}
         next_index = 0
         send_errors = 0
+        unanswered = 0
 
         def fill_window() -> None:
             nonlocal next_index, send_errors
             while next_index < len(filtered) and len(pending) < MAX_IN_FLIGHT:
-                if deadline - time.monotonic() <= 0:
+                now = time.monotonic()
+                if deadline - now <= 0:
                     break
                 target = filtered[next_index]
                 query_id = (base_id + next_index) & 0xFFFF
@@ -378,16 +383,25 @@ def query(
                     logger.debug("rDNS sendto %s failed: %s", resolver, error)
                     send_errors += 1
                     continue
-                pending[query_id] = target
+                pending[query_id] = (target, now + _PER_QUERY_TIMEOUT)
 
         fill_window()
         while pending:
-            remaining = deadline - time.monotonic()
-            if remaining <= 0:
+            now = time.monotonic()
+            wait_until = min(deadline, min(expires for _target, expires in pending.values()))
+            if deadline - now <= 0:
                 break
-            ready = selector.select(timeout=remaining)
+            ready = selector.select(timeout=max(0.0, wait_until - now))
             if not ready:
-                break
+                if wait_until >= deadline:
+                    break
+                # Unanswered queries give up their slots to the next targets.
+                expired = [query_id for query_id, (_target, expires) in pending.items() if expires <= wait_until]
+                for query_id in expired:
+                    del pending[query_id]
+                unanswered += len(expired)
+                fill_window()
+                continue
             for key, _mask in ready:
                 recv_sock: Any = key.fileobj
                 try:
@@ -398,15 +412,18 @@ def query(
                 if sender_ip != resolver or sender[1] != DNS_PORT or len(data) < 2:
                     continue
                 (reply_id,) = struct.unpack_from("!H", data, 0)
-                target = pending.pop(reply_id, None)
-                if target is None:
+                entry = pending.pop(reply_id, None)
+                if entry is None:
                     continue
-                responses.append((target, data))
+                responses.append((entry[0], data))
                 if len(responses) >= MAX_RESPONSES:
                     logger.warning("rDNS: stopped at %d responses", MAX_RESPONSES)
                     return responses
                 fill_window()
 
+        unanswered += len(pending)
+        if unanswered:
+            logger.info("rDNS: %d of %d queries unanswered", unanswered, len(filtered))
         unsent = send_errors + (len(filtered) - next_index)
         if unsent:
             logger.warning("rDNS: %d of %d queries not sent", unsent, len(filtered))
