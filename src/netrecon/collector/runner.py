@@ -20,7 +20,19 @@ from django.utils import timezone
 
 from netrecon.collector import events, ingest, lan
 from netrecon.collector.scheduler import Job, Scheduler
-from netrecon.collector.sources import arp_scan, ipv6_sweep, mdns, mld, neigh, netbios, passive, rdns, ssdp, wsd
+from netrecon.collector.sources import (
+    arp_scan,
+    ipv6_sweep,
+    lockdownd,
+    mdns,
+    mld,
+    neigh,
+    netbios,
+    passive,
+    rdns,
+    ssdp,
+    wsd,
+)
 from netrecon.collector.tools import ToolError
 from netrecon.inventory.addresses import IPAddress, Scope, address_scope
 from netrecon.inventory.models import CollectorHeartbeat, ScanRun, online_since
@@ -55,6 +67,10 @@ NETBIOS_TIMEOUT = 30.0
 
 # How long reverse DNS (PTR) lookups against the resolver may take.
 RDNS_TIMEOUT = 30.0
+
+# How long Apple lockdownd probes may take (concurrent TCP probes and the
+# neighbour table).
+LOCKDOWND_TIMEOUT = 30.0
 
 # How long an active MLD general query and report capture may take.
 MLD_TIMEOUT = 30.0
@@ -327,6 +343,31 @@ def rdns_job() -> Job:
     return Job(name=rdns.SOURCE, interval=interval.total_seconds(), timeout=RDNS_TIMEOUT, run=run)
 
 
+def lockdownd_job() -> Job:
+    """Query Apple lockdownd (TCP 62078) on known IPv4 addresses on the LAN."""
+    interval = settings.NETRECON_LOCKDOWND_INTERVAL
+    gap = interval * settings.NETRECON_GAP_INTERVALS
+
+    def run(timeout: float) -> bool:
+        interface = find_lan_interface()
+        if interface is None:
+            return False
+        targets = ingest.recent_ipv4(online_since(timezone.now()))
+        result = scan(
+            lockdownd.SOURCE,
+            interface,
+            gap,
+            lambda _name: lockdownd.run(interface, targets, timeout=timeout),
+            parse,
+        )
+        return result.status == ScanRun.Status.OK
+
+    def parse(text: str, seen: datetime) -> list[ingest.Observation]:
+        return lockdownd.parse(text, seen, ingest.recent_macs(online_since(seen)))
+
+    return Job(name=lockdownd.SOURCE, interval=interval.total_seconds(), timeout=LOCKDOWND_TIMEOUT, run=run)
+
+
 def mld_job(stop: threading.Event | None = None) -> Job:
     """Send an MLDv2 General Query to ``ff02::1`` and capture MLD reports."""
     interval = settings.NETRECON_MLD_INTERVAL
@@ -401,6 +442,7 @@ def jobs(stop: threading.Event | None = None) -> list[Job]:
         wsd_job(),
         netbios_job(),
         rdns_job(),
+        lockdownd_job(),
         mld_job(stop),
     ]
     if stop is not None and settings.NETRECON_PASSIVE_ENABLED:

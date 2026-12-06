@@ -14,7 +14,19 @@ from pytest_django.fixtures import Settings
 
 from netrecon.collector import events, ingest, lan, runner
 from netrecon.collector.scheduler import Job, Scheduler
-from netrecon.collector.sources import arp_scan, ipv6_sweep, mdns, mld, neigh, netbios, passive, rdns, ssdp, wsd
+from netrecon.collector.sources import (
+    arp_scan,
+    ipv6_sweep,
+    lockdownd,
+    mdns,
+    mld,
+    neigh,
+    netbios,
+    passive,
+    rdns,
+    ssdp,
+    wsd,
+)
 from netrecon.collector.tools import ToolError
 from netrecon.inventory.addresses import IPAddress
 from netrecon.inventory.models import AddressSighting, CollectorHeartbeat, Event, Fact, Interface, ScanRun
@@ -76,6 +88,7 @@ def test_run_schedules_the_jobs(monkeypatch: pytest.MonkeyPatch, settings: Setti
         "wsd",
         "netbios",
         "rdns",
+        "lockdownd",
         "mld",
         "passive",
     ]
@@ -124,6 +137,8 @@ def lan_found(monkeypatch: pytest.MonkeyPatch, settings: Settings) -> None:
     monkeypatch.setattr(netbios, "run", lambda interface, targets, *, timeout: "")
     # rDNS finds nothing, unless a test says otherwise.
     monkeypatch.setattr(rdns, "run", lambda interface, resolver, targets, *, timeout: "")
+    # lockdownd finds nothing, unless a test says otherwise.
+    monkeypatch.setattr(lockdownd, "run", lambda interface, targets, *, timeout: "")
     # MLD finds nothing, unless a test says otherwise.
     monkeypatch.setattr(mld, "run", lambda interface, *, timeout, stop=None: "")
 
@@ -808,6 +823,79 @@ def test_netbios_job_fails_without_lan_interface(monkeypatch: pytest.MonkeyPatch
 
     monkeypatch.setattr(lan, "detect_lan_interface", not_found)
     assert not runner.netbios_job().run(15)
+
+
+@pytest.mark.django_db
+@pytest.mark.usefixtures("lan_found")
+def test_lockdownd_job(monkeypatch: pytest.MonkeyPatch, settings: Settings) -> None:
+    settings.NETRECON_LOCKDOWND_INTERVAL = timedelta(seconds=1200)
+    now = timezone.now()
+    ingest.ingest(
+        [
+            ingest.Observation(
+                mac="02:00:5e:00:00:28",
+                source="arp-scan",
+                seen=now - timedelta(minutes=1),
+                address=ipaddress.ip_address("192.0.2.40"),
+            ),
+            ingest.Observation(
+                mac="02:00:5e:00:00:63",
+                source="arp-scan",
+                seen=now - timedelta(minutes=1),
+                address=ipaddress.ip_address("192.0.2.99"),
+            ),
+            ingest.Observation(
+                mac="02:00:5e:00:00:99",
+                source="arp-scan",
+                seen=now - timedelta(days=1),
+                address=ipaddress.ip_address("192.0.2.150"),
+            ),
+        ],
+        gap=timedelta(minutes=1),
+    )
+    raw = read_fixture("lockdownd.json")
+    calls: list[tuple[str, list[ipaddress.IPv4Address], float]] = []
+
+    def fake_run(interface: lan.Link, targets: list[ipaddress.IPv4Address], *, timeout: float) -> str:
+        calls.append((interface.name, sorted(targets), timeout))
+        return raw
+
+    monkeypatch.setattr(lockdownd, "run", fake_run)
+    job = runner.lockdownd_job()
+    assert (job.name, job.interval, job.timeout) == ("lockdownd", 1200, runner.LOCKDOWND_TIMEOUT)
+    assert job.run(15)
+    assert calls == [("eth1", [ipaddress.IPv4Address("192.0.2.40"), ipaddress.IPv4Address("192.0.2.99")], 15)]
+
+    scan = ScanRun.objects.get()
+    assert (scan.source, scan.status, scan.observation_count, scan.new_interface_count) == ("lockdownd", "ok", 4, 2)
+    assert scan.get_raw_output() == raw
+    facts = Fact.objects.filter(source="lockdownd", key="model").order_by("interface__mac")
+    assert list(facts.values_list("interface__mac", "value")) == [
+        ("02:00:5e:00:00:28", "iPhone17,5"),
+        ("02:00:5e:00:00:63", "iPad16,3"),
+    ]
+
+
+@pytest.mark.django_db
+@pytest.mark.usefixtures("lan_found")
+def test_lockdownd_job_fails_when_its_source_does(monkeypatch: pytest.MonkeyPatch) -> None:
+    def fail(interface: lan.Link, targets: list[ipaddress.IPv4Address], *, timeout: float) -> str:
+        raise OSError("cannot read neighbours")
+
+    monkeypatch.setattr(lockdownd, "run", fail)
+    assert not runner.lockdownd_job().run(15)
+    assert ScanRun.objects.get().error == "cannot read neighbours"
+
+
+@pytest.mark.django_db
+def test_lockdownd_job_fails_without_lan_interface(monkeypatch: pytest.MonkeyPatch, settings: Settings) -> None:
+    settings.NETRECON_LAN_SUBNETS = SUBNETS
+
+    def not_found(subnets: object) -> lan.Link:
+        raise lan.LanInterfaceNotFound("nope")
+
+    monkeypatch.setattr(lan, "detect_lan_interface", not_found)
+    assert not runner.lockdownd_job().run(15)
 
 
 @pytest.mark.django_db

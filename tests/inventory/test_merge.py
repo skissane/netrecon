@@ -310,6 +310,20 @@ def test_suggest_merges_matches_mdns_and_wsd_hostnames() -> None:
     assert {device.pk for device in suggestion.devices} == {wired.device.pk, wireless.device.pk}
 
 
+def test_suggest_merges_matches_lockdownd_device_names() -> None:
+    first = make_interface("02:00:5e:00:00:01", first_seen=T0)
+    make_fact(first, "lockdownd", "friendly_name", "Example iPhone")
+    rotated = make_interface("02:00:5e:00:00:02", first_seen=T0 + timedelta(hours=1))
+    make_fact(rotated, "lockdownd", "friendly_name", "example iphone")
+    # Other sources' friendly names aren't unique enough to suggest merges.
+    for mac in ("02:00:5e:00:00:03", "02:00:5e:00:00:04"):
+        make_fact(make_interface(mac, first_seen=T0), "ssdp", "friendly_name", "Living Room TV")
+
+    [suggestion] = suggest_merges()
+    assert suggestion.hostname == "example iphone"
+    assert {device.pk for device in suggestion.devices} == {first.device.pk, rotated.device.pk}
+
+
 def test_suggest_merges_matches_reverse_dns_names_by_first_label() -> None:
     wired = make_interface("02:00:5e:00:00:01", first_seen=T0)
     make_fact(wired, "rdns", "hostname", "desk-pc.lan")

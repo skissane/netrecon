@@ -24,7 +24,19 @@ from django.utils import timezone
 
 from netrecon.collector import oui, runner
 from netrecon.collector.scheduler import OVERRUN_GRACE, Job
-from netrecon.collector.sources import arp_scan, ipv6_sweep, mdns, mld, neigh, netbios, passive, rdns, ssdp, wsd
+from netrecon.collector.sources import (
+    arp_scan,
+    ipv6_sweep,
+    lockdownd,
+    mdns,
+    mld,
+    neigh,
+    netbios,
+    passive,
+    rdns,
+    ssdp,
+    wsd,
+)
 from netrecon.core.management.commands.ensure_superuser import DEFAULT_USERNAME
 from netrecon.inventory.models import AddressSighting, CollectorHeartbeat, Device, Event, Interface, ScanRun
 
@@ -72,6 +84,7 @@ def sources() -> list[Source]:
         Source(wsd.SOURCE, settings.NETRECON_WSD_INTERVAL, timedelta(seconds=runner.WSD_TIMEOUT)),
         Source(netbios.SOURCE, settings.NETRECON_NETBIOS_INTERVAL, timedelta(seconds=runner.NETBIOS_TIMEOUT)),
         Source(rdns.SOURCE, settings.NETRECON_RDNS_INTERVAL, timedelta(seconds=runner.RDNS_TIMEOUT)),
+        Source(lockdownd.SOURCE, settings.NETRECON_LOCKDOWND_INTERVAL, timedelta(seconds=runner.LOCKDOWND_TIMEOUT)),
         Source(mld.SOURCE, settings.NETRECON_MLD_INTERVAL, timedelta(seconds=runner.MLD_TIMEOUT)),
     ]
     if settings.NETRECON_PASSIVE_ENABLED:
