@@ -50,29 +50,31 @@ def test_files(tmp_path: Path) -> None:
     wal.chmod(0o640)
     check = health.check_files(tmp_path, database, gid)
     assert check.status == Status.FAILED
-    assert check.detail == f"{wal} has mode 0640, not 0660"
+    assert check.detail == f"{wal}: mode 0640, expected 0660"
 
     check = health.check_files(tmp_path, tmp_path / "missing.sqlite3", gid + 1)
     assert check.status == Status.FAILED
-    assert f"{tmp_path} has group {gid}, not {gid + 1}" in check.detail
-    assert f"{tmp_path / 'missing.sqlite3'} is missing" in check.detail
+    assert f"{tmp_path}: group {gid}, expected {gid + 1}" in check.detail
+    assert f"{tmp_path / 'missing.sqlite3'} not found" in check.detail
 
 
 @pytest.mark.django_db
 def test_admin_user() -> None:
     assert health.check_admin_user().status == Status.FAILED
     user = User.objects.create_user(username="netadmin")
-    assert health.check_admin_user().detail == "netadmin isn't an active superuser"
+    assert health.check_admin_user().detail == "user netadmin is not an active superuser"
     user.is_staff = user.is_superuser = True
     user.save()
-    assert health.check_admin_user() == Check("Admin user", Status.OK, "netadmin exists")
+    assert health.check_admin_user() == Check("Admin user", Status.OK, "user netadmin exists")
 
 
 @pytest.mark.django_db
 def test_heartbeat() -> None:
     assert health.check_heartbeat(None, T0).status == Status.PENDING
     beat = heartbeat(alive=timedelta(seconds=-10))
-    assert health.check_heartbeat(beat, T0) == Check("Collector", Status.OK, "Alive 10s ago, started 30 min ago")
+    assert health.check_heartbeat(beat, T0) == Check(
+        "Collector", Status.OK, "last heartbeat 10s ago; started 30 min ago"
+    )
     assert health.check_heartbeat(beat, T0 + timedelta(minutes=3)).status == Status.FAILED
 
 
@@ -82,7 +84,7 @@ def test_source_ok() -> None:
     scan_run(timedelta(minutes=-10), ScanRun.Status.FAILED)
     scan_run(timedelta(minutes=-5), observation_count=12)
     check = health.check_source(SOURCE, beat, T0)
-    assert check == Check("Source arp-scan", Status.OK, "Last ran 4 min ago, with 12 observations")
+    assert check == Check("Source arp-scan", Status.OK, "last run 4 min ago, 12 observations")
     # A run in progress doesn't count, unless it's stuck.
     scan_run(timedelta(seconds=-10), ScanRun.Status.RUNNING)
     assert health.check_source(SOURCE, beat, T0).status == Status.OK
@@ -94,7 +96,7 @@ def test_source_failed() -> None:
     scan_run(timedelta(minutes=-1), ScanRun.Status.FAILED, error="arp-scan isn't installed")
     check = health.check_source(SOURCE, beat, T0)
     assert check.status == Status.FAILED
-    assert check.detail == "Last run, 60s ago, failed: arp-scan isn't installed"
+    assert check.detail == "last run failed (60s ago): arp-scan isn't installed"
 
 
 @pytest.mark.django_db
@@ -103,7 +105,7 @@ def test_source_stale() -> None:
     scan_run(timedelta(minutes=-20))
     check = health.check_source(SOURCE, beat, T0)
     assert check.status == Status.FAILED
-    assert check.detail.startswith("Last ran 19 min ago")
+    assert check.detail.startswith("last run 19 min ago")
 
 
 @pytest.mark.django_db
@@ -111,7 +113,7 @@ def test_source_stuck() -> None:
     beat = heartbeat()
     scan_run(timedelta(minutes=-10), ScanRun.Status.RUNNING)
     check = health.check_source(SOURCE, beat, T0)
-    assert check == Check("Source arp-scan", Status.FAILED, "A run has been going since 10 min ago")
+    assert check == Check("Source arp-scan", Status.FAILED, "run stuck since 10 min ago")
 
 
 @pytest.mark.django_db
@@ -119,12 +121,12 @@ def test_source_after_a_restart() -> None:
     # A run from before the collector started doesn't count.
     scan_run(timedelta(hours=-2))
     beat = heartbeat(started=timedelta(seconds=-20))
-    assert health.check_source(SOURCE, beat, T0) == Check("Source arp-scan", Status.PENDING, "Hasn't run yet")
+    assert health.check_source(SOURCE, beat, T0) == Check("Source arp-scan", Status.PENDING, "no run yet")
     # By the interval's jitter, the timeout and a minute's slack, it should have run.
     later = T0 + timedelta(minutes=3, seconds=30)
     check = health.check_source(SOURCE, beat, later)
     assert check.status == Status.FAILED
-    assert check.detail == "Hasn't run since the collector started 3 min ago"
+    assert check.detail == "no run since the collector started 3 min ago"
 
 
 @pytest.mark.django_db
@@ -139,7 +141,7 @@ def test_errors() -> None:
     assert health.check_errors(T0).status == Status.OK
     Event.objects.create(kind=Event.Kind.COLLECTOR_ERROR, detail="first", created=T0 - timedelta(minutes=5))
     Event.objects.create(kind=Event.Kind.COLLECTOR_ERROR, detail="second", created=T0 - timedelta(minutes=1))
-    assert health.check_errors(T0) == Check("Collector errors", Status.FAILED, "2 in the last hour; the latest: second")
+    assert health.check_errors(T0) == Check("Collector errors", Status.FAILED, "2 in the last hour; latest: second")
 
 
 @pytest.mark.django_db
@@ -151,7 +153,7 @@ def test_sightings() -> None:
     make_sighting(both, "fe80::1")
     make_sighting(make_interface("02:00:5e:00:00:02"), "192.0.2.11")
     check = health.check_sightings(pending=False)
-    assert check == Check("Devices", Status.OK, "2 devices: 2 seen over IPv4, 1 over IPv6, 1 over both")
+    assert check == Check("Devices", Status.OK, "2 devices; seen over IPv4: 2, IPv6: 1, both: 1")
 
 
 def test_overall() -> None:

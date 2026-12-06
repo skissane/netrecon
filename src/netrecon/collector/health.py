@@ -87,11 +87,11 @@ def check_migrations() -> Check:
         executor = MigrationExecutor(connection)
         unapplied = executor.migration_plan(executor.loader.graph.leaf_nodes())
     except DatabaseError as error:
-        return Check(name, Status.FAILED, f"Database error: {error}")
+        return Check(name, Status.FAILED, f"database error: {error}")
     if unapplied:
         names = ", ".join(f"{migration.app_label}.{migration.name}" for migration, _ in unapplied)
-        return Check(name, Status.FAILED, f"Unapplied migrations: {names}")
-    return Check(name, Status.OK, "Answers, with every migration applied")
+        return Check(name, Status.FAILED, f"unapplied migrations: {names}")
+    return Check(name, Status.OK, "all migrations applied")
 
 
 def check_files(data_dir: Path, database: Path, gid: int = APP_GID) -> Check:
@@ -106,36 +106,36 @@ def check_files(data_dir: Path, database: Path, gid: int = APP_GID) -> Check:
             info = path.stat()
         except FileNotFoundError:
             if path in (data_dir, database):
-                problems.append(f"{path} is missing")
+                problems.append(f"{path} not found")
             continue
         mode = stat.S_IMODE(info.st_mode)
         if mode != wanted:
-            problems.append(f"{path} has mode {mode:04o}, not {wanted:04o}")
+            problems.append(f"{path}: mode {mode:04o}, expected {wanted:04o}")
         if info.st_gid != gid:
-            problems.append(f"{path} has group {info.st_gid}, not {gid}")
+            problems.append(f"{path}: group {info.st_gid}, expected {gid}")
     if problems:
         return Check(name, Status.FAILED, "; ".join(problems))
-    return Check(name, Status.OK, f"Group-writable, in {data_dir}")
+    return Check(name, Status.OK, f"{data_dir}: modes and group OK")
 
 
 def check_admin_user() -> Check:
     name = "Admin user"
     user = get_user_model().objects.filter(username=DEFAULT_USERNAME).first()
     if user is None:
-        return Check(name, Status.FAILED, f"There's no {DEFAULT_USERNAME} user")
+        return Check(name, Status.FAILED, f"user {DEFAULT_USERNAME} not found")
     if not (user.is_active and user.is_staff and user.is_superuser):
-        return Check(name, Status.FAILED, f"{DEFAULT_USERNAME} isn't an active superuser")
-    return Check(name, Status.OK, f"{DEFAULT_USERNAME} exists")
+        return Check(name, Status.FAILED, f"user {DEFAULT_USERNAME} is not an active superuser")
+    return Check(name, Status.OK, f"user {DEFAULT_USERNAME} exists")
 
 
 def check_heartbeat(heartbeat: CollectorHeartbeat | None, now: datetime) -> Check:
     name = "Collector"
     if heartbeat is None:
-        return Check(name, Status.PENDING, "Hasn't started yet")
+        return Check(name, Status.PENDING, "not started yet")
     if now - heartbeat.last_alive > HEARTBEAT_MAX_AGE:
-        return Check(name, Status.FAILED, f"Last alive {_ago(heartbeat.last_alive, now)}")
-    started = f", started {_ago(heartbeat.started, now)}" if heartbeat.started else ""
-    return Check(name, Status.OK, f"Alive {_ago(heartbeat.last_alive, now)}{started}")
+        return Check(name, Status.FAILED, f"last heartbeat {_ago(heartbeat.last_alive, now)}")
+    started = f"; started {_ago(heartbeat.started, now)}" if heartbeat.started else ""
+    return Check(name, Status.OK, f"last heartbeat {_ago(heartbeat.last_alive, now)}{started}")
 
 
 def check_source(source: Source, heartbeat: CollectorHeartbeat | None, now: datetime) -> Check:
@@ -145,20 +145,20 @@ def check_source(source: Source, heartbeat: CollectorHeartbeat | None, now: date
     stuck_since = now - source.timeout - timedelta(seconds=OVERRUN_GRACE) - SLACK
     stuck = runs.filter(status=ScanRun.Status.RUNNING, started__lt=stuck_since).order_by("started").first()
     if stuck is not None:
-        return Check(name, Status.FAILED, f"A run has been going since {_ago(stuck.started, now)}")
+        return Check(name, Status.FAILED, f"run stuck since {_ago(stuck.started, now)}")
     latest = runs.exclude(status=ScanRun.Status.RUNNING).order_by("-started").first()
     started = heartbeat.started if heartbeat else None
     if latest is None or (started is not None and latest.started < started):
         # The first run comes within the scheduler's jitter of the collector starting.
         if started is None or now < started + source.interval * Job.jitter + source.timeout + SLACK:
-            return Check(name, Status.PENDING, "Hasn't run yet")
-        return Check(name, Status.FAILED, f"Hasn't run since the collector started {_ago(started, now)}")
+            return Check(name, Status.PENDING, "no run yet")
+        return Check(name, Status.FAILED, f"no run since the collector started {_ago(started, now)}")
     if latest.status == ScanRun.Status.FAILED:
-        return Check(name, Status.FAILED, f"Last run, {_ago(latest.started, now)}, failed: {latest.error}")
+        return Check(name, Status.FAILED, f"last run failed ({_ago(latest.started, now)}): {latest.error}")
     finished = latest.finished or latest.started
     if now - finished > 2 * source.interval + source.timeout + SLACK:
-        return Check(name, Status.FAILED, f"Last ran {_ago(finished, now)}, but runs every {source.interval}")
-    return Check(name, Status.OK, f"Last ran {_ago(finished, now)}, with {latest.observation_count} observations")
+        return Check(name, Status.FAILED, f"last run {_ago(finished, now)}; interval is {source.interval}")
+    return Check(name, Status.OK, f"last run {_ago(finished, now)}, {latest.observation_count} observations")
 
 
 def check_errors(now: datetime) -> Check:
@@ -166,9 +166,9 @@ def check_errors(now: datetime) -> Check:
     errors = Event.objects.filter(kind=Event.Kind.COLLECTOR_ERROR, created__gte=now - RECENT_ERRORS)
     latest = errors.order_by("-created").first()
     if latest is None:
-        return Check(name, Status.OK, "None in the last hour")
+        return Check(name, Status.OK, "none in the last hour")
     count = errors.count()
-    return Check(name, Status.FAILED, f"{count} in the last hour; the latest: {latest.detail}")
+    return Check(name, Status.FAILED, f"{count} in the last hour; latest: {latest.detail}")
 
 
 def check_sightings(pending: bool) -> Check:
@@ -182,7 +182,7 @@ def check_sightings(pending: bool) -> Check:
         for family in AddressSighting.Family
     }
     ipv4, ipv6 = families[AddressSighting.Family.IPV4], families[AddressSighting.Family.IPV6]
-    detail = f"{devices} devices: {len(ipv4)} seen over IPv4, {len(ipv6)} over IPv6, {len(ipv4 & ipv6)} over both"
+    detail = f"{devices} devices; seen over IPv4: {len(ipv4)}, IPv6: {len(ipv6)}, both: {len(ipv4 & ipv6)}"
     if ipv4 and ipv6:
         return Check(name, Status.OK, detail)
     return Check(name, Status.PENDING if pending else Status.FAILED, detail)

@@ -29,4 +29,4 @@ class Command(BaseCommand):
             self.stdout.write(f"{check.status.upper():8} {check.name}: {check.detail}")
         status = health.overall(checks)
         if status != health.Status.OK:
-            raise CommandError(f"The health check {'failed' if status == health.Status.FAILED else 'is pending'}")
+            raise CommandError(f"health check {status}")

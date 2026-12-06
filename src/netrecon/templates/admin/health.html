@@ -16,13 +16,13 @@
   <div id="content-main">
     <p>
       {% if overall == "ok" %}
-        Every check passed.
+        All checks passed.
       {% elif overall == "pending" %}
-        Some checks are waiting for the collector, which has only just started. Reload in a minute.
+        Some checks are pending: the collector has just started.
       {% else %}
         Some checks failed.
       {% endif %}
-      The host's own checks, such as the containers and the web port, are in <code>sudo ./install/install.py --check</code>.
+      Host checks (containers, web port): <code>sudo ./install/install.py --check</code>
     </p>
     <table>
       <thead>
