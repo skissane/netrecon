@@ -326,7 +326,7 @@ def acknowledge_event(request: HttpRequest, event_id: int) -> HttpResponse:
     if not event.acknowledged:
         event.acknowledged = True
         event.save(update_fields=["acknowledged"])
-        messages.success(request, f"Acknowledged {event.get_kind_display().lower()} event.")
+        messages.success(request, "Acknowledged 1 event.")
     status, kind = _events_filter_params(request.POST)
     return redirect(_events_redirect_url(status, kind))
 
@@ -342,7 +342,7 @@ def acknowledge_all_events(request: HttpRequest) -> HttpResponse:
         noun = "event" if updated == 1 else "events"
         messages.success(request, f"Acknowledged {updated} {noun}.")
     else:
-        messages.info(request, "No unacknowledged events to acknowledge.")
+        messages.info(request, "Nothing to acknowledge.")
     return redirect(_events_redirect_url(status, kind))
 
 

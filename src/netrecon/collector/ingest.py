@@ -83,7 +83,7 @@ def _interface(
                 kind=Event.Kind.NEW_INTERFACE,
                 interface=interface,
                 device=device,
-                detail=f"New interface {interface.mac} ({label}), first seen by {observation.source}.",
+                detail=f"{interface.mac} ({label}) via {observation.source}",
                 created=seen,
             )
         return interface, True

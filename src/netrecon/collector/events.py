@@ -62,10 +62,7 @@ def check_prefix_mismatch(
     created_at = now or timezone.now()
     created: list[Event] = []
     for prefix in mismatched_prefixes(configured, addresses):
-        detail = (
-            f"Observed IPv6 prefix {prefix} differs from configured NETRECON_LAN_SUBNET6 "
-            f"({configured}); re-run install.py --reconfigure."
-        )
+        detail = f"{prefix} not in NETRECON_LAN_SUBNET6 ({configured}); run install.py --reconfigure"
         if Event.objects.filter(kind=Event.Kind.PREFIX_MISMATCH, detail=detail, acknowledged=False).exists():
             continue
         logger.warning("%s", detail)
@@ -145,7 +142,7 @@ def check_ipv6_only(*, now: datetime | None = None, window: timedelta | None = N
             key=address_sort_key,
         )
         addr_text = f" ({', '.join(addresses)})" if addresses else ""
-        detail = f"Interface {interface.mac} has been seen only over IPv6{addr_text} for at least {window_label}."
+        detail = f"{interface.mac}: no IPv4 for {window_label}{addr_text}"
         created.append(
             Event.objects.create(
                 kind=Event.Kind.IPV6_ONLY,
@@ -167,7 +164,7 @@ def check_source_failures(source: str, *, threshold: int | None = None, now: dat
     )
     if len(recent) < limit or any(run.status != ScanRun.Status.FAILED for run in recent):
         return None
-    prefix = f"Source {source} has failed"
+    prefix = f"{source}: failed"
     if Event.objects.filter(kind=Event.Kind.COLLECTOR_ERROR, acknowledged=False, detail__startswith=prefix).exists():
         return None
     latest_error = recent[0].error or "unknown error"

@@ -518,7 +518,7 @@ def test_repeated_source_failures_raise_collector_error(monkeypatch: pytest.Monk
     assert not Event.objects.filter(kind=Event.Kind.COLLECTOR_ERROR).exists()
     assert not job.run(10)
     event = Event.objects.get(kind=Event.Kind.COLLECTOR_ERROR)
-    assert "Source neigh has failed 3 times in a row: ip exited with status 1: broken" == event.detail
+    assert "neigh: failed 3 times in a row: ip exited with status 1: broken" == event.detail
 
 
 @pytest.mark.django_db

@@ -92,7 +92,7 @@
                 <td>{{ row.kind_label }}</td>
                 <td>
                   {% if row.device_id %}
-                    <a href="{% url 'admin:inventory_device_change' row.device_id %}">{{ row.device_label }}</a>
+                    <a href="{% url 'device_detail' row.device_id %}">{{ row.device_label }}</a>
                   {% endif %}
                   {% if row.interface_id %}
                     <div class="now-meta now-mono">
@@ -133,7 +133,7 @@
         </p>
       {% endif %}
     {% else %}
-      <p>No events to show.</p>
+      <p>No events.</p>
     {% endif %}
   </div>
 {% endblock content %}

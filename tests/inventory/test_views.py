@@ -282,6 +282,7 @@ def test_events_page_filtering_and_fallback(admin_client: Client) -> None:
     assert "Acknowledge all (2)" in content
     assert "Laptop" in content
     assert "02:00:5e:00:00:01" in content
+    assert f'href="{reverse("device_detail", args=[iface.device.pk])}"' in content
 
     # Acknowledged filter.
     acked = admin_client.get("/admin/events/", {"status": "acknowledged"}).content.decode()

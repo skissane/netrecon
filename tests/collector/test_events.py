@@ -190,7 +190,7 @@ def test_check_source_failures_threshold_dedup_and_reset() -> None:
     event = events.check_source_failures("arp-scan", now=T0 + timedelta(minutes=3))
     assert event is not None
     assert event.kind == Event.Kind.COLLECTOR_ERROR
-    assert event.detail == "Source arp-scan has failed 3 times in a row: err 3"
+    assert event.detail == "arp-scan: failed 3 times in a row: err 3"
 
     # 4th failure with a different error does not create a duplicate while unacknowledged.
     add_run(5, ScanRun.Status.FAILED, "err 4")
@@ -207,4 +207,4 @@ def test_check_source_failures_threshold_dedup_and_reset() -> None:
     add_run(9, ScanRun.Status.FAILED, "err 7")
     second = events.check_source_failures("arp-scan", now=T0 + timedelta(minutes=9))
     assert second is not None
-    assert second.detail == "Source arp-scan has failed 3 times in a row: err 7"
+    assert second.detail == "arp-scan: failed 3 times in a row: err 7"
