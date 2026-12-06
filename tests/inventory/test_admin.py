@@ -321,7 +321,7 @@ def test_merge_suggestions_page_and_changelist_button(admin_client: Client) -> N
     assert "Merge suggestions (1)" in changelist_html
 
     suggestions_html = admin_client.get(suggestions_url).content.decode()
-    assert "tablet.local" in suggestions_html
+    assert "<h2>tablet</h2>" in suggestions_html
     expected_merge_link = f"{reverse('admin:inventory_device_merge')}?ids={iface_a.device.pk},{iface_b.device.pk}"
     assert expected_merge_link in suggestions_html
     assert admin_client.get(expected_merge_link).status_code == 200

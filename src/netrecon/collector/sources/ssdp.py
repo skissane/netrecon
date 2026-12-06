@@ -6,19 +6,14 @@ fetches each answering device's UPnP description XML (via ``xmlfetch``), extract
 IPs to MACs via the kernel's neighbour table and recent sightings.
 """
 
-import contextlib
 import dataclasses
-import ipaddress
 import json
 import logging
-import selectors
-import socket
 import time
 from collections.abc import Mapping, Sequence
 from datetime import datetime
-from typing import Any
 
-from netrecon.collector import lan, xmlfetch
+from netrecon.collector import lan, multicast, xmlfetch
 from netrecon.collector.ingest import Observation
 from netrecon.collector.sources import neigh
 from netrecon.inventory.addresses import IPAddress
@@ -39,7 +34,6 @@ FETCH_TIMEOUT = 5.0
 _MSEARCH_WINDOW = 4.0
 _MSEARCH_MX = 3
 _NEIGH_RESERVE = 5.0
-_RECV_BUFFER_BYTES = 65535
 
 
 @dataclasses.dataclass(frozen=True)
@@ -259,70 +253,17 @@ def _build_msearch_packet(host: str, st: str, mx: int = _MSEARCH_MX) -> bytes:
 def discover(interface: lan.Link, *, timeout: float = _MSEARCH_WINDOW) -> list[tuple[IPAddress, str]]:
     """Send SSDP ``M-SEARCH`` multicast queries on ``interface`` and collect
     ``(sender_ip, response_text)`` datagrams for up to ``timeout`` seconds."""
-    ipv4 = next((addr.ip for addr in interface.addresses if isinstance(addr.ip, ipaddress.IPv4Address)), None)
-    has_ipv6 = any(isinstance(addr.ip, ipaddress.IPv6Address) for addr in interface.addresses)
-    if ipv4 is None and not has_ipv6:
-        raise ValueError(f"Interface {interface.name} has no IPv4 or IPv6 addresses")
-
-    responses: list[tuple[IPAddress, str]] = []
-    with contextlib.ExitStack() as stack:
-        selector = stack.enter_context(selectors.DefaultSelector())
-        registered = 0
-
-        if ipv4 is not None:
-            sock4 = stack.enter_context(socket.socket(socket.AF_INET, socket.SOCK_DGRAM, socket.IPPROTO_UDP))
-            sock4.setsockopt(socket.IPPROTO_IP, socket.IP_MULTICAST_IF, socket.inet_aton(str(ipv4)))
-            sock4.setsockopt(socket.IPPROTO_IP, socket.IP_MULTICAST_TTL, 2)
-            sock4.bind((str(ipv4), 0))
-            sock4.setblocking(False)
-            for st in SEARCH_TARGETS:
-                sock4.sendto(
-                    _build_msearch_packet(f"{SSDP_MULTICAST_V4}:{SSDP_PORT}", st),
-                    (SSDP_MULTICAST_V4, SSDP_PORT),
-                )
-            selector.register(sock4, selectors.EVENT_READ)
-            registered += 1
-
-        if has_ipv6:
-            ifindex = socket.if_nametoindex(interface.name)
-            sock6 = stack.enter_context(socket.socket(socket.AF_INET6, socket.SOCK_DGRAM, socket.IPPROTO_UDP))
-            sock6.setsockopt(socket.IPPROTO_IPV6, socket.IPV6_MULTICAST_IF, ifindex)
-            sock6.setsockopt(socket.IPPROTO_IPV6, socket.IPV6_MULTICAST_HOPS, 2)
-            sock6.bind(("::", 0))
-            sock6.setblocking(False)
-            for st in SEARCH_TARGETS:
-                sock6.sendto(
-                    _build_msearch_packet(f"[{SSDP_MULTICAST_V6}]:{SSDP_PORT}", st),
-                    (SSDP_MULTICAST_V6, SSDP_PORT, 0, ifindex),
-                )
-            selector.register(sock6, selectors.EVENT_READ)
-            registered += 1
-
-        if not registered:
-            return responses
-
-        deadline = time.monotonic() + timeout
-        while True:
-            remaining = deadline - time.monotonic()
-            if remaining <= 0:
-                break
-            ready = selector.select(timeout=remaining)
-            if not ready:
-                break
-            for key, _mask in ready:
-                sock: Any = key.fileobj
-                try:
-                    data, sender = sock.recvfrom(_RECV_BUFFER_BYTES)
-                except OSError:
-                    continue
-                sender_ip = xmlfetch.parse_address(str(sender[0]))
-                if sender_ip is not None:
-                    responses.append((sender_ip, data.decode("utf-8", errors="replace")))
-                if len(responses) >= MAX_RESPONSES:
-                    logger.warning("SSDP: stopped at %d responses", MAX_RESPONSES)
-                    return responses
-
-    return responses
+    return multicast.query(
+        interface,
+        port=SSDP_PORT,
+        group_v4=SSDP_MULTICAST_V4,
+        group_v6=SSDP_MULTICAST_V6,
+        packets_v4=[_build_msearch_packet(f"{SSDP_MULTICAST_V4}:{SSDP_PORT}", st) for st in SEARCH_TARGETS],
+        packets_v6=[_build_msearch_packet(f"[{SSDP_MULTICAST_V6}]:{SSDP_PORT}", st) for st in SEARCH_TARGETS],
+        timeout=timeout,
+        max_responses=MAX_RESPONSES,
+        label="SSDP",
+    )
 
 
 def _remaining(deadline: float, reserve: float = 0.0) -> float:

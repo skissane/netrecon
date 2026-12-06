@@ -8,22 +8,17 @@ domain and DPWS device/model facts, and correlates responder IPs to MACs via
 the kernel's neighbour table and recent sightings.
 """
 
-import contextlib
 import dataclasses
-import ipaddress
 import json
 import logging
-import selectors
-import socket
 import time
 import uuid
 import xml.etree.ElementTree as ET
 from collections.abc import Mapping, Sequence
 from datetime import datetime
-from typing import Any
 from xml.sax.saxutils import escape as xml_escape
 
-from netrecon.collector import lan, xmlfetch
+from netrecon.collector import lan, multicast, xmlfetch
 from netrecon.collector.ingest import Observation
 from netrecon.collector.sources import neigh
 from netrecon.inventory.addresses import IPAddress
@@ -42,7 +37,7 @@ MAX_RESPONSES = 1000
 FETCH_TIMEOUT = 5.0
 _PROBE_WINDOW = 4.0
 _NEIGH_RESERVE = 5.0
-_RECV_BUFFER_BYTES = 65535
+_PROBE_REPEATS = 2
 _MAX_ENDPOINT_ADDRESS_LEN = 256
 
 
@@ -383,63 +378,24 @@ def parse(text: str, seen: datetime, known: Mapping[IPAddress, str] | None = Non
 
 def discover(interface: lan.Link, *, timeout: float = _PROBE_WINDOW) -> list[tuple[IPAddress, str]]:
     """Send a WS-Discovery ``Probe`` multicast query on ``interface`` and collect
-    ``(sender_ip, response_text)`` datagrams for up to ``timeout`` seconds."""
-    ipv4 = next((addr.ip for addr in interface.addresses if isinstance(addr.ip, ipaddress.IPv4Address)), None)
-    has_ipv6 = any(isinstance(addr.ip, ipaddress.IPv6Address) for addr in interface.addresses)
-    if ipv4 is None and not has_ipv6:
-        raise ValueError(f"Interface {interface.name} has no IPv4 or IPv6 addresses")
+    ``(sender_ip, response_text)`` datagrams for up to ``timeout`` seconds.
 
-    responses: list[tuple[IPAddress, str]] = []
-    with contextlib.ExitStack() as stack:
-        selector = stack.enter_context(selectors.DefaultSelector())
-        registered = 0
-
-        if ipv4 is not None:
-            sock4 = stack.enter_context(socket.socket(socket.AF_INET, socket.SOCK_DGRAM, socket.IPPROTO_UDP))
-            sock4.setsockopt(socket.IPPROTO_IP, socket.IP_MULTICAST_IF, socket.inet_aton(str(ipv4)))
-            sock4.setsockopt(socket.IPPROTO_IP, socket.IP_MULTICAST_TTL, 2)
-            sock4.bind((str(ipv4), 0))
-            sock4.setblocking(False)
-            sock4.sendto(build_probe_packet(), (WSD_MULTICAST_V4, WSD_PORT))
-            selector.register(sock4, selectors.EVENT_READ)
-            registered += 1
-
-        if has_ipv6:
-            ifindex = socket.if_nametoindex(interface.name)
-            sock6 = stack.enter_context(socket.socket(socket.AF_INET6, socket.SOCK_DGRAM, socket.IPPROTO_UDP))
-            sock6.setsockopt(socket.IPPROTO_IPV6, socket.IPV6_MULTICAST_IF, ifindex)
-            sock6.setsockopt(socket.IPPROTO_IPV6, socket.IPV6_MULTICAST_HOPS, 2)
-            sock6.bind(("::", 0))
-            sock6.setblocking(False)
-            sock6.sendto(build_probe_packet(), (WSD_MULTICAST_V6, WSD_PORT, 0, ifindex))
-            selector.register(sock6, selectors.EVENT_READ)
-            registered += 1
-
-        if not registered:
-            return responses
-
-        deadline = time.monotonic() + timeout
-        while True:
-            remaining = deadline - time.monotonic()
-            if remaining <= 0:
-                break
-            ready = selector.select(timeout=remaining)
-            if not ready:
-                break
-            for key, _mask in ready:
-                sock: Any = key.fileobj
-                try:
-                    data, sender = sock.recvfrom(_RECV_BUFFER_BYTES)
-                except OSError:
-                    continue
-                sender_ip = xmlfetch.parse_address(str(sender[0]))
-                if sender_ip is not None:
-                    responses.append((sender_ip, data.decode("utf-8", errors="replace")))
-                if len(responses) >= MAX_RESPONSES:
-                    logger.warning("WSD: stopped at %d responses", MAX_RESPONSES)
-                    return responses
-
-    return responses
+    The Probe goes out twice with one ``MessageID``: SOAP-over-UDP repeats
+    multicast messages to cover loss, and receivers drop the duplicate.
+    """
+    probe = build_probe_packet()
+    packets = [probe] * _PROBE_REPEATS
+    return multicast.query(
+        interface,
+        port=WSD_PORT,
+        group_v4=WSD_MULTICAST_V4,
+        group_v6=WSD_MULTICAST_V6,
+        packets_v4=packets,
+        packets_v6=packets,
+        timeout=timeout,
+        max_responses=MAX_RESPONSES,
+        label="WSD",
+    )
 
 
 def _remaining(deadline: float, reserve: float = 0.0) -> float:

@@ -481,10 +481,11 @@ def test_discover_sends_multicast_and_collects_responses(monkeypatch: pytest.Mon
     assert (socket.IPPROTO_IP, socket.IP_MULTICAST_TTL, 2) in sock4.options
     assert (socket.IPPROTO_IPV6, socket.IPV6_MULTICAST_IF, 7) in sock6.options
     assert (socket.IPPROTO_IPV6, socket.IPV6_MULTICAST_HOPS, 2) in sock6.options
-    assert len(sock4.sent) == 1
-    assert sock4.sent[0][1] == (wsd.WSD_MULTICAST_V4, wsd.WSD_PORT)
-    assert len(sock6.sent) == 1
-    assert sock6.sent[0][1] == (wsd.WSD_MULTICAST_V6, wsd.WSD_PORT, 0, 7)
+    # The Probe goes out twice, with the same MessageID.
+    assert [address for _data, address in sock4.sent] == [(wsd.WSD_MULTICAST_V4, wsd.WSD_PORT)] * 2
+    assert sock4.sent[0][0] == sock4.sent[1][0]
+    assert [address for _data, address in sock6.sent] == [(wsd.WSD_MULTICAST_V6, wsd.WSD_PORT, 0, 7)] * 2
+    assert sock6.sent[0][0] == sock6.sent[1][0]
 
 
 def test_discover_stops_at_max_responses(monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture) -> None:
