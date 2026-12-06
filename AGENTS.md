@@ -43,6 +43,7 @@ When you change the CI workflow's steps, change the `ci` recipe to match.
 - `compose/` holds the static Compose file and an example of the per-host env file.
 - `scripts/` holds the repository's own check scripts, which use only the standard library.
 - `docs/spike.md` records how Docker behaved on a real host (the Phase 0 spike).
+- `docs/checklist.md` is the manual checklist to run on the real host after each phase.
 - `PLAN.md` is the design; the GitHub issues track the work, labelled by phase.
 
 ## Conventions
