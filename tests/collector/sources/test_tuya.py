@@ -48,13 +48,14 @@ def build_6699_frame(
     return header + iv + ct_and_tag + struct.pack(">I", tuya.SUFFIX_6699)
 
 
-def build_6667_broadcast(obj: dict[str, object]) -> bytes:
+def build_6667_broadcast(obj: dict[str, object], *, retcode: bool = True) -> bytes:
     raw = json.dumps(obj, separators=(",", ":")).encode("utf-8")
     padder = padding.PKCS7(128).padder()
     padded = padder.update(raw) + padder.finalize()
     encryptor = Cipher(algorithms.AES(tuya.BROADCAST_KEY), modes.ECB()).encryptor()
     ciphertext = encryptor.update(padded) + encryptor.finalize()
-    return tuya.pack_55aa(0x13, struct.pack(">I", 0) + ciphertext, seqno=0)
+    prefix = struct.pack(">I", 0) if retcode else b""
+    return tuya.pack_55aa(0x13, prefix + ciphertext, seqno=0)
 
 
 def test_pack_and_parse_55aa_roundtrip() -> None:
@@ -175,6 +176,25 @@ def test_parse_broadcast_6667_aes_ecb_with_ablilty_typo() -> None:
         ip="192.0.2.50",
         ability=0,
     )
+
+
+def test_parse_broadcast_6667_aes_ecb_without_retcode() -> None:
+    frame = build_6667_broadcast({"gwId": "bfexampledeviceid001", "version": "3.3"}, retcode=False)
+    parsed = tuya.parse_broadcast(6667, frame)
+    assert parsed == tuya.TuyaBroadcast(framing="55aa", device_id="bfexampledeviceid001", protocol_version="3.3")
+
+
+@pytest.mark.parametrize("retcode", [b"", struct.pack(">I", 0)])
+def test_parse_broadcast_6667_aes_gcm_with_nul_padding(retcode: bytes) -> None:
+    body = json.dumps({"gwId": "bfexampledeviceid002", "version": "3.5"}).encode("utf-8")
+    frame = build_6699_frame(retcode + body + b"\x00\x00", cmd=0x13)
+    parsed = tuya.parse_broadcast(6667, frame)
+    assert parsed == tuya.TuyaBroadcast(framing="6699", device_id="bfexampledeviceid002", protocol_version="3.5")
+
+
+def test_parse_broadcast_ignores_app_request() -> None:
+    frame = build_6699_frame(json.dumps({"from": "app", "ip": "192.0.2.10"}).encode("utf-8"), cmd=0x25)
+    assert tuya.parse_broadcast(7000, frame) is None
 
 
 def test_parse_broadcast_7000_aes_gcm() -> None:
