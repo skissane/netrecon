@@ -22,6 +22,7 @@ from netrecon.collector import events, ingest, lan
 from netrecon.collector.scheduler import Job, Scheduler
 from netrecon.collector.sources import (
     arp_scan,
+    fingerbank,
     ipv6_sweep,
     lockdownd,
     mdns,
@@ -78,6 +79,9 @@ MLD_TIMEOUT = 30.0
 
 # How long SSH banner, KEXINIT and host key probes may take.
 SSH_TIMEOUT = 60.0
+
+# How long Fingerbank API lookups may take in one run.
+FINGERBANK_TIMEOUT = 60.0
 
 # Retry delay after a passive sniffer failure before exponential backoff.
 PASSIVE_RETRY_INTERVAL = 60.0
@@ -421,6 +425,22 @@ def ssh_job() -> Job:
     return Job(name=ssh.SOURCE, interval=interval.total_seconds(), timeout=SSH_TIMEOUT, run=run)
 
 
+def fingerbank_job() -> Job:
+    """Identify devices from DHCP fingerprints via the Fingerbank API."""
+    interval = settings.NETRECON_FINGERBANK_INTERVAL
+    gap = interval * settings.NETRECON_GAP_INTERVALS
+
+    def run(timeout: float) -> bool:
+        return fingerbank.run(
+            settings.NETRECON_FINGERBANK_API_KEY_FILE,
+            timeout=timeout,
+            max_per_hour=settings.NETRECON_FINGERBANK_MAX_PER_HOUR,
+            gap=gap,
+        )
+
+    return Job(name=fingerbank.SOURCE, interval=interval.total_seconds(), timeout=FINGERBANK_TIMEOUT, run=run)
+
+
 def passive_job(stop: threading.Event) -> Job:
     """Capture broadcast and multicast LAN traffic continuously until ``stop`` is set."""
     flush_interval = settings.NETRECON_PASSIVE_FLUSH_INTERVAL
@@ -475,6 +495,7 @@ def jobs(stop: threading.Event | None = None) -> list[Job]:
         lockdownd_job(),
         mld_job(stop),
         ssh_job(),
+        fingerbank_job(),
     ]
     if stop is not None and settings.NETRECON_PASSIVE_ENABLED:
         result.append(passive_job(stop))

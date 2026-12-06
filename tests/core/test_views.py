@@ -1,3 +1,4 @@
+import stat
 from datetime import timedelta
 from ipaddress import IPv6Address, ip_address, ip_network
 from pathlib import Path
@@ -7,6 +8,7 @@ from django.contrib.auth.models import User
 from django.test import Client
 from pytest_django.fixtures import Settings
 
+from netrecon.collector.sources import fingerbank
 from netrecon.core import views
 
 
@@ -29,6 +31,9 @@ def test_settings_rows(settings: Settings) -> None:
     settings.NETRECON_LOCKDOWND_INTERVAL = timedelta(seconds=1800)
     settings.NETRECON_MLD_INTERVAL = timedelta(seconds=900)
     settings.NETRECON_SSH_INTERVAL = timedelta(seconds=1800)
+    settings.NETRECON_FINGERBANK_INTERVAL = timedelta(seconds=900)
+    settings.NETRECON_FINGERBANK_API_KEY_FILE = Path("/data/fingerbank_api_key")
+    settings.NETRECON_FINGERBANK_MAX_PER_HOUR = 500
     settings.NETRECON_PASSIVE_ENABLED = True
     settings.NETRECON_PASSIVE_FLUSH_INTERVAL = timedelta(seconds=10)
     settings.NETRECON_PASSIVE_REPORT_INTERVAL = timedelta(seconds=300)
@@ -53,6 +58,9 @@ def test_settings_rows(settings: Settings) -> None:
     assert rows["NETRECON_LOCKDOWND_INTERVAL_SECONDS"] == "1800"
     assert rows["NETRECON_MLD_INTERVAL_SECONDS"] == "900"
     assert rows["NETRECON_SSH_INTERVAL_SECONDS"] == "1800"
+    assert rows["NETRECON_FINGERBANK_INTERVAL_SECONDS"] == "900"
+    assert rows["NETRECON_FINGERBANK_API_KEY_FILE"] == "/data/fingerbank_api_key"
+    assert rows["NETRECON_FINGERBANK_MAX_PER_HOUR"] == "500"
     assert rows["NETRECON_PASSIVE_ENABLED"] == "1"
     assert rows["NETRECON_PASSIVE_FLUSH_INTERVAL_SECONDS"] == "10"
     assert rows["NETRECON_PASSIVE_REPORT_INTERVAL_SECONDS"] == "300"
@@ -98,3 +106,60 @@ def test_login_through_https_proxy(settings: Settings) -> None:
         )
         assert response.status_code == 302, (host, response.status_code)
         assert response["Location"] == "/admin/"
+
+
+@pytest.mark.django_db
+def test_settings_fingerbank_api_key_lifecycle(client: Client, settings: Settings, tmp_path: Path) -> None:
+    key_file = tmp_path / "fingerbank_api_key"
+    settings.NETRECON_FINGERBANK_API_KEY_FILE = key_file
+
+    superuser = User.objects.create_superuser(username="netadmin", password="x")
+    staff = User.objects.create_user(username="viewer", password="x", is_staff=True)
+
+    # Non-superuser staff can view settings but cannot modify the key.
+    client.force_login(staff)
+    resp = client.get("/admin/settings/")
+    assert resp.status_code == 200
+    assert "Not set" in resp.content.decode()
+    assert 'name="api_key"' not in resp.content.decode()
+    assert (
+        client.post("/admin/settings/fingerbank-key/", {"action": "save", "api_key": "secret-key-1234"}).status_code
+        == 403
+    )
+
+    # Superuser can save the key; full key is never echoed back.
+    client.force_login(superuser)
+    secret = "super-secret-fingerbank-9999"
+    save_resp = client.post("/admin/settings/fingerbank-key/", {"action": "save", "api_key": secret}, follow=True)
+    assert save_resp.status_code == 200
+    html = save_resp.content.decode()
+    assert "Fingerbank API key saved." in html
+    assert "Set (…9999)" in html
+    assert secret not in html
+    assert fingerbank.read_api_key(key_file) == secret
+    assert stat.S_IMODE(key_file.stat().st_mode) == 0o640
+
+    # Invalid key shows an error and leaves existing key intact.
+    bad_resp = client.post("/admin/settings/fingerbank-key/", {"action": "save", "api_key": "bad key"}, follow=True)
+    assert "must not contain whitespace" in bad_resp.content.decode()
+    assert fingerbank.read_api_key(key_file) == secret
+
+    # Superuser can remove the key.
+    del_resp = client.post("/admin/settings/fingerbank-key/", {"action": "remove"}, follow=True)
+    assert "Fingerbank API key removed." in del_resp.content.decode()
+    assert "Not set" in del_resp.content.decode()
+    assert not key_file.exists()
+
+    # GET to the POST-only endpoint is rejected.
+    assert client.get("/admin/settings/fingerbank-key/").status_code == 405
+
+
+@pytest.mark.django_db
+def test_settings_fingerbank_api_key_enforces_csrf(settings: Settings, tmp_path: Path) -> None:
+    settings.NETRECON_FINGERBANK_API_KEY_FILE = tmp_path / "fingerbank_api_key"
+    User.objects.create_superuser(username="netadmin", password="x")
+    csrf_client = Client(enforce_csrf_checks=True)
+    csrf_client.force_login(User.objects.get(username="netadmin"))
+    resp = csrf_client.post("/admin/settings/fingerbank-key/", {"action": "save", "api_key": "secret-key-1234"})
+    assert resp.status_code == 403
+    assert not settings.NETRECON_FINGERBANK_API_KEY_FILE.exists()

@@ -4,7 +4,7 @@ from django.views.generic import RedirectView
 
 from netrecon.collector.views import health_page
 from netrecon.core.health import healthz
-from netrecon.core.views import settings_page
+from netrecon.core.views import set_fingerbank_api_key, settings_page
 from netrecon.inventory.views import (
     acknowledge_all_events,
     acknowledge_event,
@@ -32,6 +32,11 @@ urlpatterns = [
     path("admin/devices/<int:device_id>/", admin.site.admin_view(device_detail_page), name="device_detail"),
     path("admin/health/", admin.site.admin_view(health_page), name="health"),
     path("admin/settings/", admin.site.admin_view(settings_page), name="settings"),
+    path(
+        "admin/settings/fingerbank-key/",
+        admin.site.admin_view(set_fingerbank_api_key),
+        name="settings_fingerbank_key",
+    ),
     path("admin/", admin.site.urls),
     # Unauthenticated, for the container health check (see core/health.py).
     path("healthz/", healthz, name="healthz"),

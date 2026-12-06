@@ -374,3 +374,15 @@ def test_suggest_merges_matches_ssh_host_keys_and_deduplicates() -> None:
         ("server", {both_a.device.pk, both_b.device.pk}),
         (f"SSH host key {fp_ed}", {wired.device.pk, wireless.device.pk}),
     ]
+
+
+def test_suggest_merges_matches_dhcp_option_81_hostname() -> None:
+    wired = make_interface("02:00:5e:00:00:01", first_seen=T0)
+    make_fact(wired, "dhcp", "hostname", "win-box")
+    make_fact(wired, "dhcp", "fqdn", "win-box.home.lan")
+    wireless = make_interface("02:00:5e:00:00:02", first_seen=T0 + timedelta(hours=1))
+    make_fact(wireless, "mdns", "hostname", "win-box.local")
+
+    [suggestion] = suggest_merges()
+    assert suggestion.hostname == "win-box"
+    assert {device.pk for device in suggestion.devices} == {wired.device.pk, wireless.device.pk}

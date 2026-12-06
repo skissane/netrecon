@@ -35,5 +35,36 @@
         </tr>
       </tbody>
     </table>
+    <section class="module">
+      <h2>Fingerbank API</h2>
+      <p>
+        Optional. Identifies OS and device types from DHCP fingerprints and vendor classes (no MACs, hostnames or IP addresses are sent).
+      </p>
+      <p>
+        API key status:
+        {% if fingerbank_key_error %}
+          <strong>Unreadable</strong> (<code>{{ fingerbank_key_error }}</code>)
+        {% else %}
+          <strong>{{ fingerbank_key_status }}</strong>
+        {% endif %}
+      </p>
+      {% if can_edit_fingerbank_key %}
+        <form method="post" action="{% url 'settings_fingerbank_key' %}">
+          {% csrf_token %}
+          <p>
+            <label for="id_fingerbank_api_key">New API key:</label>
+            <input id="id_fingerbank_api_key"
+                   type="password"
+                   name="api_key"
+                   autocomplete="off"
+                   size="48">
+            <button type="submit" name="action" value="save" class="button">Save key</button>
+            {% if fingerbank_key_set %}
+              <button type="submit" name="action" value="remove" class="button">Remove key</button>
+            {% endif %}
+          </p>
+        </form>
+      {% endif %}
+    </section>
   </div>
 {% endblock content %}

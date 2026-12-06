@@ -65,7 +65,10 @@ _DHCP_OPT_HOSTNAME = 12
 _DHCP_OPT_MSG_TYPE = 53
 _DHCP_OPT_PARAM_REQ_LIST = 55
 _DHCP_OPT_VENDOR_CLASS = 60
+_DHCP_OPT_FQDN = 81
 _DHCP_OPT_END = 255
+_DHCP_FQDN_FLAG_E = 0x04
+_DHCP_FQDN_MAX_WIRE_LEN = 255
 _DHCP_MSG_ACK = 5
 
 # ICMPv6 types and NDP option types.
@@ -272,6 +275,73 @@ def _parse_arp(payload: bytes, seen: datetime) -> ParseResult:
     return ParseResult()
 
 
+def _decode_dhcp_fqdn_wire(raw: bytes) -> str | None:
+    """Decode a DHCP option 81 domain name in RFC 1035 wire format (E=1).
+
+    Accepts both root-terminated FQDNs (trailing ``\\x00``) and partial names
+    without a trailing root label (RFC 4702 section 2.3.1). Rejects compression
+    pointers, trailing bytes after the root label, truncated labels, NULs, and
+    control characters.
+    """
+    if not raw or len(raw) > _DHCP_FQDN_MAX_WIRE_LEN:
+        return None
+    labels: list[str] = []
+    pos = 0
+    while pos < len(raw):
+        label_len = raw[pos]
+        pos += 1
+        if label_len == 0:
+            if pos != len(raw):
+                return None
+            break
+        if label_len & 0xC0:
+            return None
+        if pos + label_len > len(raw):
+            return None
+        raw_label = raw[pos : pos + label_len]
+        pos += label_len
+        if b"\x00" in raw_label:
+            return None
+        label = _clean_text(raw_label)
+        if label is None or "." in label:
+            return None
+        labels.append(label)
+    if not labels:
+        return None
+    return ".".join(labels)
+
+
+def _parse_dhcp_fqdn(opt_val: bytes) -> tuple[str, str | None] | None:
+    """Parse DHCPv4 option 81 (Client FQDN, RFC 4702).
+
+    Returns ``(hostname, fqdn)`` where ``fqdn`` is ``None`` for single-label
+    names, or ``None`` if the option is truncated or malformed.
+    """
+    if len(opt_val) < 4:
+        return None
+    flags = opt_val[0]
+    raw_name = opt_val[3:]
+    if flags & _DHCP_FQDN_FLAG_E:
+        name = _decode_dhcp_fqdn_wire(raw_name)
+    else:
+        cleaned = _clean_text(raw_name)
+        name = cleaned.rstrip(".") if cleaned is not None else None
+    if not name or name.startswith(".") or ".." in name:
+        return None
+    try:
+        ipaddress.ip_address(name)
+    except ValueError:
+        pass
+    else:
+        return None
+    if "." in name:
+        first_label = name.split(".", 1)[0]
+        if not first_label:
+            return None
+        return first_label, name
+    return name, None
+
+
 def _parse_dhcpv4(payload: bytes, seen: datetime) -> ParseResult:
     if len(payload) < _DHCP_MIN_LEN:
         return ParseResult()
@@ -317,6 +387,13 @@ def _parse_dhcpv4(payload: bytes, seen: datetime) -> ParseResult:
                 facts.add(("vendor_class", vendor_class))
         elif opt == _DHCP_OPT_PARAM_REQ_LIST and opt_val:
             facts.add(("dhcp_fingerprint", ",".join(str(code) for code in opt_val)))
+        elif opt == _DHCP_OPT_FQDN:
+            parsed_fqdn = _parse_dhcp_fqdn(opt_val)
+            if parsed_fqdn is not None:
+                hostname, fqdn = parsed_fqdn
+                facts.add(("hostname", hostname))
+                if fqdn is not None:
+                    facts.add(("fqdn", fqdn))
 
     if op == _DHCP_OP_REQUEST:
         address = ciaddr if is_usable_unicast_ip(ciaddr) else None

@@ -1,0 +1,50 @@
+{
+  "iphone": {
+    "device": {
+      "id": 193,
+      "name": "Apple iPhone",
+      "parents": [
+        {
+          "id": 33,
+          "name": "Apple iOS"
+        },
+        {
+          "id": 1,
+          "name": "Operating System"
+        }
+      ]
+    },
+    "device_name": "Operating System/Apple iOS/Apple iPhone",
+    "os": {
+      "id": 33,
+      "name": "Apple iOS"
+    },
+    "version": "17",
+    "score": 65
+  },
+  "windows": {
+    "device": {
+      "id": 24,
+      "name": "Windows OS",
+      "parents": [
+        {
+          "id": 1,
+          "name": "Operating System"
+        }
+      ]
+    },
+    "os": {
+      "id": 24,
+      "name": "Windows"
+    },
+    "version": "11",
+    "score": 50
+  },
+  "minimal": {
+    "device": {
+      "id": 999,
+      "name": "Generic IoT Device"
+    },
+    "score": 30
+  }
+}

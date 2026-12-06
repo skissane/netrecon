@@ -261,6 +261,70 @@ def test_dhcp_rejects_bad_magic_and_control_chars() -> None:
     assert obs.facts == ()
 
 
+def _dhcp_frame(opts: bytes, *, mac: str = MAC_A) -> bytes:
+    dhcp = build_dhcp(mac, dhcp_opt(53, b"\x03") + opts + b"\xff")
+    return build_eth(
+        mac,
+        MAC_BCAST,
+        packets.ETH_P_IP,
+        build_ipv4("0.0.0.0", "255.255.255.255", packets.IPPROTO_UDP, build_udp(68, 67, dhcp)),
+    )
+
+
+def test_dhcp_option_81_wire_format() -> None:
+    # E=1 (0x04) root-terminated FQDN -> hostname + fqdn.
+    wire_fqdn = b"\x04\x00\x00\x07win-box\x04home\x03lan\x00"
+    obs = packets.parse_frame(_dhcp_frame(dhcp_opt(81, wire_fqdn)), T0).observations[0]
+    assert obs.facts == (("fqdn", "win-box.home.lan"), ("hostname", "win-box"))
+
+    # E=1 partial single-label name without trailing NUL -> hostname only.
+    wire_partial = b"\x04\x00\x00\x06laptop"
+    obs_partial = packets.parse_frame(_dhcp_frame(dhcp_opt(81, wire_partial)), T0).observations[0]
+    assert obs_partial.facts == (("hostname", "laptop"),)
+
+
+def test_dhcp_option_81_ascii_format() -> None:
+    # E=0 ASCII FQDN with trailing dot -> hostname + fqdn (dot stripped).
+    ascii_fqdn = b"\x00\x00\x00linux-host.example.lan."
+    obs = packets.parse_frame(_dhcp_frame(dhcp_opt(81, ascii_fqdn)), T0).observations[0]
+    assert obs.facts == (("fqdn", "linux-host.example.lan"), ("hostname", "linux-host"))
+
+    # E=0 ASCII single-label name -> hostname only.
+    ascii_single = b"\x00\x00\x00workstation"
+    obs_single = packets.parse_frame(_dhcp_frame(dhcp_opt(81, ascii_single)), T0).observations[0]
+    assert obs_single.facts == (("hostname", "workstation"),)
+
+
+def test_dhcp_option_81_deduplicates_with_option_12() -> None:
+    opts = dhcp_opt(12, b"win-box") + dhcp_opt(81, b"\x04\x00\x00\x07win-box\x03lan\x00")
+    obs = packets.parse_frame(_dhcp_frame(opts), T0).observations[0]
+    assert obs.facts == (("fqdn", "win-box.lan"), ("hostname", "win-box"))
+
+
+@pytest.mark.parametrize(
+    "bad_opt_81",
+    [
+        b"",  # empty
+        b"\x04\x00",  # truncated header (< 3 bytes)
+        b"\x04\x00\x00",  # header only, no name
+        b"\x04\x00\x00\x00",  # root label only (empty name)
+        b"\x04\x00\x00\x08short",  # truncated wire label
+        b"\x04\x00\x00\xc0\x0c",  # DNS compression pointer (rejected by RFC 4702)
+        b"\x04\x00\x00\x04host\x00\x01x",  # trailing bytes after root label
+        b"\x04\x00\x00\x04ho\x00t\x00",  # NUL inside wire label
+        b"\x04\x00\x00\x04ho\nt\x00",  # control character inside wire label
+        b"\x00\x00\x00bad\x01name",  # control character in ASCII
+        b"\x00\x00\x00.leading.dot",  # leading dot
+        b"\x00\x00\x00double..dot",  # consecutive dots
+        b"\x00\x00\x00192.0.2.50",  # IPv4 literal
+    ],
+)
+def test_dhcp_option_81_malformed_ignored_without_dropping_other_options(bad_opt_81: bytes) -> None:
+    opts = dhcp_opt(81, bad_opt_81) + dhcp_opt(60, b"MSFT 5.0")
+    obs = packets.parse_frame(_dhcp_frame(opts), T0).observations[0]
+    assert obs.facts == (("vendor_class", "MSFT 5.0"),)
+
+
 def test_ndp_rs_and_ra_with_prefix() -> None:
     rs_icmp = struct.pack("!BBHI", packets.ICMPV6_NDP_RS, 0, 0, 0) + ndp_lladdr_opt(1, MAC_A)
     rs_frame = build_eth(MAC_A, MAC_MCAST, packets.ETH_P_IPV6, build_ipv6("fe80::10", "ff02::2", 58, rs_icmp))

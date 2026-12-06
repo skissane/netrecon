@@ -26,6 +26,7 @@ from netrecon.collector import oui, runner
 from netrecon.collector.scheduler import OVERRUN_GRACE, Job
 from netrecon.collector.sources import (
     arp_scan,
+    fingerbank,
     ipv6_sweep,
     lockdownd,
     mdns,
@@ -39,7 +40,16 @@ from netrecon.collector.sources import (
     wsd,
 )
 from netrecon.core.management.commands.ensure_superuser import DEFAULT_USERNAME
-from netrecon.inventory.models import AddressSighting, CollectorHeartbeat, Device, Event, Interface, ScanRun
+from netrecon.inventory.models import (
+    AddressSighting,
+    CollectorHeartbeat,
+    Device,
+    Event,
+    FingerbankCache,
+    FingerbankState,
+    Interface,
+    ScanRun,
+)
 
 # Slack for slow starts and slow runs, on top of each source's interval and timeout.
 SLACK = timedelta(minutes=1)
@@ -216,6 +226,29 @@ def check_source(source: Source, heartbeat: CollectorHeartbeat | None, now: date
     return Check(name, Status.OK, f"last run {_ago(finished, now)}, {latest.observation_count} observations")
 
 
+def check_fingerbank(key_file: Path, now: datetime) -> Check:
+    """Whether the optional Fingerbank API key is configured and the last lookup worked."""
+    name = "Fingerbank"
+    try:
+        key = fingerbank.read_api_key(key_file)
+    except OSError as error:
+        return Check(name, Status.FAILED, f"could not read {key_file}: {error}")
+    if key is None:
+        return Check(name, Status.OK, "not configured (no API key)")
+    state = FingerbankState.objects.filter(pk=1).first()
+    if state is None or state.last_lookup_at is None:
+        return Check(name, Status.OK, "API key set; no lookups yet")
+    if state.rate_limited_until is not None and state.rate_limited_until > now:
+        return Check(name, Status.FAILED, "API key set; rate limited")
+    if state.last_status in (FingerbankState.Status.AUTH_ERROR, FingerbankState.Status.ERROR):
+        detail = f"API key set; last lookup failed ({_ago(state.last_lookup_at, now)})"
+        if state.last_error:
+            detail = f"{detail}: {state.last_error}"
+        return Check(name, Status.FAILED, detail)
+    cached = FingerbankCache.objects.filter(status=FingerbankCache.Status.OK).count()
+    return Check(name, Status.OK, f"API key set; last lookup {_ago(state.last_lookup_at, now)} OK ({cached} cached)")
+
+
 def check_errors(now: datetime) -> Check:
     name = "Collector errors"
     errors = Event.objects.filter(
@@ -266,6 +299,7 @@ def run_checks(now: datetime | None = None) -> list[Check]:
     ]
     source_checks = [check_source(source, heartbeat, now) for source in sources()]
     checks += source_checks
+    checks.append(check_fingerbank(settings.NETRECON_FINGERBANK_API_KEY_FILE, now))
     checks.append(check_errors(now))
     checks.append(check_sightings(pending=any(check.status == Status.PENDING for check in source_checks)))
     return checks

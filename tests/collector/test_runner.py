@@ -92,6 +92,7 @@ def test_run_schedules_the_jobs(monkeypatch: pytest.MonkeyPatch, settings: Setti
         "lockdownd",
         "mld",
         "ssh",
+        "fingerbank",
         "passive",
     ]
 
