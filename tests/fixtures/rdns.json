@@ -1,0 +1,25 @@
+{
+  "resolver": "192.0.2.1",
+  "responses": [
+    {
+      "address": "192.0.2.20",
+      "packet": "EAGBgAABAAEAAAAAAjIwATIBMAMxOTIHaW4tYWRkcgRhcnBhAAAMAAHADAAMAAEAAAEsAAwGbGFwdG9wA2xhbgA="
+    },
+    {
+      "address": "2001:db8:0:1::20",
+      "packet": "EAKBgAABAAEAAAAAATABMgEwATABMAEwATABMAEwATABMAEwATABMAEwATABMQEwATABMAEwATABMAEwATgBYgFkATABMQEwATABMgNpcDYEYXJwYQAADAABwAwADAABAAABLAAMBkxBUFRPUANMQU4A"
+    },
+    {
+      "address": "192.0.2.25",
+      "packet": "EAOBgAABAAEAAAAAAjI1ATIBMAMxOTIHaW4tYWRkcgRhcnBhAAAMAAHADAAMAAEAAAEsAA0HcHJpbnRlcgNsYW4A"
+    },
+    {
+      "address": "192.0.2.30",
+      "packet": "EASBgwABAAAAAAAAAjMwATIBMAMxOTIHaW4tYWRkcgRhcnBhAAAMAAE="
+    },
+    {
+      "address": "192.0.2.99",
+      "packet": "EAWBgAABAAEAAAAAAjk5ATIBMAMxOTIHaW4tYWRkcgRhcnBhAAAMAAHADAAMAAEAAAEsAA4IdW5tYXBwZWQDbGFuAA=="
+    }
+  ]
+}
