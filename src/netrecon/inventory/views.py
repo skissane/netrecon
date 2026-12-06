@@ -18,7 +18,6 @@ from django.utils import timezone
 from django.views.decorators.http import require_POST
 
 from netrecon.collector import health
-from netrecon.collector.sources.cast import is_quiet_status
 from netrecon.inventory.addresses import address_sort_key
 from netrecon.inventory.models import (
     AddressSighting,
@@ -282,7 +281,7 @@ def cast_rows(now: datetime) -> tuple[list[CastRow], int]:
     rows: list[CastRow] = []
     for status in statuses:
         name, is_unnamed = _cast_display_name(status)
-        quiet = not status.reachable or is_quiet_status(status.app_id, status.app_name, status.player_state)
+        quiet = not status.reachable or CastStatus.is_quiet(status.app_id, status.app_name, status.player_state)
         is_active = status.reachable and not quiet
         is_quiet = status.reachable and quiet
         state_label = "Unreachable" if not status.reachable else str(status.get_player_state_display())

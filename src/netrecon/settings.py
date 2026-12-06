@@ -364,6 +364,8 @@ LOGGING = {
     "loggers": {
         "django": {"handlers": ["stderr"], "level": "INFO"},
         "netrecon": {"handlers": ["stderr"], "level": "INFO"},
+        # Cast poll failures are recorded on CastStatus; pychromecast would log one per offline device per poll.
+        "pychromecast": {"handlers": ["stderr"], "level": "CRITICAL", "propagate": False},
     },
 }
 

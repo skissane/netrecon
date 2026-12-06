@@ -5,6 +5,7 @@ from datetime import timedelta
 
 import pytest
 from django.utils import timezone
+from pychromecast.error import ChromecastConnectionError, RequestTimeout
 
 from netrecon.collector import lan
 from netrecon.collector.sources import cast, neigh
@@ -21,16 +22,16 @@ LAN = lan.Link(
 
 
 def test_is_quiet_status() -> None:
-    assert cast.is_quiet_status(cast.BACKDROP_APP_ID, "Backdrop", "PLAYING")
-    assert cast.is_quiet_status("e8c28d3c", "Anything", "PLAYING")
-    assert cast.is_quiet_status("1234", "Backdrop", "PLAYING")
-    assert cast.is_quiet_status("1234", "Ambient Mode", "PLAYING")
-    assert cast.is_quiet_status("1234", "", "PLAYING")
-    assert cast.is_quiet_status("233637DE", "YouTube", "IDLE")
-    assert cast.is_quiet_status("233637DE", "YouTube", "UNKNOWN")
-    assert not cast.is_quiet_status("233637DE", "YouTube", "PLAYING")
-    assert not cast.is_quiet_status("CA5E8412", "Netflix", "PAUSED")
-    assert not cast.is_quiet_status("CC32E753", "Spotify", "BUFFERING")
+    assert CastStatus.is_quiet(CastStatus.BACKDROP_APP_ID, "Backdrop", "PLAYING")
+    assert CastStatus.is_quiet("e8c28d3c", "Anything", "PLAYING")
+    assert CastStatus.is_quiet("1234", "Backdrop", "PLAYING")
+    assert CastStatus.is_quiet("1234", "Ambient Mode", "PLAYING")
+    assert CastStatus.is_quiet("1234", "", "PLAYING")
+    assert CastStatus.is_quiet("233637DE", "YouTube", "IDLE")
+    assert CastStatus.is_quiet("233637DE", "YouTube", "UNKNOWN")
+    assert not CastStatus.is_quiet("233637DE", "YouTube", "PLAYING")
+    assert not CastStatus.is_quiet("CA5E8412", "Netflix", "PAUSED")
+    assert not CastStatus.is_quiet("CC32E753", "Spotify", "BUFFERING")
 
 
 def test_parse_status_active_playback_with_series_and_artist() -> None:
@@ -98,7 +99,7 @@ def test_parse_status_clears_title_when_idle_or_backdrop() -> None:
 
     backdrop = cast.parse_status(
         cast.RawCastResponse(
-            app_id=cast.BACKDROP_APP_ID,
+            app_id=CastStatus.BACKDROP_APP_ID,
             app_name="Backdrop",
             player_state="PLAYING",
             title="Photo Frame",
@@ -203,7 +204,39 @@ def test_probe_all_enforces_deadline_and_handles_errors() -> None:
     assert not results[ip_err].reachable
     assert results[ip_err].error == "connection refused"
     assert not results[ip_slow].reachable
-    assert results[ip_slow].error == "Timed out"
+    assert results[ip_slow].error == cast.NO_RESPONSE
+
+
+def test_probe_all_reports_connection_failures_tersely() -> None:
+    ip_refused = ipaddress.ip_address("192.0.2.33")
+    ip_silent = ipaddress.ip_address("192.0.2.34")
+
+    def fake_prober(address: IPAddress, *, port: int, timeout: float) -> cast.RawCastResponse:
+        if address == ip_refused:
+            raise ChromecastConnectionError("Failed to connect")
+        raise RequestTimeout("wait", timeout)
+
+    targets = [
+        cast.CastTarget(1, "02:00:5e:00:00:33", ip_refused),
+        cast.CastTarget(2, "02:00:5e:00:00:34", ip_silent),
+    ]
+    results = cast.probe_all(targets, prober=fake_prober, timeout=1.0)
+    assert results[ip_refused] == cast.CastSnapshot(reachable=False, error=cast.NO_RESPONSE)
+    assert results[ip_silent] == cast.CastSnapshot(reachable=False, error=cast.NO_RESPONSE)
+
+
+@pytest.mark.django_db
+def test_candidate_targets_skips_ignored_devices() -> None:
+    shown = make_interface("02:00:5e:00:00:35")
+    make_fact(shown, "mdns", "service", cast.CAST_SERVICE)
+    make_sighting(shown, "192.0.2.35")
+    hidden = make_interface("02:00:5e:00:00:36")
+    hidden.device.ignored = True
+    hidden.device.save()
+    make_fact(hidden, "mdns", "service", cast.CAST_SERVICE)
+    make_sighting(hidden, "192.0.2.36")
+
+    assert [target.mac for target in cast.candidate_targets()] == [shown.mac]
 
 
 @pytest.mark.django_db
@@ -250,7 +283,7 @@ def test_run_overwrites_status_clears_stopped_titles_and_keeps_unreachable(
             artist="Channel One",
         ),
         ipaddress.ip_address("2001:db8::42"): cast.RawCastResponse(
-            app_id=cast.BACKDROP_APP_ID,
+            app_id=CastStatus.BACKDROP_APP_ID,
             app_name="Backdrop",
             player_state="IDLE",
         ),

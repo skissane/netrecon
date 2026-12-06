@@ -777,7 +777,7 @@ def test_cast_page_ordering_rendering_fallback_and_ignored(
         player_state=CastStatus.PlayerState.UNKNOWN,
         polled_at=now - timedelta(seconds=30),
         last_reachable_at=now - timedelta(hours=1),
-        last_error="Timed out",
+        last_error="no response",
     )
 
     # Ignored Cast device should be excluded from the table and counted.
@@ -817,7 +817,7 @@ def test_cast_page_ordering_rendering_fallback_and_ignored(
     assert "Science Channel" in content
     assert "Backdrop" in content
     assert "Unreachable" in content
-    assert "Timed out" in content
+    assert "no response" in content
     assert "(unnamed)" in content
     assert reverse("device_detail", args=[active_iface.device.pk]) in content
     assert reverse("device_detail", args=[idle_iface.device.pk]) in content

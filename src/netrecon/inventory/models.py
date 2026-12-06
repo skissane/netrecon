@@ -304,8 +304,22 @@ class CastStatus(models.Model):
     last_reachable_at = models.DateTimeField(null=True, blank=True)
     last_error = models.CharField(max_length=300, blank=True, default="")
 
+    # Google Cast's built-in Backdrop / Ambient Mode screensaver app ID.
+    BACKDROP_APP_ID = "E8C28D3C"
+    _QUIET_APP_NAMES = frozenset({"", "backdrop", "ambient mode"})
+    _ACTIVE_PLAYER_STATES = frozenset({PlayerState.PLAYING, PlayerState.PAUSED, PlayerState.BUFFERING})
+
     class Meta:
         verbose_name_plural = "cast statuses"
+
+    @staticmethod
+    def is_quiet(app_id: str, app_name: str, player_state: str) -> bool:
+        """Whether a Cast status is idle or showing a screensaver rather than active playback."""
+        if app_id.strip().upper() == CastStatus.BACKDROP_APP_ID:
+            return True
+        if app_name.strip().casefold() in CastStatus._QUIET_APP_NAMES:
+            return True
+        return player_state.strip().upper() not in CastStatus._ACTIVE_PLAYER_STATES
 
     @override
     def __str__(self) -> str:

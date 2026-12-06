@@ -6,7 +6,7 @@ service fact or an existing ``CastStatus`` row) on Cast v2 port TCP 8009 using
 
 Three layers are kept separate:
 - Pure parsing, quiet/idle classification, and neighbour-table correlation
-  (``parse_status``, ``is_quiet_status``, ``correlate_polls``).
+  (``parse_status``, ``correlate_polls``; quiet/idle rules live on ``CastStatus``).
 - Read-only ``pychromecast`` client behind the ``CastProber`` protocol and
   bounded concurrent polling (``probe_pychromecast``, ``probe_all``).
 - Target selection and database orchestration (``candidate_targets``, ``run``),
@@ -30,6 +30,7 @@ from django.db import transaction
 from django.db.models import Q
 from django.utils import timezone
 from pychromecast.const import CAST_TYPE_CHROMECAST
+from pychromecast.error import ChromecastConnectionError, RequestTimeout
 from pychromecast.models import CastInfo, HostServiceInfo
 
 from netrecon.collector import events, ingest, lan
@@ -50,17 +51,8 @@ MAX_TARGETS = 128
 _NEIGH_RESERVE = 5.0
 _DISCONNECT_TIMEOUT = 2.0
 
-# Google Cast's built-in Backdrop / Ambient Mode screensaver app ID.
-BACKDROP_APP_ID = "E8C28D3C"
-_QUIET_APP_NAMES = frozenset({"", "backdrop", "ambient mode"})
+NO_RESPONSE = "no response"
 
-_ACTIVE_PLAYER_STATES = frozenset(
-    {
-        CastStatus.PlayerState.PLAYING.value,
-        CastStatus.PlayerState.PAUSED.value,
-        CastStatus.PlayerState.BUFFERING.value,
-    }
-)
 _VALID_PLAYER_STATES = frozenset(state.value for state in CastStatus.PlayerState)
 
 _MAX_APP_ID = 100
@@ -135,15 +127,6 @@ def _positive_int(value: object) -> int | None:
     return None
 
 
-def is_quiet_status(app_id: str, app_name: str, player_state: str) -> bool:
-    """Whether a Cast status is idle or showing a screensaver rather than active playback."""
-    if app_id.strip().upper() == BACKDROP_APP_ID:
-        return True
-    if app_name.strip().casefold() in _QUIET_APP_NAMES:
-        return True
-    return player_state.strip().upper() not in _ACTIVE_PLAYER_STATES
-
-
 def _format_subtitle(raw: RawCastResponse) -> str:
     series = _clean(raw.series_title, _MAX_SUBTITLE)
     if series:
@@ -178,7 +161,7 @@ def parse_status(raw: RawCastResponse) -> CastSnapshot:
     else:
         player_state = CastStatus.PlayerState.UNKNOWN.value
 
-    if is_quiet_status(app_id, app_name, player_state):
+    if CastStatus.is_quiet(app_id, app_name, player_state):
         title = ""
         subtitle = ""
     else:
@@ -214,7 +197,7 @@ def correlate_polls(
     for target in targets:
         snapshot = results_by_ip.get(target.address)
         if snapshot is None:
-            snapshot = CastSnapshot(reachable=False, error="No response")
+            snapshot = CastSnapshot(reachable=False, error=NO_RESPONSE)
 
         if snapshot.reachable:
             actual_mac = ip_to_mac.get(target.address, target.mac)
@@ -223,7 +206,7 @@ def correlate_polls(
             if actual_mac != target.mac and target.mac not in updates_by_mac:
                 updates_by_mac[target.mac] = CastSnapshot(
                     reachable=False,
-                    error="Address reassigned to another interface",
+                    error="address reassigned",
                 )
         elif target.mac not in updates_by_mac:
             updates_by_mac[target.mac] = snapshot
@@ -316,6 +299,8 @@ def probe_all(
             address = futures[future]
             try:
                 raw = future.result()
+            except ChromecastConnectionError, RequestTimeout:
+                results[address] = CastSnapshot(reachable=False, error=NO_RESPONSE)
             except Exception as exc:
                 error = _clean(str(exc) or type(exc).__name__, _MAX_ERROR)
                 results[address] = CastSnapshot(reachable=False, error=error)
@@ -324,7 +309,7 @@ def probe_all(
         for future in not_done:
             address = futures[future]
             future.cancel()
-            results[address] = CastSnapshot(reachable=False, error="Timed out")
+            results[address] = CastSnapshot(reachable=False, error=NO_RESPONSE)
     finally:
         executor.shutdown(wait=False, cancel_futures=True)
 
@@ -352,7 +337,7 @@ def _latest_address_for_interface(interface_id: int) -> IPAddress | None:
 def candidate_targets() -> list[CastTarget]:
     """Select non-self interfaces known to advertise ``_googlecast._tcp`` or already tracked."""
     interfaces = (
-        Interface.objects.filter(is_self=False)
+        Interface.objects.filter(is_self=False, device__ignored=False)
         .filter(
             Q(facts__key="service", facts__value=CAST_SERVICE) | Q(cast_status__isnull=False),
         )
