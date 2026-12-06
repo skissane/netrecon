@@ -76,6 +76,7 @@
               <th scope="col">Randomised</th>
               <th scope="col">First seen</th>
               <th scope="col">Last seen</th>
+              {% if can_split %}<th scope="col"></th>{% endif %}
             </tr>
           </thead>
           <tbody>
@@ -101,6 +102,11 @@
                   <time data-lt-local
                         datetime="{{ iface.last_seen_iso }}">{{ iface.last_seen|utc|date:"Y-m-d H:i" }} UTC</time>
                 </td>
+                {% if can_split %}
+                  <td>
+                    <a href="{% url 'admin:inventory_device_split' iface.id %}">Split</a>
+                  </td>
+                {% endif %}
               </tr>
             {% endfor %}
           </tbody>

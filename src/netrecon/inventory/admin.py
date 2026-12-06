@@ -368,7 +368,7 @@ class DeviceAdmin(admin.ModelAdmin[Device]):
                     f"Merged {len(result.merged_device_ids)} device(s) into {result.target}.",
                     level=messages.SUCCESS,
                 )
-                return HttpResponseRedirect(reverse("admin:inventory_device_change", args=[result.target.pk]))
+                return HttpResponseRedirect(result.target.get_absolute_url())
             raw_target = request.POST.get("target", "")
             selected_target_id = int(raw_target) if raw_target.isdigit() else devices[0].pk
         else:
@@ -403,14 +403,14 @@ class DeviceAdmin(admin.ModelAdmin[Device]):
                 f"Cannot split {interface.mac}: it is the only interface on {source_device}.",
                 level=messages.WARNING,
             )
-            return HttpResponseRedirect(reverse("admin:inventory_device_change", args=[source_device.pk]))
+            return HttpResponseRedirect(source_device.get_absolute_url())
 
         if request.method == "POST":
             try:
                 result = split_interface(interface, actor=request.user.get_username())
             except (Interface.DoesNotExist, ValueError) as exc:
                 self.message_user(request, str(exc), level=messages.WARNING)
-                return HttpResponseRedirect(reverse("admin:inventory_device_change", args=[source_device.pk]))
+                return HttpResponseRedirect(source_device.get_absolute_url())
             self.log_change(
                 request,
                 result.source_device,
@@ -426,7 +426,7 @@ class DeviceAdmin(admin.ModelAdmin[Device]):
                 f"Split {result.interface.mac} into {result.new_device}.",
                 level=messages.SUCCESS,
             )
-            return HttpResponseRedirect(reverse("admin:inventory_device_change", args=[result.new_device.pk]))
+            return HttpResponseRedirect(result.new_device.get_absolute_url())
 
         context = {
             **self.admin_site.each_context(request),

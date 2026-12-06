@@ -10,9 +10,8 @@
 {% endblock breadcrumbs %}
 {% block content %}
   <div id="content-main">
-    <p>Devices sharing the same mDNS hostname may be the same physical device (for example, wired and Wi-Fi interfaces, or a randomised MAC).</p>
     {% if not suggestions %}
-      <p>No merge suggestions at the moment.</p>
+      <p>No suggestions.</p>
     {% else %}
       {% for suggestion in suggestions %}
         <section class="module">
@@ -32,7 +31,7 @@
               {% for row in suggestion.device_rows %}
                 <tr>
                   <td>
-                    <a href="{% url 'admin:inventory_device_change' row.device.pk %}">{{ row.device }}</a>
+                    <a href="{{ row.device.get_absolute_url }}">{{ row.device }}</a>
                   </td>
                   <td>{{ row.device.owner }}</td>
                   <td>{{ row.device.category }}</td>

@@ -223,7 +223,7 @@ def test_merge_flow_end_to_end(admin_client: Client) -> None:
     assert "02:00:5e:00:00:01" in body
     assert "02:00:5e:00:00:02" in body
 
-    # Step 3: POST merges into Desktop and redirects to its change page.
+    # Step 3: POST merges into Desktop and redirects to its detail page.
     post_response = admin_client.post(
         reverse("admin:inventory_device_merge"),
         {
@@ -232,7 +232,7 @@ def test_merge_flow_end_to_end(admin_client: Client) -> None:
         },
     )
     assert post_response.status_code == 302
-    assert post_response["Location"] == reverse("admin:inventory_device_change", args=[iface_a.device.pk])
+    assert post_response["Location"] == reverse("device_detail", args=[iface_a.device.pk])
 
     assert not Device.objects.filter(pk=source_pk).exists()
     iface_b.refresh_from_db()
@@ -258,6 +258,8 @@ def test_split_flow_end_to_end(admin_client: Client) -> None:
     # Single-interface device does not show a split link.
     single_html = admin_client.get(reverse("admin:inventory_device_change", args=[device.pk])).content.decode()
     assert reverse("admin:inventory_device_split", args=[iface_a.pk]) not in single_html
+    single_detail = admin_client.get(reverse("device_detail", args=[device.pk])).content.decode()
+    assert reverse("admin:inventory_device_split", args=[iface_a.pk]) not in single_detail
 
     # Adding a second interface exposes split links on both device and interface pages.
     iface_b = make_interface("02:00:5e:00:00:02", device=device, first_seen=T0 + timedelta(hours=1), vendor="VendorB")
@@ -266,6 +268,7 @@ def test_split_flow_end_to_end(admin_client: Client) -> None:
     assert split_url in multi_html
     iface_html = admin_client.get(reverse("admin:inventory_interface_change", args=[iface_b.pk])).content.decode()
     assert split_url in iface_html
+    assert split_url in admin_client.get(reverse("device_detail", args=[device.pk])).content.decode()
 
     # GET confirmation page.
     confirm = admin_client.get(split_url)
@@ -279,7 +282,7 @@ def test_split_flow_end_to_end(admin_client: Client) -> None:
     iface_b.refresh_from_db()
     new_device = iface_b.device
     assert new_device.pk != device.pk
-    assert post_response["Location"] == reverse("admin:inventory_device_change", args=[new_device.pk])
+    assert post_response["Location"] == reverse("device_detail", args=[new_device.pk])
 
     entries = list(LogEntry.objects.order_by("pk"))
     assert any(entry.action_flag == CHANGE and entry.object_id == str(device.pk) for entry in entries)
@@ -291,7 +294,7 @@ def test_split_view_rejects_single_interface_device(admin_client: Client, interf
     for method in (admin_client.get, admin_client.post):
         response = method(split_url)
         assert response.status_code == 302
-        assert response["Location"] == reverse("admin:inventory_device_change", args=[interface.device.pk])
+        assert response["Location"] == reverse("device_detail", args=[interface.device.pk])
     assert Device.objects.count() == 1
 
 
@@ -303,7 +306,7 @@ def test_merge_suggestions_page_and_changelist_button(admin_client: Client) -> N
     assert suggestions_url not in admin_client.get(changelist_url).content.decode()
     empty_page = admin_client.get(suggestions_url)
     assert empty_page.status_code == 200
-    assert "No merge suggestions" in empty_page.content.decode()
+    assert "No suggestions." in empty_page.content.decode()
 
     # Create two devices sharing an mDNS hostname.
     iface_a = make_interface("02:00:5e:00:00:01", first_seen=T0)
@@ -364,6 +367,7 @@ def test_merge_and_split_permissions(client: Client) -> None:
     assert suggestions_resp.status_code == 200
     assert "Review and merge" not in suggestions_resp.content.decode()
     assert suggestions_url not in client.get(reverse("admin:inventory_device_changelist")).content.decode()
+    assert split_url not in client.get(reverse("device_detail", args=[iface_a.device.pk])).content.decode()
 
 
 def test_merge_split_and_suggestions_escape_untrusted_text(admin_client: Client) -> None:
