@@ -25,7 +25,7 @@ from typing import Any
 from netrecon.collector import lan
 from netrecon.collector.ingest import Observation
 from netrecon.collector.sources import neigh
-from netrecon.inventory.addresses import IPAddress, is_unicast_mac
+from netrecon.inventory.addresses import IPAddress
 
 logger = logging.getLogger(__name__)
 
@@ -72,7 +72,6 @@ class NetbiosResponse:
     address: ipaddress.IPv4Address
     trn_id: int
     names: tuple[NetbiosName, ...]
-    unit_id: str | None = None
 
 
 def encode_netbios_name(name: bytes) -> bytes:
@@ -170,13 +169,9 @@ def parse_nbstat_response(packet: bytes, address: ipaddress.IPv4Address) -> Netb
                     )
                 )
 
-            unit_id: str | None = None
-            if table_end + 6 <= rdata_end:
-                candidate = ":".join(f"{byte:02x}" for byte in packet[table_end : table_end + 6])
-                if is_unicast_mac(candidate):
-                    unit_id = candidate
-
-            return NetbiosResponse(address=address, trn_id=trn_id, names=tuple(names), unit_id=unit_id)
+            # The statistics after the name table (UNIT_ID and counters) are
+            # ignored: UNIT_ID can name another adapter than the one queried.
+            return NetbiosResponse(address=address, trn_id=trn_id, names=tuple(names))
         offset = rdata_end
 
     return None
@@ -227,8 +222,7 @@ def observations(
 ) -> list[Observation]:
     """Correlate NetBIOS responses with neighbour-table entries and recent
     sightings to produce observations with MACs, addresses, and deduplicated
-    facts per MAC. Falls back to the response's ``unit_id`` when no neighbour
-    or recent sighting maps the address."""
+    facts per MAC. Responses from addresses with no known MAC are dropped."""
     ip_to_mac: dict[IPAddress, str] = dict(known or {})
     for neighbour in neighbours:
         if neighbour.address is not None:
@@ -238,7 +232,7 @@ def observations(
     facts_by_mac: dict[str, set[tuple[str, str]]] = {}
     unmapped = 0
     for response in responses:
-        mac = ip_to_mac.get(response.address) or response.unit_id
+        mac = ip_to_mac.get(response.address)
         if mac is None:
             unmapped += 1
             continue
@@ -369,24 +363,34 @@ def query(
         selector = stack.enter_context(selectors.DefaultSelector())
         sock = stack.enter_context(socket.socket(socket.AF_INET, socket.SOCK_DGRAM, socket.IPPROTO_UDP))
         sock.bind((str(ipv4), 0))
-        sock.setblocking(False)
-        selector.register(sock, selectors.EVENT_READ)
+        deadline = time.monotonic() + timeout
 
+        # Blocking sends, bounded by the deadline, so a full send buffer
+        # delays queries rather than dropping them.
         base_trn_id = secrets.randbits(16)
         pending: dict[ipaddress.IPv4Address, int] = {}
         for index, target in enumerate(filtered):
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                break
             trn_id = (base_trn_id + index) & 0xFFFF
+            sock.settimeout(remaining)
             try:
                 sock.sendto(build_nbstat_query(trn_id), (str(target), NETBIOS_NS_PORT))
+            except TimeoutError:
+                break
             except OSError as error:
                 logger.debug("NetBIOS sendto %s failed: %s", target, error)
                 continue
             pending[target] = trn_id
+        if len(pending) < len(filtered):
+            logger.warning("NetBIOS: %d of %d queries not sent", len(filtered) - len(pending), len(filtered))
 
         if not pending:
             return responses
 
-        deadline = time.monotonic() + timeout
+        sock.setblocking(False)
+        selector.register(sock, selectors.EVENT_READ)
         while pending:
             remaining = deadline - time.monotonic()
             if remaining <= 0:

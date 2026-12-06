@@ -271,11 +271,7 @@ def netbios_job() -> Job:
         interface = find_lan_interface()
         if interface is None:
             return False
-        targets = [
-            address
-            for address in ingest.recent_macs(online_since(timezone.now()))
-            if isinstance(address, ipaddress.IPv4Address)
-        ]
+        targets = ingest.recent_ipv4(online_since(timezone.now()))
         result = scan(
             netbios.SOURCE,
             interface,

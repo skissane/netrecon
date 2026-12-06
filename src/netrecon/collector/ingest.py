@@ -183,6 +183,12 @@ def recent_macs(since: datetime) -> dict[IPAddress, str]:
     return {ipaddress.ip_address(address): mac for address, mac in sightings}
 
 
+def recent_ipv4(since: datetime) -> list[ipaddress.IPv4Address]:
+    """The IPv4 addresses seen at or after ``since``, for sources that query
+    known hosts one by one."""
+    return [address for address in recent_macs(since) if isinstance(address, ipaddress.IPv4Address)]
+
+
 def ingest(
     observations: Iterable[Observation],
     *,

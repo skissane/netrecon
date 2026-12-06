@@ -746,7 +746,7 @@ def test_netbios_job(monkeypatch: pytest.MonkeyPatch, settings: Settings) -> Non
     assert calls == [("eth1", [ipaddress.IPv4Address("192.0.2.20")], 15)]
 
     scan = ScanRun.objects.get()
-    assert (scan.source, scan.status, scan.observation_count, scan.new_interface_count) == ("netbios", "ok", 3, 2)
+    assert (scan.source, scan.status, scan.observation_count, scan.new_interface_count) == ("netbios", "ok", 2, 1)
     assert scan.get_raw_output() == raw
     assert list(
         Fact.objects.filter(interface__mac="02:00:5e:00:00:14", source="netbios")
@@ -764,7 +764,7 @@ def test_netbios_job(monkeypatch: pytest.MonkeyPatch, settings: Settings) -> Non
 @pytest.mark.usefixtures("lan_found")
 @pytest.mark.parametrize(("age", "found"), [(timedelta(minutes=1), True), (timedelta(days=1), False)])
 def test_netbios_job_uses_recent_sightings(monkeypatch: pytest.MonkeyPatch, age: timedelta, found: bool) -> None:
-    # The fixture's neighbour table has no MAC for 192.0.2.99 and its unit_id is all zeros.
+    # The fixture's neighbour table has no MAC for 192.0.2.99.
     sighting = ingest.Observation(
         mac="02:00:5e:00:00:63",
         source="arp-scan",

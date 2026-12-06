@@ -104,16 +104,14 @@ def test_parse_nbstat_response_windows() -> None:
             netbios.NetbiosName("WORKGROUP", 0x00, True, 0x8400),
             netbios.NetbiosName("DESKTOP-LAB", 0x20, False, 0x0400),
         ),
-        unit_id="02:00:5e:00:00:14",
     )
 
 
-@pytest.mark.parametrize("unit_id", ["00:00:00:00:00:00", "01:00:5e:00:00:01", None])
-def test_parse_nbstat_response_drops_non_unicast_or_missing_unit_id(unit_id: str | None) -> None:
+@pytest.mark.parametrize("unit_id", ["02:00:5e:00:00:14", "00:00:00:00:00:00", None])
+def test_parse_nbstat_response_with_or_without_statistics(unit_id: str | None) -> None:
     packet = _build_nbstat_response(entries=[(b"FILESERVER", 0x00, 0x0400)], unit_id=unit_id)
     parsed = netbios.parse_nbstat_response(packet, ADDR4)
     assert parsed is not None
-    assert parsed.unit_id is None
     assert parsed.names == (netbios.NetbiosName("FILESERVER", 0x00, False, 0x0400),)
 
 
@@ -130,7 +128,6 @@ def test_parse_nbstat_response_with_question_compressed_name_and_multiple_rrs() 
     assert parsed is not None
     assert parsed.trn_id == 0x4455
     assert parsed.names == (netbios.NetbiosName("WORKSTATION", 0x00, False, 0x0400),)
-    assert parsed.unit_id == "02:00:5e:00:00:22"
 
 
 @pytest.mark.parametrize(
@@ -214,18 +211,17 @@ def test_parse_fixture(caplog: pytest.LogCaptureFixture) -> None:
     assert [(o.mac, str(o.address), o.facts) for o in observations] == [
         ("02:00:5e:00:00:14", "192.0.2.20", (("hostname", "DESKTOP-LAB"), ("workgroup", "WORKGROUP"))),
         ("02:00:5e:00:00:19", "192.0.2.25", (("hostname", "FILESERVER"), ("workgroup", "HOMELAN"))),
-        ("02:00:5e:00:00:1e", "192.0.2.30", (("hostname", "LAPTOP-01"), ("workgroup", "WORKGROUP"))),
     ]
     assert all(o.source == "netbios" and o.seen == SEEN for o in observations)
-    assert "1 of 4 NetBIOS responses have no known MAC" in caplog.text
+    # 192.0.2.30's UNIT_ID (02:00:5e:00:00:1e) is not used as its MAC.
+    assert "2 of 4 NetBIOS responses have no known MAC" in caplog.text
 
 
 def test_parse_mac_precedence(caplog: pytest.LogCaptureFixture) -> None:
     caplog.set_level("INFO")
     known = {
-        # Maps 192.0.2.99 (which has zero unit_id and no neighbour entry).
+        # Maps addresses with no neighbour entry.
         ipaddress.ip_address("192.0.2.99"): "02:00:5e:00:00:63",
-        # Wins over unit_id (02:00:5e:00:00:1e) when not in neighbour table.
         ipaddress.ip_address("192.0.2.30"): "02:00:5e:00:00:aa",
         # Neighbour table (02:00:5e:00:00:19) wins over known.
         ipaddress.ip_address("192.0.2.25"): "02:00:5e:00:00:ff",
@@ -293,7 +289,9 @@ def test_query_ipv6_only_or_empty_targets() -> None:
     assert netbios.query(ipv4_link, []) == []
 
 
-def test_query_filters_targets_matches_trn_id_and_exits_early(monkeypatch: pytest.MonkeyPatch) -> None:
+def test_query_filters_targets_matches_trn_id_and_exits_early(
+    monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
     link = lan.Link(
         name="eth1",
         mac="02:00:5e:00:00:f8",
@@ -315,6 +313,9 @@ def test_query_filters_targets_matches_trn_id_and_exits_early(monkeypatch: pytes
             self.bound = address
 
         def setblocking(self, _flag: bool) -> None:
+            pass
+
+        def settimeout(self, _timeout: float | None) -> None:
             pass
 
         def sendto(self, data: bytes, address: tuple[str, int]) -> int:
@@ -388,8 +389,49 @@ def test_query_filters_targets_matches_trn_id_and_exits_early(monkeypatch: pytes
     assert created[0].bound == ("192.0.2.248", 0)
     assert [addr for _data, addr in created[0].sent] == [("192.0.2.20", 137)]
     assert created[0].closed
+    assert "1 of 2 queries not sent" in caplog.text
     # Loop exited as soon as the single pending target replied (4 replies drained, no extra idle wait).
     assert selector_calls == 4
+
+
+def test_query_stops_sending_at_send_timeout(monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture) -> None:
+    link = lan.Link(
+        name="eth1",
+        mac="02:00:5e:00:00:f8",
+        addresses=(ipaddress.ip_interface("192.0.2.248/24"),),
+    )
+    sent: list[str] = []
+    timeouts: list[float | None] = []
+
+    class FullSocket:
+        def __init__(self, *_args: object) -> None:
+            pass
+
+        def bind(self, _address: object) -> None:
+            pass
+
+        def settimeout(self, timeout: float | None) -> None:
+            timeouts.append(timeout)
+
+        def sendto(self, data: bytes, address: tuple[str, int]) -> int:
+            sent.append(address[0])
+            raise TimeoutError
+
+        def __enter__(self) -> FullSocket:
+            return self
+
+        def __exit__(self, *_exc: object) -> None:
+            pass
+
+    monkeypatch.setattr(socket, "socket", FullSocket)
+    targets = [ipaddress.IPv4Address(f"192.0.2.{i}") for i in range(10, 13)]
+    # The deadline passes while waiting on a full send buffer.
+    ticks = iter([0.0, 0.5])
+    monkeypatch.setattr(time, "monotonic", lambda: next(ticks))
+    assert netbios.query(link, targets, timeout=2.0) == []
+    assert sent == ["192.0.2.10"]
+    assert timeouts == [1.5]
+    assert "3 of 3 queries not sent" in caplog.text
 
 
 def test_filter_targets_caps_at_max_targets(monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture) -> None:
