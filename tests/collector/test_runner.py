@@ -1,4 +1,5 @@
 import ipaddress
+import math
 import os
 import signal
 import threading
@@ -13,7 +14,7 @@ from pytest_django.fixtures import Settings
 
 from netrecon.collector import ingest, lan, runner
 from netrecon.collector.scheduler import Job, Scheduler
-from netrecon.collector.sources import arp_scan, ipv6_sweep, mdns, neigh, netbios, rdns, ssdp, wsd
+from netrecon.collector.sources import arp_scan, ipv6_sweep, mdns, neigh, netbios, passive, rdns, ssdp, wsd
 from netrecon.collector.tools import ToolError
 from netrecon.inventory.addresses import IPAddress
 from netrecon.inventory.models import AddressSighting, CollectorHeartbeat, Event, Fact, Interface, ScanRun
@@ -75,6 +76,7 @@ def test_run_schedules_the_jobs(monkeypatch: pytest.MonkeyPatch, settings: Setti
         "wsd",
         "netbios",
         "rdns",
+        "passive",
     ]
 
 
@@ -951,3 +953,54 @@ def test_neigh_job_checks_prefix_mismatch_for_interface_and_neighbours(
     assert len(mismatch_details) == 2
     assert "2001:db8:0:2::/64" in mismatch_details[0]
     assert "2001:db8:0:3::/64" in mismatch_details[1]
+
+
+@pytest.mark.django_db
+@pytest.mark.usefixtures("lan_found")
+def test_passive_job(monkeypatch: pytest.MonkeyPatch, settings: Settings) -> None:
+    settings.NETRECON_PASSIVE_FLUSH_INTERVAL = timedelta(seconds=5)
+    settings.NETRECON_PASSIVE_REPORT_INTERVAL = timedelta(seconds=120)
+    stop = threading.Event()
+    calls: list[tuple[str, timedelta, timedelta, timedelta, set[str]]] = []
+
+    def fake_run(
+        interface: lan.Link,
+        stop_event: threading.Event,
+        *,
+        flush_interval: timedelta,
+        report_interval: timedelta,
+        gap: timedelta,
+        self_macs: set[str],
+        configured_subnet6: ipaddress.IPv6Network | None,
+        subnet4: ipaddress.IPv4Network | None,
+    ) -> bool:
+        assert stop_event is stop
+        assert subnet4 == settings.NETRECON_LAN_SUBNET
+        calls.append((interface.name, flush_interval, report_interval, gap, set(self_macs)))
+        return True
+
+    monkeypatch.setattr(passive, "run", fake_run)
+    job = runner.passive_job(stop)
+    assert (job.name, job.interval, job.timeout, job.jitter) == (
+        "passive",
+        runner.PASSIVE_RETRY_INTERVAL,
+        math.inf,
+        0.0,
+    )
+    assert job.run(job.timeout)
+    assert calls == [
+        (
+            "eth1",
+            timedelta(seconds=5),
+            timedelta(seconds=120),
+            timedelta(seconds=360),
+            {"02:00:5e:00:00:01", "02:00:5e:00:00:f8"},
+        )
+    ]
+
+
+@pytest.mark.django_db
+def test_passive_job_omitted_when_disabled(settings: Settings) -> None:
+    settings.NETRECON_LAN_SUBNETS = SUBNETS
+    settings.NETRECON_PASSIVE_ENABLED = False
+    assert "passive" not in [job.name for job in runner.jobs(threading.Event())]

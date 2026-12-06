@@ -1,0 +1,526 @@
+import ipaddress
+import struct
+from datetime import UTC, datetime
+
+import pytest
+
+from netrecon.collector import packets
+from netrecon.collector.sources import mdns, rdns
+
+T0 = datetime(2026, 12, 6, 12, 0, 0, tzinfo=UTC)
+
+MAC_A = "02:00:5e:00:00:10"
+MAC_B = "02:00:5e:00:00:20"
+MAC_ROUTER = "02:00:5e:00:00:01"
+MAC_BCAST = "ff:ff:ff:ff:ff:ff"
+MAC_MCAST = "33:33:00:00:00:01"
+
+
+def _mac_bytes(mac: str) -> bytes:
+    return bytes(int(part, 16) for part in mac.split(":"))
+
+
+def build_eth(src_mac: str, dst_mac: str, ethertype: int, payload: bytes, *, vlans: tuple[int, ...] = ()) -> bytes:
+    header = bytearray(_mac_bytes(dst_mac) + _mac_bytes(src_mac))
+    for vid in vlans:
+        header.extend(struct.pack("!HH", packets.ETH_P_8021Q, vid))
+    header.extend(struct.pack("!H", ethertype))
+    return bytes(header) + payload
+
+
+def build_ipv4(
+    src: str,
+    dst: str,
+    proto: int,
+    payload: bytes,
+    *,
+    flags_frag: int = 0,
+    options: bytes = b"",
+    padding: bytes = b"",
+) -> bytes:
+    ihl = (20 + len(options)) // 4
+    total_len = 20 + len(options) + len(payload)
+    header = struct.pack(
+        "!BBHHHBBH4s4s",
+        (4 << 4) | ihl,
+        0,
+        total_len,
+        0,
+        flags_frag,
+        64,
+        proto,
+        0,
+        ipaddress.IPv4Address(src).packed,
+        ipaddress.IPv4Address(dst).packed,
+    )
+    return header + options + payload + padding
+
+
+def build_ipv6(
+    src: str,
+    dst: str,
+    next_header: int,
+    payload: bytes,
+    *,
+    hop_limit: int = 255,
+    ext_headers: list[tuple[int, bytes]] | None = None,
+) -> bytes:
+    body = payload
+    nh = next_header
+    for ext_proto, ext_body in reversed(ext_headers or []):
+        # Replace first byte (next header) of the extension header.
+        body = bytes([nh]) + ext_body[1:] + body
+        nh = ext_proto
+    header = struct.pack(
+        "!IHBB16s16s",
+        6 << 28,
+        len(body),
+        nh,
+        hop_limit,
+        ipaddress.IPv6Address(src).packed,
+        ipaddress.IPv6Address(dst).packed,
+    )
+    return header + body
+
+
+def build_udp(src_port: int, dst_port: int, payload: bytes) -> bytes:
+    return struct.pack("!HHHH", src_port, dst_port, 8 + len(payload), 0) + payload
+
+
+def build_arp(oper: int, sha: str, spa: str, tha: str, tpa: str) -> bytes:
+    return struct.pack(
+        "!HHBBH6s4s6s4s",
+        1,
+        packets.ETH_P_IP,
+        6,
+        4,
+        oper,
+        _mac_bytes(sha),
+        ipaddress.IPv4Address(spa).packed,
+        _mac_bytes(tha),
+        ipaddress.IPv4Address(tpa).packed,
+    )
+
+
+def build_dhcp(
+    chaddr: str,
+    options: bytes,
+    *,
+    op: int = 1,
+    ciaddr: str = "0.0.0.0",
+    yiaddr: str = "0.0.0.0",
+    magic: bytes = b"\x63\x82\x53\x63",
+) -> bytes:
+    header = bytearray(236)
+    header[0] = op
+    header[1] = 1
+    header[2] = 6
+    header[12:16] = ipaddress.IPv4Address(ciaddr).packed
+    header[16:20] = ipaddress.IPv4Address(yiaddr).packed
+    header[28:34] = _mac_bytes(chaddr)
+    return bytes(header) + magic + options
+
+
+def dhcp_opt(code: int, value: bytes) -> bytes:
+    return bytes([code, len(value)]) + value
+
+
+def ndp_lladdr_opt(opt_type: int, mac: str) -> bytes:
+    return bytes([opt_type, 1]) + _mac_bytes(mac)
+
+
+def ndp_prefix_opt(prefix: str, prefix_len: int) -> bytes:
+    return struct.pack("!BBBBIII16s", 3, 4, prefix_len, 0xC0, 86400, 14400, 0, ipaddress.IPv6Address(prefix).packed)
+
+
+def _dns_rr(name: bytes, rr_type: int, rr_class: int, ttl: int, rdata: bytes) -> bytes:
+    return name + struct.pack("!HHIH", rr_type, rr_class, ttl, len(rdata)) + rdata
+
+
+def _dns_txt(entries: list[bytes]) -> bytes:
+    return b"".join(bytes([len(e)]) + e for e in entries)
+
+
+def test_arp_request_reply_and_gratuitous() -> None:
+    req = build_eth(
+        MAC_A, MAC_BCAST, packets.ETH_P_ARP, build_arp(1, MAC_A, "192.0.2.10", "00:00:00:00:00:00", "192.0.2.1")
+    )
+    res = packets.parse_frame(req, T0)
+    assert len(res.observations) == 1
+    obs = res.observations[0]
+    assert (obs.mac, obs.source, str(obs.address), obs.seen) == (MAC_A, "arp", "192.0.2.10", T0)
+
+    grat = build_eth(MAC_A, MAC_BCAST, packets.ETH_P_ARP, build_arp(1, MAC_A, "192.0.2.10", MAC_BCAST, "192.0.2.10"))
+    assert len(packets.parse_frame(grat, T0).observations) == 1
+
+    reply = build_eth(MAC_B, MAC_A, packets.ETH_P_ARP, build_arp(2, MAC_B, "192.0.2.20", MAC_A, "192.0.2.10"))
+    obs2 = packets.parse_frame(reply, T0).observations[0]
+    assert (obs2.mac, str(obs2.address)) == (MAC_B, "192.0.2.20")
+
+
+def test_arp_probe_records_mac_without_address() -> None:
+    probe = build_eth(
+        MAC_A, MAC_BCAST, packets.ETH_P_ARP, build_arp(1, MAC_A, "0.0.0.0", "00:00:00:00:00:00", "192.0.2.50")
+    )
+    res = packets.parse_frame(probe, T0)
+    assert len(res.observations) == 1
+    obs = res.observations[0]
+    assert (obs.mac, obs.source, obs.address) == (MAC_A, "arp", None)
+
+
+def test_vlan_tagged_arp() -> None:
+    frame = build_eth(
+        MAC_A,
+        MAC_BCAST,
+        packets.ETH_P_ARP,
+        build_arp(1, MAC_A, "192.0.2.10", MAC_BCAST, "192.0.2.1"),
+        vlans=(10,),
+    )
+    res = packets.parse_frame(frame, T0)
+    assert len(res.observations) == 1
+    assert str(res.observations[0].address) == "192.0.2.10"
+
+
+def test_dhcp_request_options_12_60_55() -> None:
+    opts = (
+        dhcp_opt(53, b"\x03")
+        + b"\x00"  # PAD option
+        + dhcp_opt(12, b"my-phone\x00")
+        + dhcp_opt(60, b"android-dhcp-14")
+        + dhcp_opt(55, bytes([1, 3, 6, 15, 26, 28, 51, 58, 59]))
+        + b"\xff"
+    )
+    dhcp = build_dhcp(MAC_A, opts, ciaddr="192.0.2.42")
+    frame = build_eth(
+        MAC_A,
+        MAC_BCAST,
+        packets.ETH_P_IP,
+        build_ipv4("192.0.2.42", "255.255.255.255", packets.IPPROTO_UDP, build_udp(68, 67, dhcp), padding=b"\x00\x00"),
+    )
+    res = packets.parse_frame(frame, T0)
+    assert len(res.observations) == 1
+    obs = res.observations[0]
+    assert (obs.mac, obs.source, str(obs.address)) == (MAC_A, "dhcp", "192.0.2.42")
+    assert obs.facts == (
+        ("dhcp_fingerprint", "1,3,6,15,26,28,51,58,59"),
+        ("hostname", "my-phone"),
+        ("vendor_class", "android-dhcp-14"),
+    )
+
+
+def test_dhcp_discover_unspecified_ciaddr_and_broadcast_ack() -> None:
+    discover = build_dhcp(MAC_A, dhcp_opt(53, b"\x01") + dhcp_opt(12, b"tablet") + b"\xff")
+    frame_disc = build_eth(
+        MAC_A,
+        MAC_BCAST,
+        packets.ETH_P_IP,
+        build_ipv4("0.0.0.0", "255.255.255.255", packets.IPPROTO_UDP, build_udp(68, 67, discover)),
+    )
+    obs = packets.parse_frame(frame_disc, T0).observations[0]
+    assert (obs.mac, obs.address, obs.facts) == (MAC_A, None, (("hostname", "tablet"),))
+
+    ack = build_dhcp(MAC_A, dhcp_opt(53, b"\x05") + b"\xff", op=2, yiaddr="192.0.2.77")
+    frame_ack = build_eth(
+        MAC_ROUTER,
+        MAC_BCAST,
+        packets.ETH_P_IP,
+        build_ipv4("192.0.2.1", "255.255.255.255", packets.IPPROTO_UDP, build_udp(67, 68, ack)),
+    )
+    obs_ack = packets.parse_frame(frame_ack, T0).observations[0]
+    assert (obs_ack.mac, obs_ack.source, str(obs_ack.address), obs_ack.facts) == (MAC_A, "dhcp", "192.0.2.77", ())
+
+    # DHCPOFFER (msg type 2) is ignored.
+    offer = build_dhcp(MAC_A, dhcp_opt(53, b"\x02") + b"\xff", op=2, yiaddr="192.0.2.77")
+    frame_offer = build_eth(
+        MAC_ROUTER,
+        MAC_BCAST,
+        packets.ETH_P_IP,
+        build_ipv4("192.0.2.1", "255.255.255.255", packets.IPPROTO_UDP, build_udp(67, 68, offer)),
+    )
+    assert packets.parse_frame(frame_offer, T0).observations == ()
+
+
+def test_dhcp_rejects_bad_magic_and_control_chars() -> None:
+    bad_magic = build_dhcp(MAC_A, dhcp_opt(12, b"host") + b"\xff", magic=b"\x00\x00\x00\x00")
+    frame = build_eth(
+        MAC_A,
+        MAC_BCAST,
+        packets.ETH_P_IP,
+        build_ipv4("0.0.0.0", "255.255.255.255", packets.IPPROTO_UDP, build_udp(68, 67, bad_magic)),
+    )
+    assert packets.parse_frame(frame, T0).observations == ()
+
+    bad_opts = dhcp_opt(12, b"bad\nname") + dhcp_opt(60, b"\xff\xfe") + b"\xff"
+    frame2 = build_eth(
+        MAC_A,
+        MAC_BCAST,
+        packets.ETH_P_IP,
+        build_ipv4("0.0.0.0", "255.255.255.255", packets.IPPROTO_UDP, build_udp(68, 67, build_dhcp(MAC_A, bad_opts))),
+    )
+    obs = packets.parse_frame(frame2, T0).observations[0]
+    assert obs.facts == ()
+
+
+def test_ndp_rs_and_ra_with_prefix() -> None:
+    rs_icmp = struct.pack("!BBHI", packets.ICMPV6_NDP_RS, 0, 0, 0) + ndp_lladdr_opt(1, MAC_A)
+    rs_frame = build_eth(MAC_A, MAC_MCAST, packets.ETH_P_IPV6, build_ipv6("fe80::10", "ff02::2", 58, rs_icmp))
+    res_rs = packets.parse_frame(rs_frame, T0)
+    assert len(res_rs.observations) == 1
+    assert (res_rs.observations[0].mac, res_rs.observations[0].source, str(res_rs.observations[0].address)) == (
+        MAC_A,
+        "ndp",
+        "fe80::10",
+    )
+
+    ra_icmp = (
+        struct.pack("!BBHBBHII", packets.ICMPV6_NDP_RA, 0, 0, 64, 0, 1800, 0, 0)
+        + ndp_lladdr_opt(1, MAC_ROUTER)
+        + ndp_prefix_opt("2001:db8:0:2::", 64)
+        + ndp_prefix_opt("fe80::", 64)  # link-local prefix should be ignored
+    )
+    ra_frame = build_eth(MAC_ROUTER, MAC_MCAST, packets.ETH_P_IPV6, build_ipv6("fe80::1", "ff02::1", 58, ra_icmp))
+    res_ra = packets.parse_frame(ra_frame, T0)
+    assert (res_ra.observations[0].mac, str(res_ra.observations[0].address)) == (MAC_ROUTER, "fe80::1")
+    assert res_ra.ra_prefixes == (ipaddress.IPv6Network("2001:db8:0:2::/64"),)
+
+
+def test_ndp_ns_normal_and_dad_and_na() -> None:
+    # DAD NS: source ::, target 2001:db8:0:1::42 -> attributes target to eth_src_mac.
+    dad_icmp = struct.pack("!BBHI16s", packets.ICMPV6_NDP_NS, 0, 0, 0, ipaddress.IPv6Address("2001:db8:0:1::42").packed)
+    dad_frame = build_eth(MAC_A, MAC_MCAST, packets.ETH_P_IPV6, build_ipv6("::", "ff02::1:ff00:42", 58, dad_icmp))
+    obs_dad = packets.parse_frame(dad_frame, T0).observations[0]
+    assert (obs_dad.mac, obs_dad.source, str(obs_dad.address)) == (MAC_A, "ndp", "2001:db8:0:1::42")
+
+    # Normal NS: source fe80::10 asking for 2001:db8:0:1::1 -> records fe80::10, NOT target.
+    ns_icmp = struct.pack(
+        "!BBHI16s", packets.ICMPV6_NDP_NS, 0, 0, 0, ipaddress.IPv6Address("2001:db8:0:1::1").packed
+    ) + ndp_lladdr_opt(1, MAC_A)
+    ns_frame = build_eth(MAC_A, MAC_MCAST, packets.ETH_P_IPV6, build_ipv6("fe80::10", "ff02::1:ff00:1", 58, ns_icmp))
+    obs_ns = packets.parse_frame(ns_frame, T0).observations[0]
+    assert (obs_ns.mac, str(obs_ns.address)) == (MAC_A, "fe80::10")
+
+    # NA: target 2001:db8:0:1::20 with TLLA.
+    na_icmp = struct.pack(
+        "!BBHI16s", packets.ICMPV6_NDP_NA, 0, 0, 0x60000000, ipaddress.IPv6Address("2001:db8:0:1::20").packed
+    ) + ndp_lladdr_opt(2, MAC_B)
+    na_frame = build_eth(MAC_B, MAC_A, packets.ETH_P_IPV6, build_ipv6("fe80::20", "fe80::10", 58, na_icmp))
+    obs_na = packets.parse_frame(na_frame, T0).observations[0]
+    assert (obs_na.mac, str(obs_na.address)) == (MAC_B, "2001:db8:0:1::20")
+
+
+def test_ndp_rejects_bad_hop_limit_and_handles_zero_length_option() -> None:
+    ns_icmp = struct.pack("!BBHI16s", packets.ICMPV6_NDP_NS, 0, 0, 0, ipaddress.IPv6Address("2001:db8:0:1::42").packed)
+    bad_hop = build_eth(
+        MAC_A, MAC_MCAST, packets.ETH_P_IPV6, build_ipv6("::", "ff02::1:ff00:42", 58, ns_icmp, hop_limit=64)
+    )
+    assert packets.parse_frame(bad_hop, T0).observations == ()
+
+    # Zero-length option must terminate cleanly without hanging.
+    zero_opt_ra = struct.pack("!BBHBBHII", packets.ICMPV6_NDP_RA, 0, 0, 64, 0, 1800, 0, 0) + b"\x01\x00\x00\x00"
+    ra_frame = build_eth(MAC_ROUTER, MAC_MCAST, packets.ETH_P_IPV6, build_ipv6("fe80::1", "ff02::1", 58, zero_opt_ra))
+    res = packets.parse_frame(ra_frame, T0)
+    assert (res.observations[0].mac, str(res.observations[0].address)) == (MAC_ROUTER, "fe80::1")
+
+
+def test_mldv1_and_mldv2_behind_hop_by_hop_header() -> None:
+    # 8-byte Hop-by-Hop Router Alert option header (next_header byte filled by build_ipv6).
+    hop_by_hop = b"\x00\x00\x05\x02\x00\x00\x01\x00"
+
+    mldv1_icmp = struct.pack(
+        "!BBHHH16s", packets.ICMPV6_MLDV1_REPORT, 0, 0, 0, 0, ipaddress.IPv6Address("ff02::1:ff00:10").packed
+    )
+    frame_v1 = build_eth(
+        MAC_A,
+        MAC_MCAST,
+        packets.ETH_P_IPV6,
+        build_ipv6("fe80::10", "ff02::1:ff00:10", 58, mldv1_icmp, hop_limit=1, ext_headers=[(0, hop_by_hop)]),
+    )
+    report_v1 = packets.parse_mld_report(frame_v1)
+    assert report_v1 == packets.MldReport(
+        src_mac=MAC_A,
+        src_ip=ipaddress.IPv6Address("fe80::10"),
+        version=1,
+        multicast_addresses=(ipaddress.IPv6Address("ff02::1:ff00:10"),),
+    )
+    obs_v1 = packets.parse_frame(frame_v1, T0).observations[0]
+    assert (obs_v1.mac, obs_v1.source, str(obs_v1.address)) == (MAC_A, "mld", "fe80::10")
+
+    rec1 = struct.pack("!BBH16s", 4, 0, 0, ipaddress.IPv6Address("ff02::fb").packed)
+    rec2 = (
+        struct.pack("!BBH16s", 2, 1, 1, ipaddress.IPv6Address("ff02::1:ff00:20").packed)
+        + ipaddress.IPv6Address("2001:db8::1").packed
+        + b"\x00\x00\x00\x00"  # 1 * 4 bytes aux data
+    )
+    mldv2_icmp = struct.pack("!BBHHH", packets.ICMPV6_MLDV2_REPORT, 0, 0, 0, 2) + rec1 + rec2
+    frame_v2 = build_eth(
+        MAC_B,
+        MAC_MCAST,
+        packets.ETH_P_IPV6,
+        build_ipv6("::", "ff02::16", 58, mldv2_icmp, hop_limit=1, ext_headers=[(0, hop_by_hop)]),
+    )
+    report_v2 = packets.parse_mld_report(frame_v2)
+    assert report_v2 == packets.MldReport(
+        src_mac=MAC_B,
+        src_ip=ipaddress.IPv6Address("::"),
+        version=2,
+        multicast_addresses=(ipaddress.IPv6Address("ff02::fb"), ipaddress.IPv6Address("ff02::1:ff00:20")),
+    )
+    obs_v2 = packets.parse_frame(frame_v2, T0).observations[0]
+    assert (obs_v2.mac, obs_v2.source, obs_v2.address) == (MAC_B, "mld", None)
+
+
+def test_mdns_service_announcement_matches_record_facts() -> None:
+    svc_name = rdns.encode_dns_name("_googlecast._tcp.local")
+    inst_name = rdns.encode_dns_name("Living Room._googlecast._tcp.local")
+    host_name = rdns.encode_dns_name("speaker.local")
+
+    # Use cache-flush bit (0x8001) on SRV, TXT, A, AAAA.
+    ptr_rr = _dns_rr(svc_name, 12, 1, 120, inst_name)
+    srv_rr = _dns_rr(inst_name, 33, 0x8001, 120, struct.pack("!HHH", 0, 0, 8009) + host_name)
+    txt_rr = _dns_rr(inst_name, 16, 0x8001, 120, _dns_txt([b"fn=Living Room", b"md=Nest Audio", b"flagonly"]))
+    a_rr = _dns_rr(host_name, 1, 0x8001, 120, ipaddress.IPv4Address("192.0.2.25").packed)
+    aaaa_rr = _dns_rr(host_name, 28, 0x8001, 120, ipaddress.IPv6Address("2001:db8:0:1::25").packed)
+    goodbye_rr = _dns_rr(rdns.encode_dns_name("gone.local"), 1, 0x8001, 0, ipaddress.IPv4Address("192.0.2.99").packed)
+
+    dns_msg = struct.pack("!HHHHHH", 0, 0x8400, 0, 4, 0, 2) + ptr_rr + srv_rr + txt_rr + a_rr + aaaa_rr + goodbye_rr
+    frame = build_eth(
+        MAC_A,
+        MAC_MCAST,
+        packets.ETH_P_IP,
+        build_ipv4("192.0.2.25", "224.0.0.251", packets.IPPROTO_UDP, build_udp(5353, 5353, dns_msg)),
+    )
+    res = packets.parse_frame(frame, T0)
+    assert [(o.mac, o.source, str(o.address)) for o in res.observations] == [
+        (MAC_A, "mdns", "192.0.2.25"),
+        (MAC_A, "mdns", "2001:db8:0:1::25"),
+    ]
+    expected_facts = mdns.record_facts(
+        mdns.MdnsRecord(
+            service_type="_googlecast._tcp.local.",
+            instance="Living Room._googlecast._tcp.local.",
+            hostname="speaker.local.",
+            addresses=(ipaddress.IPv4Address("192.0.2.25"), ipaddress.IPv6Address("2001:db8:0:1::25")),
+            txt=(("fn", "Living Room"), ("md", "Nest Audio")),
+        )
+    )
+    assert res.observations[0].facts == expected_facts
+    assert res.observations[1].facts == ()
+
+
+def test_mdns_ipv6_host_only_and_sleep_proxy_guard() -> None:
+    host_name = rdns.encode_dns_name("phone.local")
+    aaaa_rr = _dns_rr(host_name, 28, 0x8001, 120, ipaddress.IPv6Address("2001:db8:0:1::30").packed)
+    dns_msg = struct.pack("!HHHHHH", 0, 0x8400, 0, 1, 0, 0) + aaaa_rr
+
+    # Direct announcement from the phone itself.
+    direct = build_eth(
+        MAC_A,
+        MAC_MCAST,
+        packets.ETH_P_IPV6,
+        build_ipv6("2001:db8:0:1::30", "ff02::fb", 17, build_udp(5353, 5353, dns_msg), hop_limit=255),
+    )
+    obs = packets.parse_frame(direct, T0).observations[0]
+    assert (obs.mac, obs.source, str(obs.address), obs.facts) == (
+        MAC_A,
+        "mdns",
+        "2001:db8:0:1::30",
+        (("hostname", "phone.local"),),
+    )
+
+    # Bonjour Sleep Proxy (MAC_B / 2001:db8:0:1::99) announcing phone.local -> must NOT inherit phone's facts or IP.
+    proxied = build_eth(
+        MAC_B,
+        MAC_MCAST,
+        packets.ETH_P_IPV6,
+        build_ipv6("2001:db8:0:1::99", "ff02::fb", 17, build_udp(5353, 5353, dns_msg), hop_limit=255),
+    )
+    proxy_res = packets.parse_frame(proxied, T0)
+    assert len(proxy_res.observations) == 1
+    assert (proxy_res.observations[0].mac, str(proxy_res.observations[0].address), proxy_res.observations[0].facts) == (
+        MAC_B,
+        "2001:db8:0:1::99",
+        (),
+    )
+
+
+def test_mdns_sleep_proxy_srv_and_txt_without_addresses_are_ignored() -> None:
+    instance = rdns.encode_dns_name("Laptop._smb._tcp.local")
+    srv_rr = _dns_rr(instance, 33, 0x8001, 120, struct.pack("!HHH", 0, 0, 445) + rdns.encode_dns_name("laptop.local"))
+    txt_rr = _dns_rr(instance, 16, 0x8001, 4500, _dns_txt([b"model=MacBookPro"]))
+    dns_msg = struct.pack("!HHHHHH", 0, 0x8400, 0, 2, 0, 0) + srv_rr + txt_rr
+    proxied = build_eth(
+        MAC_B,
+        MAC_MCAST,
+        packets.ETH_P_IP,
+        build_ipv4("192.0.2.99", "224.0.0.251", packets.IPPROTO_UDP, build_udp(5353, 5353, dns_msg)),
+    )
+    res = packets.parse_frame(proxied, T0)
+    assert [(obs.mac, str(obs.address), obs.facts) for obs in res.observations] == [(MAC_B, "192.0.2.99", ())]
+
+
+def test_mdns_ignores_queries_and_cyclic_pointers() -> None:
+    # Query packet (QR=0).
+    q_msg = (
+        struct.pack("!HHHHHH", 0, 0x0000, 1, 0, 0, 0) + rdns.encode_dns_name("phone.local") + struct.pack("!HH", 1, 1)
+    )
+    q_frame = build_eth(
+        MAC_A,
+        MAC_MCAST,
+        packets.ETH_P_IP,
+        build_ipv4("192.0.2.10", "224.0.0.251", packets.IPPROTO_UDP, build_udp(5353, 5353, q_msg)),
+    )
+    assert packets.parse_frame(q_frame, T0).observations == ()
+
+    # Cyclic compression pointer pointing to offset 12 (itself).
+    cyclic = (
+        struct.pack("!HHHHHH", 0, 0x8400, 0, 1, 0, 0)
+        + b"\xc0\x0c"
+        + struct.pack("!HHIH", 1, 1, 120, 4)
+        + b"\xc0\x00\x02\x0a"
+    )
+    c_frame = build_eth(
+        MAC_A,
+        MAC_MCAST,
+        packets.ETH_P_IP,
+        build_ipv4("192.0.2.10", "224.0.0.251", packets.IPPROTO_UDP, build_udp(5353, 5353, cyclic)),
+    )
+    assert packets.parse_frame(c_frame, T0).observations == ()
+
+
+@pytest.mark.parametrize(
+    "frame",
+    [
+        b"",
+        b"\x00" * 13,
+        build_eth(MAC_MCAST, MAC_BCAST, packets.ETH_P_ARP, build_arp(1, MAC_A, "192.0.2.10", MAC_BCAST, "192.0.2.1")),
+        build_eth(
+            "00:00:00:00:00:00", MAC_BCAST, packets.ETH_P_ARP, build_arp(1, MAC_A, "192.0.2.10", MAC_BCAST, "192.0.2.1")
+        ),
+        build_eth(MAC_A, MAC_BCAST, 0x9999, b"\x00" * 32),
+        build_eth(MAC_A, MAC_BCAST, packets.ETH_P_IP, b"\x45" * 10),
+        build_eth(
+            MAC_A,
+            MAC_BCAST,
+            packets.ETH_P_IP,
+            build_ipv4(
+                "192.0.2.10", "192.0.2.1", packets.IPPROTO_UDP, build_udp(68, 67, b"\x00" * 240), flags_frag=0x2000
+            ),
+        ),
+        build_eth(MAC_A, MAC_MCAST, packets.ETH_P_IPV6, b"\x60" * 20),
+        build_eth(
+            MAC_A,
+            MAC_MCAST,
+            packets.ETH_P_IPV6,
+            build_ipv6(
+                "fe80::10",
+                "ff02::1",
+                58,
+                b"\x87\x00\x00\x00" + b"\x00" * 20,
+                ext_headers=[(packets.IPPROTO_FRAGMENT, struct.pack("!BBHI", 58, 0, 0x0001, 1))],
+            ),
+        ),
+    ],
+)
+def test_malformed_or_unsupported_frames_return_empty(frame: bytes) -> None:
+    assert packets.parse_frame(frame, T0) == packets.ParseResult()
+    assert packets.parse_mld_report(frame) is None

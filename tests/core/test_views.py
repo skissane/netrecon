@@ -26,6 +26,9 @@ def test_settings_rows(settings: Settings) -> None:
     settings.NETRECON_WSD_INTERVAL = timedelta(seconds=1800)
     settings.NETRECON_NETBIOS_INTERVAL = timedelta(seconds=1800)
     settings.NETRECON_RDNS_INTERVAL = timedelta(seconds=1800)
+    settings.NETRECON_PASSIVE_ENABLED = True
+    settings.NETRECON_PASSIVE_FLUSH_INTERVAL = timedelta(seconds=10)
+    settings.NETRECON_PASSIVE_REPORT_INTERVAL = timedelta(seconds=300)
     settings.NETRECON_OUI_FILE = None
     settings.DEBUG = False
     rows = dict(views.settings_rows())
@@ -44,6 +47,9 @@ def test_settings_rows(settings: Settings) -> None:
     assert rows["NETRECON_WSD_INTERVAL_SECONDS"] == "1800"
     assert rows["NETRECON_NETBIOS_INTERVAL_SECONDS"] == "1800"
     assert rows["NETRECON_RDNS_INTERVAL_SECONDS"] == "1800"
+    assert rows["NETRECON_PASSIVE_ENABLED"] == "1"
+    assert rows["NETRECON_PASSIVE_FLUSH_INTERVAL_SECONDS"] == "10"
+    assert rows["NETRECON_PASSIVE_REPORT_INTERVAL_SECONDS"] == "300"
     assert rows["NETRECON_OUI_FILE"] == ""
     assert rows["NETRECON_DEBUG"] == "0"
 

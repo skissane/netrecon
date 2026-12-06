@@ -33,3 +33,4 @@ Not failures: clients behind a mesh point are untested ([#41](https://github.com
 - [ ] **Devices** shows `wsd` computer names, workgroups/domains and models (Windows machines, WSD printers).
 - [ ] **Devices** shows `netbios` hostnames and workgroups (Windows, Samba, NAS devices).
 - [ ] **Devices** shows `rdns` hostnames from the router's reverse DNS.
+- [ ] **Health** shows `Source passive` OK; **Devices** shows `dhcp`, `arp`, `ndp` and `mld` sightings.

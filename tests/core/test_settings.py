@@ -51,6 +51,8 @@ def test_env_bool(monkeypatch: pytest.MonkeyPatch, value: str, expected: bool) -
 def test_env_bool_default_and_invalid(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.delenv("NETRECON_TEST_BOOL", raising=False)
     assert settings._env_bool("NETRECON_TEST_BOOL", True) is True
+    monkeypatch.setenv("NETRECON_TEST_BOOL", " ")
+    assert settings._env_bool("NETRECON_TEST_BOOL", True) is True
     monkeypatch.setenv("NETRECON_TEST_BOOL", "yes")
     with pytest.raises(ImproperlyConfigured):
         settings._env_bool("NETRECON_TEST_BOOL", True)
