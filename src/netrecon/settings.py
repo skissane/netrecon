@@ -213,6 +213,7 @@ NETRECON_SSDP_INTERVAL = timedelta(seconds=_env_positive_int("NETRECON_SSDP_INTE
 NETRECON_WSD_INTERVAL = timedelta(seconds=_env_positive_int("NETRECON_WSD_INTERVAL_SECONDS", 1800))
 NETRECON_NETBIOS_INTERVAL = timedelta(seconds=_env_positive_int("NETRECON_NETBIOS_INTERVAL_SECONDS", 1800))
 NETRECON_RDNS_INTERVAL = timedelta(seconds=_env_positive_int("NETRECON_RDNS_INTERVAL_SECONDS", 1800))
+NETRECON_LOCKDOWND_INTERVAL = timedelta(seconds=_env_positive_int("NETRECON_LOCKDOWND_INTERVAL_SECONDS", 1800))
 
 # Passive LAN sniffer: enabled by default; batches observations every flush
 # interval and writes a summary ScanRun every report interval.

@@ -13,7 +13,7 @@ from collections.abc import Sequence
 from datetime import UTC, datetime
 
 from django.db import transaction
-from django.db.models import Max, Min
+from django.db.models import Max, Min, Q
 from django.utils import timezone
 
 from netrecon.inventory.models import Device, Event, Fact, Interface
@@ -201,9 +201,11 @@ def split_interface(
 
 def suggest_merges() -> list[MergeSuggestion]:
     """Suggest groups of non-ignored devices that share a normalised
-    ``hostname`` fact (from mDNS, WSD, NetBIOS or reverse DNS)."""
+    ``hostname`` fact (from mDNS, WSD, NetBIOS or reverse DNS) or lockdownd
+    device name."""
     rows = (
-        Fact.objects.filter(key="hostname", interface__device__ignored=False)
+        Fact.objects.filter(Q(key="hostname") | Q(key="friendly_name", source="lockdownd"))
+        .filter(interface__device__ignored=False)
         .exclude(value="")
         .values_list("value", "interface__device_id")
         .distinct()

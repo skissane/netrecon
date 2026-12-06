@@ -152,6 +152,7 @@ A small loop that runs in the same process as the collector. Each job has an int
 | 3 | WSD | Send a Probe to 3702, then a WS-Transfer `Get` to the endpoint it returns (`wsa:To` = `urn:uuid:…`) | 30 min |
 | 3 | NetBIOS | Send an nbstat query on UDP 137 (plain socket) | 30 min |
 | 3 | Reverse DNS | PTR lookups against the gateway | 30 min |
+| 3 | Apple lockdownd | `QueryType` and unpaired `GetValue` on TCP 62078 (iPhone and iPad name, model, iOS version) | 30 min |
 | 3 | Passive sniffer | Capture DHCP (options 12, 60, 55), ARP, NDP, MLD and mDNS announcements continuously, which catches phones while they're awake | continuous |
 | 3 | MLD query | Send an MLD general query to get reports from every IPv6 node (more complete than echoes to `ff02::1`) | 15 min |
 | 4 | nmap | Runs only on request from the UI (`-sV`, `-O`, top ports), via `ScanRequest` | on demand |

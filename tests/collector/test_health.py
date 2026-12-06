@@ -239,6 +239,7 @@ def test_run_checks() -> None:
         "Source wsd",
         "Source netbios",
         "Source rdns",
+        "Source lockdownd",
         "Source passive",
         "Collector errors",
         "Devices",
