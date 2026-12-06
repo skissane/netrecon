@@ -893,9 +893,23 @@ def find_docker(system: System) -> str:
 def get_image(system: System, docker: str, image: str, *, build: bool, commit: str) -> None:
     """Build the image from the checkout, or pull it unless it's here already (its tag names one commit)."""
     if build:
+        # Plain `docker build` silently falls back to the deprecated legacy builder without the buildx plugin,
+        # which Ubuntu packages separately.
+        if not system.succeeds([docker, "buildx", "version"]):
+            raise InstallError("docker buildx not found; install docker-buildx")
         system.say(f"Building {image} from {REPO_DIR}")
         system.run(
-            [docker, "build", "--build-arg", f"NETRECON_COMMIT_ID={commit}", "-t", image, str(REPO_DIR)],
+            [
+                docker,
+                "buildx",
+                "build",
+                "--load",
+                "--build-arg",
+                f"NETRECON_COMMIT_ID={commit}",
+                "-t",
+                image,
+                str(REPO_DIR),
+            ],
             timeout=3600,
             show_output=True,
         )

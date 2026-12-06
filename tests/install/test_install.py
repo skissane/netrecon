@@ -50,7 +50,9 @@ class FakeSystem(install.System):
         active: bool = False,
         local_images: Sequence[str] = (),
         images: str = "",
+        buildx: bool = True,
     ) -> None:
+        self.buildx = buildx
         self.routes = routes
         self.links = {"eth0": ETHERNET, "wlan0": WIFI} if links is None else links
         self.wireless = set(wireless)
@@ -83,7 +85,7 @@ class FakeSystem(install.System):
                 return ""
             case ["docker", "image", "ls", *_]:
                 return self.images
-            case ["docker", "image", "rm", *_] | ["docker", "pull" | "build", *_]:
+            case ["docker", "image", "rm", *_] | ["docker", "pull", *_] | ["docker", "buildx", "build", *_]:
                 return ""
             case ["docker", *_]:
                 return "29.1.3\n"
@@ -121,6 +123,8 @@ class FakeSystem(install.System):
                 return self.active
             case ["docker", "image", "inspect", image]:
                 return image in self.local_images
+            case ["docker", "buildx", "version"]:
+                return self.buildx
             case _:
                 raise AssertionError(command)
 
@@ -905,9 +909,24 @@ def test_install_with_build(tmp_path: Path) -> None:
         system = FakeSystem(files=True, active=True, local_images=[image])
         status, stdout, stderr = run_main(system, where, "--build")
         assert status == 0, stderr
-        assert f"docker build --build-arg NETRECON_COMMIT_ID={COMMIT} -t {image} {install.REPO_DIR}" in system.commands
+        assert (
+            f"docker buildx build --load --build-arg NETRECON_COMMIT_ID={COMMIT} -t {image} {install.REPO_DIR}"
+            in system.commands
+        )
         assert "systemctl restart netrecon" in system.commands
     assert install.parse_env_file(where.env_file.read_text())["NETRECON_IMAGE"] == image
+
+
+def test_install_with_build_needs_buildx(tmp_path: Path) -> None:
+    where = paths(tmp_path)
+    where.config_dir.mkdir()
+    where.env_file.write_text(upgrade_env(where))
+    system = FakeSystem(files=True, buildx=False)
+    status, _, stderr = run_main(system, where, "--build")
+    assert status == 1
+    assert stderr == "install.py: error: docker buildx not found; install docker-buildx\n"
+    assert not any(command.startswith("docker buildx build") for command in system.commands)
+    assert not where.unit_file.exists()
 
 
 def test_install_when_the_pull_fails(tmp_path: Path) -> None:
