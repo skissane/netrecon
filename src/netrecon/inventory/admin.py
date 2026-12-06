@@ -15,6 +15,7 @@ from django.db.models import F, Model, Prefetch, QuerySet
 from django.forms.renderers import BaseRenderer
 from django.forms.widgets import TextInput
 from django.http import HttpRequest
+from django.urls import reverse
 from django.utils import timezone
 from django.utils.html import format_html, format_html_join
 from django.utils.safestring import SafeString, mark_safe
@@ -125,7 +126,17 @@ class InterfaceInline(admin.TabularInline[Interface, Device]):
 
 @admin.register(Device)
 class DeviceAdmin(admin.ModelAdmin[Device]):
-    list_display = ("name", "friendly_name", "owner", "category", "vendors", "addresses", "last_seen", "online")
+    list_display = (
+        "name",
+        "detail_link",
+        "friendly_name",
+        "owner",
+        "category",
+        "vendors",
+        "addresses",
+        "last_seen",
+        "online",
+    )
     list_display_links = ("name",)
     list_editable = ("friendly_name", "owner", "category")
     list_filter = (
@@ -188,6 +199,10 @@ class DeviceAdmin(admin.ModelAdmin[Device]):
             return device.friendly_name
         macs = [interface.mac for interface in device.interfaces.all()]
         return f"(unnamed) {', '.join(macs)}" if macs else str(device)
+
+    @admin.display(description="detail")
+    def detail_link(self, device: Device) -> SafeString:
+        return format_html('<a href="{}">Detail</a>', reverse("device_detail", args=[device.pk]))
 
     @admin.display(description="vendor")
     def vendors(self, device: Device) -> str:
@@ -306,7 +321,7 @@ class ScanRunAdmin(ReadOnlyAdmin[ScanRun]):
     list_display = ("source", "started", "finished", "status", "observation_count", "new_interface_count")
     list_filter = ("source", "status")
     date_hierarchy = "started"
-    exclude = ("raw_output",)
+    exclude = ("raw_output", "interfaces")
     readonly_fields = ("raw_output_display",)
 
     @admin.display(description="raw output")

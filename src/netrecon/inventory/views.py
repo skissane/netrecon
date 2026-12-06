@@ -1,26 +1,41 @@
-"""The admin's "Now" page: devices online now, grouped by owner or category (PLAN.md §7)."""
+"""Custom admin views for the inventory: "Now" and Device detail (PLAN.md §7)."""
 
 from collections import defaultdict
-from collections.abc import Iterable
+from collections.abc import Iterable, Sequence
 from dataclasses import dataclass
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 
 from django.conf import settings
 from django.contrib import admin
 from django.db.models import Count, Prefetch
 from django.http import HttpRequest, HttpResponse
+from django.shortcuts import get_object_or_404
 from django.template.response import TemplateResponse
 from django.utils import timezone
 
 from netrecon.collector import health
 from netrecon.inventory.addresses import address_sort_key
-from netrecon.inventory.models import AddressSighting, CollectorHeartbeat, Device, Event, Fact, Interface, online_since
+from netrecon.inventory.models import (
+    AddressSighting,
+    CollectorHeartbeat,
+    Device,
+    Event,
+    Fact,
+    Interface,
+    ScanRun,
+    online_since,
+)
 
 GROUP_BY_OWNER = "owner"
 GROUP_BY_CATEGORY = "category"
 
 # Fact keys useful for identifying devices (especially unnamed ones), in display priority order.
 HINT_FACT_KEYS: tuple[str, ...] = ("friendly_name", "hostname", "model")
+
+# Bounds for the device detail page.
+TIMELINE_LIMIT = 200
+RECENT_SCAN_RUNS = 25
+MIN_BAR_WIDTH_PCT = 1.0
 
 
 @dataclass(frozen=True)
@@ -196,3 +211,236 @@ def now_page(request: HttpRequest) -> HttpResponse:
         "rendered_at_iso": format_utc_iso(now),
     }
     return TemplateResponse(request, "admin/now.html", context)
+
+
+@dataclass(frozen=True)
+class InterfaceRow:
+    id: int
+    mac: str
+    vendor: str
+    locally_administered: bool
+    is_self: bool
+    first_seen: datetime
+    first_seen_iso: str
+    last_seen: datetime
+    last_seen_iso: str
+
+
+@dataclass(frozen=True)
+class TimelineEntry:
+    address: str
+    family: int
+    scope_label: str
+    mac: str
+    sources: tuple[str, ...]
+    first_seen: datetime
+    first_seen_iso: str
+    last_seen: datetime
+    last_seen_iso: str
+    duration_label: str
+    left_pct: float
+    width_pct: float
+
+
+@dataclass(frozen=True)
+class AddressTimeline:
+    entries: tuple[TimelineEntry, ...]
+    span_start: datetime | None
+    span_start_iso: str
+    span_end: datetime | None
+    span_end_iso: str
+    truncated: bool = False
+
+
+@dataclass(frozen=True)
+class FactRow:
+    key: str
+    value: str
+    mac: str
+    first_seen: datetime
+    first_seen_iso: str
+    last_seen: datetime
+    last_seen_iso: str
+
+
+@dataclass(frozen=True)
+class FactSourceGroup:
+    source: str
+    facts: tuple[FactRow, ...]
+
+
+@dataclass(frozen=True)
+class ScanRunRow:
+    id: int
+    source: str
+    started: datetime
+    started_iso: str
+    finished: datetime | None
+    finished_iso: str
+    status: str
+    status_label: str
+    observation_count: int
+    new_interface_count: int
+
+
+def _format_duration(delta: timedelta) -> str:
+    seconds = max(0, int(delta.total_seconds()))
+    if seconds < 60:
+        return f"{seconds}s"
+    minutes, _ = divmod(seconds, 60)
+    if minutes < 60:
+        return f"{minutes}m"
+    hours, rem_minutes = divmod(minutes, 60)
+    if hours < 24:
+        return f"{hours}h {rem_minutes}m" if rem_minutes else f"{hours}h"
+    days, rem_hours = divmod(hours, 24)
+    return f"{days}d {rem_hours}h" if rem_hours else f"{days}d"
+
+
+def build_address_timeline(sightings: Sequence[AddressSighting], *, truncated: bool = False) -> AddressTimeline:
+    """Compute timeline bar positions and labels for ``sightings``."""
+    if not sightings:
+        return AddressTimeline(
+            entries=(),
+            span_start=None,
+            span_start_iso="",
+            span_end=None,
+            span_end_iso="",
+            truncated=truncated,
+        )
+
+    span_start = min(s.first_seen for s in sightings)
+    span_end = max(s.last_seen for s in sightings)
+    total_seconds = (span_end - span_start).total_seconds()
+
+    entries: list[TimelineEntry] = []
+    for sighting in sightings:
+        duration = sighting.last_seen - sighting.first_seen
+        if total_seconds <= 0:
+            left_pct = 0.0
+            width_pct = 100.0
+        else:
+            start_offset = (sighting.first_seen - span_start).total_seconds()
+            dur_seconds = max(0.0, duration.total_seconds())
+            raw_left = max(0.0, min(100.0, (start_offset / total_seconds) * 100.0))
+            raw_width = max(MIN_BAR_WIDTH_PCT, min(100.0, (dur_seconds / total_seconds) * 100.0))
+            left_pct = round(min(raw_left, 100.0 - raw_width), 3)
+            width_pct = round(min(raw_width, 100.0 - left_pct), 3)
+
+        entries.append(
+            TimelineEntry(
+                address=sighting.address,
+                family=sighting.family,
+                scope_label=str(sighting.get_scope_display()),
+                mac=sighting.interface.mac,
+                sources=tuple(str(source) for source in sighting.sources),
+                first_seen=sighting.first_seen,
+                first_seen_iso=format_utc_iso(sighting.first_seen),
+                last_seen=sighting.last_seen,
+                last_seen_iso=format_utc_iso(sighting.last_seen),
+                duration_label=_format_duration(duration),
+                left_pct=left_pct,
+                width_pct=width_pct,
+            )
+        )
+
+    return AddressTimeline(
+        entries=tuple(entries),
+        span_start=span_start,
+        span_start_iso=format_utc_iso(span_start),
+        span_end=span_end,
+        span_end_iso=format_utc_iso(span_end),
+        truncated=truncated,
+    )
+
+
+def group_facts_by_source(facts: Iterable[Fact]) -> list[FactSourceGroup]:
+    """Group ``facts`` by source, sorted case-insensitively by source name."""
+    buckets: dict[str, list[FactRow]] = defaultdict(list)
+    for fact in facts:
+        buckets[fact.source].append(
+            FactRow(
+                key=fact.key,
+                value=fact.value,
+                mac=fact.interface.mac,
+                first_seen=fact.first_seen,
+                first_seen_iso=format_utc_iso(fact.first_seen),
+                last_seen=fact.last_seen,
+                last_seen_iso=format_utc_iso(fact.last_seen),
+            )
+        )
+    return [
+        FactSourceGroup(source=source, facts=tuple(buckets[source]))
+        for source in sorted(buckets, key=lambda name: (name.casefold(), name))
+    ]
+
+
+def device_detail_page(request: HttpRequest, device_id: int) -> HttpResponse:
+    now = timezone.now()
+    device = get_object_or_404(Device, pk=device_id)
+    interfaces = list(Interface.objects.filter(device=device).order_by("-last_seen", "mac"))
+    interface_rows = tuple(
+        InterfaceRow(
+            id=interface.pk,
+            mac=interface.mac,
+            vendor=interface.vendor,
+            locally_administered=interface.locally_administered,
+            is_self=interface.is_self,
+            first_seen=interface.first_seen,
+            first_seen_iso=format_utc_iso(interface.first_seen),
+            last_seen=interface.last_seen,
+            last_seen_iso=format_utc_iso(interface.last_seen),
+        )
+        for interface in interfaces
+    )
+
+    raw_sightings = list(
+        AddressSighting.objects.filter(interface__device=device)
+        .select_related("interface")
+        .order_by("-last_seen", "-first_seen", "pk")[: TIMELINE_LIMIT + 1]
+    )
+    truncated = len(raw_sightings) > TIMELINE_LIMIT
+    timeline = build_address_timeline(raw_sightings[:TIMELINE_LIMIT], truncated=truncated)
+
+    facts = (
+        Fact.objects.filter(interface__device=device)
+        .select_related("interface")
+        .order_by("source", "key", "-last_seen", "pk")
+    )
+    fact_groups = group_facts_by_source(facts)
+
+    runs = ScanRun.objects.filter(interfaces__device=device).distinct().order_by("-started", "-pk")[:RECENT_SCAN_RUNS]
+    scan_runs = tuple(
+        ScanRunRow(
+            id=run.pk,
+            source=run.source,
+            started=run.started,
+            started_iso=format_utc_iso(run.started),
+            finished=run.finished,
+            finished_iso=format_utc_iso(run.finished) if run.finished is not None else "",
+            status=run.status,
+            status_label=str(run.get_status_display()),
+            observation_count=run.observation_count,
+            new_interface_count=run.new_interface_count,
+        )
+        for run in runs
+    )
+
+    display_name = device.friendly_name.strip() or "(unnamed)"
+    context = {
+        **admin.site.each_context(request),
+        "title": display_name,
+        "device": device,
+        "display_name": display_name,
+        "is_unnamed": not device.friendly_name.strip(),
+        "is_online": device.is_online(now),
+        "first_seen_iso": format_utc_iso(device.first_seen),
+        "last_seen_iso": format_utc_iso(device.last_seen),
+        "interfaces": interface_rows,
+        "has_multiple_interfaces": len(interface_rows) > 1,
+        "timeline": timeline,
+        "timeline_limit": TIMELINE_LIMIT,
+        "fact_groups": fact_groups,
+        "scan_runs": scan_runs,
+    }
+    return TemplateResponse(request, "admin/device_detail.html", context)

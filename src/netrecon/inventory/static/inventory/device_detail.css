@@ -1,0 +1,215 @@
+/* Styles for the admin's Device detail page, using Django admin CSS variables. */
+
+.dd-section {
+  margin-bottom: 20px;
+}
+
+.dd-summary {
+  padding: 14px 16px;
+}
+
+.dd-summary-header {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: space-between;
+  align-items: center;
+  gap: 8px 16px;
+  margin-bottom: 12px;
+}
+
+.dd-badges {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px 8px;
+}
+
+.dd-badge {
+  display: inline-block;
+  padding: 2px 7px;
+  border-radius: 3px;
+  font-size: 0.85em;
+  font-weight: 600;
+  border: 1px solid var(--hairline-color);
+  background: var(--darkened-bg);
+  color: var(--body-fg);
+}
+
+.dd-badge-online {
+  background: var(--message-success-bg);
+  border-color: var(--border-color);
+}
+
+.dd-badge-offline {
+  color: var(--body-quiet-color);
+}
+
+.dd-badge-ignored {
+  background: var(--message-warning-bg);
+  border-color: var(--border-color);
+}
+
+.dd-badge-self {
+  margin-left: 6px;
+  background: var(--message-info-bg, var(--darkened-bg));
+}
+
+.dd-badge-family-4 {
+  border-color: var(--link-fg);
+  color: var(--link-fg);
+}
+
+.dd-badge-family-6 {
+  border-color: var(--secondary);
+  color: var(--secondary);
+}
+
+.dd-status-ok {
+  background: var(--message-success-bg);
+}
+
+.dd-status-failed {
+  background: var(--message-error-bg);
+  border-color: var(--error-fg);
+}
+
+.dd-status-running {
+  background: var(--message-warning-bg);
+}
+
+.dd-meta-list {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(160px, 1fr));
+  gap: 8px 16px;
+  margin: 0;
+}
+
+.dd-meta-list dt {
+  font-size: 0.85em;
+  color: var(--body-quiet-color);
+  margin: 0 0 2px;
+}
+
+.dd-meta-list dd {
+  margin: 0;
+  font-weight: 500;
+}
+
+.dd-notes {
+  margin: 12px 0 0;
+  padding-top: 10px;
+  border-top: 1px solid var(--hairline-color);
+  white-space: pre-wrap;
+}
+
+.dd-table {
+  width: 100%;
+}
+
+.dd-mono {
+  font-family: var(--font-family-monospace);
+}
+
+.dd-quiet {
+  color: var(--body-quiet-color);
+  font-size: 0.9em;
+}
+
+.dd-empty,
+.dd-truncated {
+  padding: 10px 14px;
+  margin: 0;
+  color: var(--body-quiet-color);
+}
+
+.dd-timeline-header {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: space-between;
+  align-items: center;
+  gap: 8px 16px;
+  padding: 8px 14px;
+  border-bottom: 1px solid var(--hairline-color);
+  background: var(--darkened-bg);
+  font-size: 0.9em;
+}
+
+.dd-timeline-legend {
+  display: flex;
+  gap: 12px;
+}
+
+.dd-legend-item {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+}
+
+.dd-swatch {
+  display: inline-block;
+  width: 12px;
+  height: 10px;
+  border-radius: 2px;
+}
+
+.dd-timeline-row {
+  display: grid;
+  grid-template-columns: minmax(240px, 1fr) minmax(200px, 2fr);
+  gap: 8px 16px;
+  align-items: center;
+  padding: 8px 14px;
+  border-bottom: 1px solid var(--hairline-color);
+}
+
+.dd-timeline-row:last-child {
+  border-bottom: none;
+}
+
+.dd-timeline-address {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px 6px;
+  margin-bottom: 2px;
+}
+
+.dd-timeline-track {
+  position: relative;
+  height: 14px;
+  border-radius: 3px;
+  background: var(--darkened-bg);
+  border: 1px solid var(--hairline-color);
+  overflow: hidden;
+}
+
+.dd-timeline-svg {
+  display: block;
+  width: 100%;
+  height: 100%;
+}
+
+.dd-family-4 {
+  background: var(--link-fg);
+  fill: var(--link-fg);
+}
+
+.dd-family-6 {
+  background: var(--secondary);
+  fill: var(--secondary);
+}
+
+.dd-fact-group {
+  border-bottom: 1px solid var(--hairline-color);
+}
+
+.dd-fact-group:last-child {
+  border-bottom: none;
+}
+
+.dd-fact-group h3 {
+  margin: 0;
+  padding: 8px 14px;
+  font-size: 0.95em;
+  background: var(--darkened-bg);
+  border-bottom: 1px solid var(--hairline-color);
+}
