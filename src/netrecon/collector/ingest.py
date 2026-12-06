@@ -172,11 +172,10 @@ def ingest(
     *,
     gap: timedelta,
     self_macs: Collection[str] = (),
-    vendor_lookup: Callable[[str], str] | None = None,
 ) -> IngestResult:
     """Write ``observations`` to the inventory in one transaction. MACs in
     ``self_macs`` (normalized) are marked as the collector's or the host's own."""
-    lookup = vendor_lookup if vendor_lookup is not None else oui.default_database().lookup
+    lookup = oui.default_database().lookup
     count = 0
     new_interfaces = 0
     with transaction.atomic():

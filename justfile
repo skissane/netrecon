@@ -95,7 +95,7 @@ docker-smoke:
       sleep 1
     done
     docker exec "$name" python manage.py collector --once
-    docker exec "$name" python manage.py shell -c 'from netrecon.collector import oui; n = len(oui.default_database()); assert n > 1000, f"expected >1000 OUI entries, got {n}"'
+    docker exec "$name" python manage.py shell -c 'from django.conf import settings; from netrecon.collector import health; c = health.check_oui(settings.NETRECON_OUI_FILE); print(c.detail); assert c.status == "ok"'
     echo "docker-smoke: OK"
 
 # Run the development server (DEBUG on, database and secret key in the repo root)

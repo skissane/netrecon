@@ -68,12 +68,12 @@ def parse(text: str) -> OuiDatabase:
             continue
         prefix_raw, sep, vendor_raw = line.partition("\t")
         if not sep:
-            logger.warning("Skipping malformed OUI line %d: missing tab separator", line_number)
+            logger.warning("OUI line %d: no tab", line_number)
             continue
         prefix = prefix_raw.strip().lower()
         vendor = vendor_raw.strip()
         if not _HEX_PREFIX_RE.fullmatch(prefix) or not vendor:
-            logger.warning("Skipping malformed OUI line %d: invalid prefix or empty vendor", line_number)
+            logger.warning("OUI line %d: bad prefix or vendor", line_number)
             continue
         if len(vendor) > MAX_VENDOR_LENGTH:
             vendor = vendor[:MAX_VENDOR_LENGTH]
@@ -86,7 +86,7 @@ def load(path: Path) -> OuiDatabase:
     try:
         text = path.read_text(encoding="utf-8", errors="replace")
     except OSError as e:
-        logger.warning("Could not read OUI database %s: %s", path, e)
+        logger.warning("OUI database: %s", e)
         return OuiDatabase.empty()
     return parse(text)
 

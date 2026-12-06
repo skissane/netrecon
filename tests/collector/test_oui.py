@@ -78,7 +78,7 @@ def test_load_missing_file_returns_empty_and_warns(tmp_path: Path, caplog: pytes
         db = oui.load(missing)
     assert len(db) == 0
     assert db.lookup("00:00:5e:00:00:01") == ""
-    assert any("Could not read OUI database" in record.message for record in caplog.records)
+    assert any("OUI database: " in record.message for record in caplog.records)
 
 
 def test_default_database_none_returns_empty_without_warning(

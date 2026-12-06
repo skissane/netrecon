@@ -20,7 +20,7 @@ Write down anything surprising in `docs/`, without addresses, MACs, hostnames or
 ## Phase 2
 
 - [ ] **Devices** shows `mdns` hostnames and models (Macs, Chromecasts, printers).
-- [ ] **Devices** shows vendor names for universal MACs and marks randomised (locally-administered) MACs with no vendor.
+- [ ] **Devices** shows vendors; randomised MACs have none.
 - [ ] `journalctl CONTAINER_NAME=netrecon-collector-1 | grep 'mDNS records have no known MAC'` shows few or none.
 
 Not failures: the host itself isn't listed ([#42](https://github.com/skissane/netrecon/issues/42)), clients behind a mesh point are untested ([#41](https://github.com/skissane/netrecon/issues/41)), and sleeping phones may be missing until a later phase adds passive discovery.

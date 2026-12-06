@@ -1,6 +1,7 @@
 import ipaddress
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from datetime import UTC, datetime, timedelta
+from pathlib import Path
 
 import pytest
 from pytest_django.fixtures import Settings
@@ -163,49 +164,64 @@ def test_recent_macs() -> None:
     assert recent_macs(T0 - timedelta(minutes=5)) == {V4: MAC, V6: MAC}
 
 
-def test_universal_mac_populates_vendor() -> None:
-    universal_mac = "00:00:5e:00:00:14"
-    ingest([obs(T0, mac=universal_mac)], gap=GAP, vendor_lookup=lambda _mac: "Example Registry")
-    interface = Interface.objects.get(mac=universal_mac)
+UNIVERSAL_MAC = "00:00:5e:00:00:14"
+
+
+@pytest.fixture
+def oui_file(settings: Settings, tmp_path: Path) -> Callable[[str], None]:
+    """Point NETRECON_OUI_FILE at a fresh file giving 00:00:5e and 02:00:5e the vendor passed."""
+
+    def write(vendor: str) -> None:
+        path = tmp_path / f"oui-{len(list(tmp_path.iterdir()))}.txt"
+        path.write_text(f"00005E\t{vendor}\n02005E\t{vendor}\n" if vendor else "", encoding="utf-8")
+        settings.NETRECON_OUI_FILE = path
+
+    return write
+
+
+def test_universal_mac_populates_vendor(oui_file: Callable[[str], None]) -> None:
+    oui_file("Example Registry")
+    ingest([obs(T0, mac=UNIVERSAL_MAC)], gap=GAP)
+    interface = Interface.objects.get(mac=UNIVERSAL_MAC)
     assert not interface.locally_administered
     assert interface.vendor == "Example Registry"
 
 
-def test_locally_administered_mac_has_no_vendor() -> None:
-    # Even if a lookup function returns a vendor, locally-administered MACs never get one.
-    ingest([obs(T0, mac=MAC)], gap=GAP, vendor_lookup=lambda _mac: "Should Not Be Set")
+def test_locally_administered_mac_has_no_vendor(oui_file: Callable[[str], None]) -> None:
+    oui_file("Should Not Be Set")
+    ingest([obs(T0, mac=MAC)], gap=GAP)
     interface = Interface.objects.get(mac=MAC)
     assert interface.locally_administered
     assert interface.vendor == ""
 
 
-def test_existing_interface_vendor_backfilled_and_updated() -> None:
-    universal_mac = "00:00:5e:00:00:14"
-    # First seen with no vendor (simulating an interface created before OUI lookup existed).
-    ingest([obs(T0, mac=universal_mac)], gap=GAP, vendor_lookup=lambda _mac: "")
-    assert Interface.objects.get(mac=universal_mac).vendor == ""
+def test_existing_interface_vendor_backfilled_and_updated(oui_file: Callable[[str], None]) -> None:
+    ingest([obs(T0, mac=UNIVERSAL_MAC)], gap=GAP)
+    assert Interface.objects.get(mac=UNIVERSAL_MAC).vendor == ""
 
-    # Backfilled once the OUI database knows the vendor.
-    ingest([obs(T0 + GAP, mac=universal_mac)], gap=GAP, vendor_lookup=lambda _mac: "Example Registry")
-    assert Interface.objects.get(mac=universal_mac).vendor == "Example Registry"
+    oui_file("Example Registry")
+    ingest([obs(T0 + GAP, mac=UNIVERSAL_MAC)], gap=GAP)
+    assert Interface.objects.get(mac=UNIVERSAL_MAC).vendor == "Example Registry"
 
-    # Updated when a refreshed OUI database reports a newer name.
-    ingest([obs(T0 + 2 * GAP, mac=universal_mac)], gap=GAP, vendor_lookup=lambda _mac: "Example Registry Inc.")
-    assert Interface.objects.get(mac=universal_mac).vendor == "Example Registry Inc."
+    oui_file("Example Registry Inc.")
+    ingest([obs(T0 + 2 * GAP, mac=UNIVERSAL_MAC)], gap=GAP)
+    assert Interface.objects.get(mac=UNIVERSAL_MAC).vendor == "Example Registry Inc."
 
-    # Preserved if a later run has an empty/unavailable OUI database.
-    ingest([obs(T0 + 3 * GAP, mac=universal_mac)], gap=GAP, vendor_lookup=lambda _mac: "")
-    assert Interface.objects.get(mac=universal_mac).vendor == "Example Registry Inc."
+    # An empty database keeps the vendor.
+    oui_file("")
+    ingest([obs(T0 + 3 * GAP, mac=UNIVERSAL_MAC)], gap=GAP)
+    assert Interface.objects.get(mac=UNIVERSAL_MAC).vendor == "Example Registry Inc."
 
 
-def test_existing_locally_administered_interface_clears_stale_vendor() -> None:
+def test_existing_locally_administered_interface_clears_stale_vendor(oui_file: Callable[[str], None]) -> None:
     ingest([obs(T0, mac=MAC)], gap=GAP)
     Interface.objects.filter(mac=MAC).update(vendor="Stale Vendor")
-    ingest([obs(T0 + GAP, mac=MAC)], gap=GAP, vendor_lookup=lambda _mac: "Still Ignored")
+    oui_file("Still Ignored")
+    ingest([obs(T0 + GAP, mac=MAC)], gap=GAP)
     assert Interface.objects.get(mac=MAC).vendor == ""
 
 
-def test_ingest_uses_configured_oui_file_by_default(settings: Settings) -> None:
+def test_ingest_uses_configured_oui_file(settings: Settings) -> None:
     settings.NETRECON_OUI_FILE = FIXTURES / "ieee_oui.txt"
     ingest([obs(T0, mac="00:00:5e:12:34:56"), obs(T0, mac="02:00:5e:00:00:01")], gap=GAP)
     assert dict(Interface.objects.values_list("mac", "vendor")) == {
