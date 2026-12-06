@@ -244,7 +244,81 @@ def test_run_round_trips_through_parse() -> None:
 
     with peer:
         peer.send(report)
-        raw = mld.run(LAN_V6, timeout=0.1, open_socket=lambda _name: client)
+        raw = mld.run(LAN_V6, timeout=0.1, open_socket=lambda _name: client, routers=lambda _name: [])
 
     obs = mld.parse(raw, T0)
     assert [(o.mac, o.source, str(o.address)) for o in obs] == [(MAC_A, "mld", "fe80::10")]
+
+
+ROUTES = json.dumps(
+    [
+        {"dst": "default", "gateway": "fe80::1", "dev": "eth1", "protocol": "ra", "metric": 1024, "flags": []},
+        {"dst": "default", "gateway": "fe80::99", "dev": "eth9", "protocol": "ra", "metric": 1024, "flags": []},
+        {
+            "dst": "default",
+            "protocol": "ra",
+            "metric": 1024,
+            "flags": [],
+            "nexthops": [
+                {"gateway": "fe80::1", "dev": "eth1", "weight": 1, "flags": []},
+                {"gateway": "fe80::200", "dev": "eth1", "weight": 1, "flags": []},
+                {"gateway": "2001:db8::1", "dev": "eth1", "weight": 1, "flags": []},
+            ],
+        },
+        {"dst": "default", "dev": "eth1", "protocol": "kernel", "metric": 1024, "flags": []},
+    ]
+)
+
+
+def test_parse_default_routers() -> None:
+    assert mld.parse_default_routers(ROUTES, "eth1") == [
+        ipaddress.IPv6Address("fe80::1"),
+        ipaddress.IPv6Address("fe80::200"),
+    ]
+    assert mld.parse_default_routers("[]", "eth1") == []
+
+
+def test_default_routers_runs_ip(monkeypatch: pytest.MonkeyPatch) -> None:
+    calls: list[tuple[list[str], float]] = []
+
+    def fake_run_tool(args: list[str], *, timeout: float) -> str:
+        calls.append((args, timeout))
+        return ROUTES
+
+    monkeypatch.setattr(mld, "run_tool", fake_run_tool)
+    assert mld.default_routers("eth9", timeout=2.0) == [ipaddress.IPv6Address("fe80::99")]
+    assert calls == [(["ip", "-j", "-6", "route", "show", "default"], 2.0)]
+
+
+def test_run_skips_when_router_would_yield_querier_role(caplog: pytest.LogCaptureFixture) -> None:
+    caplog.set_level("INFO")
+
+    def no_socket(_name: str) -> socket.socket:
+        raise AssertionError("query sent")
+
+    routers = [ipaddress.IPv6Address("fe80::1"), ipaddress.IPv6Address("fe80::1f8")]
+    raw = mld.run(LAN_V6, timeout=1.0, open_socket=no_socket, routers=lambda _name: routers)
+
+    assert json.loads(raw) == {
+        "query_source": None,
+        "skipped": "router fe80::1f8 would yield querier role",
+        "frames": [],
+    }
+    assert mld.parse(raw, T0) == []
+    assert "router fe80::1f8 would yield querier role" in caplog.text
+
+
+def test_run_queries_when_routers_win_querier_election() -> None:
+    peer, client = socket.socketpair(socket.AF_UNIX, socket.SOCK_DGRAM)
+    client.setblocking(False)
+    seen: list[str] = []
+
+    def routers(name: str) -> list[ipaddress.IPv6Address]:
+        seen.append(name)
+        return [ipaddress.IPv6Address("fe80::1")]
+
+    with peer:
+        raw = mld.run(LAN_V6, timeout=0.1, open_socket=lambda _name: client, routers=routers)
+
+    assert seen == ["eth1"]
+    assert json.loads(raw)["query_source"] == "fe80::f8"

@@ -209,6 +209,8 @@ def capture_frames(
                     on_idle()
                 continue
             while not stop.is_set():
+                if deadline is not None and monotonic() >= deadline:
+                    return
                 try:
                     frame = sock.recv(_RECV_BUFFER_BYTES)
                 except BlockingIOError:

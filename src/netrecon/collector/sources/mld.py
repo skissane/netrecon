@@ -5,6 +5,10 @@ group ``ff02::1`` on the LAN interface, captures the resulting MLDv1 and MLDv2
 Listener Reports via an ``AF_PACKET`` raw socket (reusing ``passive``'s socket
 capture and ``packets.parse_mld_report``), and records each responder's MAC and
 source IPv6 address.
+
+MLDv1 hosts suppress their report for a group another host has already
+reported, so a host that only speaks MLDv1 and shares all its groups with
+others may not be seen.
 """
 
 import base64
@@ -21,6 +25,7 @@ from datetime import datetime
 from netrecon.collector import lan, packets
 from netrecon.collector.ingest import Observation
 from netrecon.collector.sources import passive
+from netrecon.collector.tools import run_tool
 from netrecon.inventory.addresses import normalize_mac
 
 logger = logging.getLogger(__name__)
@@ -36,11 +41,15 @@ DEFAULT_MAX_RESPONSE_MS = 2000
 # Capture window: Max Response Delay plus 2 s margin for Wi-Fi / slow responders.
 _CAPTURE_WINDOW = 4.0
 
+# How long ``ip -6 route`` may take.
+_ROUTE_TIMEOUT = 5.0
+
 # Bound memory and ScanRun.raw_output size on busy networks.
 MAX_REPORTS = 512
 
-# RFC 2710 / RFC 3810 mandate Hop Limit 1, Router Alert Hop-by-Hop option (0x0000),
-# and the S (Suppress Router-Side Processing) bit to avoid disturbing routers.
+# RFC 2710 / RFC 3810 mandate Hop Limit 1 and the Router Alert Hop-by-Hop option
+# (0x0000). The S (Suppress Router-Side Processing) bit stops routers updating
+# their timers, but not querier election (RFC 3810 5.1.7): see ``run``.
 _MLD_HOP_LIMIT = 1
 _SUPPRESS_ROUTER_FLAG = 0x08
 _ROUTER_ALERT_HOPOPTS = struct.pack("!BBBBHBB", packets.IPPROTO_ICMPV6, 0, 5, 2, 0, 1, 0)
@@ -74,18 +83,19 @@ def build_mld_query_icmpv6(
         raise ValueError(f"max_response_ms must be between 0 and 32767, not {max_response_ms}")
 
     resv_s_qrv = _SUPPRESS_ROUTER_FLAG if suppress_router else 0
-    zero_group = b"\x00" * 16
-    body = struct.pack(
-        "!BBHHH16sBBH",
-        packets.ICMPV6_MLD_QUERY,
-        0,
-        0,
-        max_response_ms,
-        0,
-        zero_group,
-        resv_s_qrv,
-        0,
-        0,
+    body = bytearray(
+        struct.pack(
+            "!BBHHH16sBBH",
+            packets.ICMPV6_MLD_QUERY,
+            0,
+            0,
+            max_response_ms,
+            0,
+            b"\x00" * 16,
+            resv_s_qrv,
+            0,
+            0,
+        )
     )
     pseudo = struct.pack(
         "!16s16sI3xB",
@@ -94,19 +104,8 @@ def build_mld_query_icmpv6(
         len(body),
         packets.IPPROTO_ICMPV6,
     )
-    checksum = _internet_checksum(pseudo + body)
-    return struct.pack(
-        "!BBHHH16sBBH",
-        packets.ICMPV6_MLD_QUERY,
-        0,
-        checksum,
-        max_response_ms,
-        0,
-        zero_group,
-        resv_s_qrv,
-        0,
-        0,
-    )
+    struct.pack_into("!H", body, 2, _internet_checksum(pseudo + body))
+    return bytes(body)
 
 
 def build_mld_query_frame(
@@ -239,16 +238,58 @@ def query(
     return src_ip, captured
 
 
+def parse_default_routers(text: str, interface_name: str) -> list[ipaddress.IPv6Address]:
+    """Link-local next hops of the IPv6 default routes via ``interface_name``,
+    from ``ip -j -6 route show default`` output."""
+    routers: list[ipaddress.IPv6Address] = []
+    for route in json.loads(text):
+        hops = route.get("nexthops") or [route]
+        for hop in hops:
+            if hop.get("dev") != interface_name or "gateway" not in hop:
+                continue
+            gateway = ipaddress.ip_address(hop["gateway"])
+            if isinstance(gateway, ipaddress.IPv6Address) and gateway.is_link_local and gateway not in routers:
+                routers.append(gateway)
+    return routers
+
+
+def default_routers(interface_name: str, *, timeout: float = _ROUTE_TIMEOUT) -> list[ipaddress.IPv6Address]:
+    """Link-local addresses of the IPv6 default routers on ``interface_name``."""
+    return parse_default_routers(
+        run_tool(["ip", "-j", "-6", "route", "show", "default"], timeout=timeout), interface_name
+    )
+
+
 def run(
     interface: lan.Link,
     *,
     timeout: float = 30.0,
     stop: threading.Event | None = None,
     open_socket: Callable[[str], socket.socket] | None = None,
+    routers: Callable[[str], list[ipaddress.IPv6Address]] | None = None,
+    monotonic: Callable[[], float] = time.monotonic,
 ) -> str:
     """Send an MLDv2 General Query on ``interface`` and return JSON of the
-    captured MLD report frames."""
-    window = min(_CAPTURE_WINDOW, max(0.0, timeout))
+    captured MLD report frames.
+
+    The lowest-addressed querier wins MLD querier election, even with the S
+    flag set, so the query is skipped when a default router's link-local
+    address is higher than ours: the router would hand us the querier role.
+    """
+    deadline = monotonic() + max(0.0, timeout)
+    src_ip = _link_local_ipv6(interface)
+    if src_ip is not None:
+        find_routers = routers or (lambda name: default_routers(name, timeout=min(_ROUTE_TIMEOUT, max(0.0, timeout))))
+        higher = [router for router in find_routers(interface.name) if router > src_ip]
+        if higher:
+            logger.info("Skipping MLD query on %s: router %s would yield querier role", interface.name, higher[0])
+            payload: dict[str, object] = {
+                "query_source": None,
+                "skipped": f"router {higher[0]} would yield querier role",
+                "frames": [],
+            }
+            return json.dumps(payload, indent=2) + "\n"
+    window = min(_CAPTURE_WINDOW, max(0.0, deadline - monotonic()))
     src_ip, frames = query(interface, timeout=window, stop=stop, open_socket=open_socket)
     payload = {
         "query_source": str(src_ip) if src_ip is not None else None,
