@@ -19,7 +19,7 @@ from django.utils import timezone
 
 from netrecon.collector import events, ingest, lan
 from netrecon.collector.scheduler import Job, Scheduler
-from netrecon.collector.sources import arp_scan, ipv6_sweep, mdns, neigh, netbios, ssdp
+from netrecon.collector.sources import arp_scan, ipv6_sweep, mdns, neigh, netbios, ssdp, wsd
 from netrecon.collector.tools import ToolError
 from netrecon.inventory.addresses import IPAddress, Scope, address_scope
 from netrecon.inventory.models import CollectorHeartbeat, ScanRun, online_since
@@ -43,6 +43,10 @@ MDNS_TIMEOUT = 60.0
 # How long active SSDP/UPnP discovery may take (M-SEARCH window, bounded
 # description XML fetches, and the neighbour table).
 SSDP_TIMEOUT = 60.0
+
+# How long active WS-Discovery may take (Probe window, bounded WS-Transfer
+# Get fetches, and the neighbour table).
+WSD_TIMEOUT = 60.0
 
 # How long active NetBIOS NBSTAT discovery may take (UDP query window and the
 # neighbour table).
@@ -238,6 +242,26 @@ def ssdp_job() -> Job:
     return Job(name=ssdp.SOURCE, interval=interval.total_seconds(), timeout=SSDP_TIMEOUT, run=run)
 
 
+def wsd_job() -> Job:
+    """Send WS-Discovery Probe queries on the LAN and fetch device metadata."""
+    interval = settings.NETRECON_WSD_INTERVAL
+    gap = interval * settings.NETRECON_GAP_INTERVALS
+
+    def run(timeout: float) -> bool:
+        interface = find_lan_interface()
+        if interface is None:
+            return False
+        result = scan(wsd.SOURCE, interface, gap, lambda _name: wsd.run(interface, timeout=timeout), parse)
+        return result.status == ScanRun.Status.OK
+
+    def parse(text: str, seen: datetime) -> list[ingest.Observation]:
+        # Fall back to addresses other sources saw recently if a device replied
+        # without a metadata fetch or expired from the neighbour table.
+        return wsd.parse(text, seen, ingest.recent_macs(online_since(seen)))
+
+    return Job(name=wsd.SOURCE, interval=interval.total_seconds(), timeout=WSD_TIMEOUT, run=run)
+
+
 def netbios_job() -> Job:
     """Send NetBIOS NBSTAT queries to known IPv4 addresses on the LAN."""
     interval = settings.NETRECON_NETBIOS_INTERVAL
@@ -273,7 +297,7 @@ def jobs() -> list[Job]:
     if not settings.NETRECON_LAN_SUBNETS:
         logger.warning("Neither NETRECON_LAN_SUBNET nor NETRECON_LAN_SUBNET6 is set, so there's nothing to discover")
         return []
-    return [neigh_job(), arp_scan_job(), ipv6_sweep_job(), mdns_job(), ssdp_job(), netbios_job()]
+    return [neigh_job(), arp_scan_job(), ipv6_sweep_job(), mdns_job(), ssdp_job(), wsd_job(), netbios_job()]
 
 
 def run_once() -> None:

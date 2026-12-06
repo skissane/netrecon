@@ -16,7 +16,7 @@ from django.utils import timezone
 
 from netrecon.inventory.models import Device, Event, Fact, Interface
 
-_IGNORED_HOSTNAMES = frozenset({"localhost", "localhost.local"})
+_IGNORED_HOSTNAMES = frozenset({"localhost"})
 
 
 @dataclasses.dataclass(frozen=True)
@@ -67,7 +67,9 @@ def order_devices_for_merge(devices: Sequence[Device]) -> list[Device]:
 
 
 def _normalize_hostname(value: str) -> str:
-    return value.strip().rstrip(".").casefold()
+    """Casefold and drop a trailing dot and ``.local``, so an mDNS name
+    (``desk-pc.local``) matches a WSD computer name (``DESK-PC``)."""
+    return value.strip().rstrip(".").casefold().removesuffix(".local")
 
 
 def merge_devices(
@@ -190,8 +192,8 @@ def split_interface(
 
 
 def suggest_merges() -> list[MergeSuggestion]:
-    """Suggest groups of non-ignored devices that share a normalised mDNS
-    ``hostname`` fact."""
+    """Suggest groups of non-ignored devices that share a normalised
+    ``hostname`` fact (from mDNS or WSD)."""
     rows = (
         Fact.objects.filter(key="hostname", interface__device__ignored=False)
         .exclude(value="")

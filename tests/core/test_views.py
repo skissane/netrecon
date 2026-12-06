@@ -21,6 +21,7 @@ def test_settings_rows(settings: Settings) -> None:
     settings.NETRECON_ONLINE_WINDOW = timedelta(minutes=10)
     settings.NETRECON_NEIGH_INTERVAL = timedelta(seconds=60)
     settings.NETRECON_SSDP_INTERVAL = timedelta(seconds=1800)
+    settings.NETRECON_WSD_INTERVAL = timedelta(seconds=1800)
     settings.NETRECON_NETBIOS_INTERVAL = timedelta(seconds=1800)
     settings.NETRECON_OUI_FILE = None
     settings.DEBUG = False
@@ -35,6 +36,7 @@ def test_settings_rows(settings: Settings) -> None:
     assert rows["NETRECON_ONLINE_WINDOW_MINUTES"] == "10"
     assert rows["NETRECON_NEIGH_INTERVAL_SECONDS"] == "60"
     assert rows["NETRECON_SSDP_INTERVAL_SECONDS"] == "1800"
+    assert rows["NETRECON_WSD_INTERVAL_SECONDS"] == "1800"
     assert rows["NETRECON_NETBIOS_INTERVAL_SECONDS"] == "1800"
     assert rows["NETRECON_OUI_FILE"] == ""
     assert rows["NETRECON_DEBUG"] == "0"

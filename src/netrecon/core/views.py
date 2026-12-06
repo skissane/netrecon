@@ -51,6 +51,7 @@ def settings_rows() -> list[tuple[str, str]]:
         ("NETRECON_IPV6_SWEEP_INTERVAL_SECONDS", _show(settings.NETRECON_IPV6_SWEEP_INTERVAL)),
         ("NETRECON_MDNS_INTERVAL_SECONDS", _show(settings.NETRECON_MDNS_INTERVAL)),
         ("NETRECON_SSDP_INTERVAL_SECONDS", _show(settings.NETRECON_SSDP_INTERVAL)),
+        ("NETRECON_WSD_INTERVAL_SECONDS", _show(settings.NETRECON_WSD_INTERVAL)),
         ("NETRECON_NETBIOS_INTERVAL_SECONDS", _show(settings.NETRECON_NETBIOS_INTERVAL)),
         ("NETRECON_GAP_INTERVALS", _show(settings.NETRECON_GAP_INTERVALS)),
         ("NETRECON_IPV6_ONLY_WINDOW_HOURS", str(int(settings.NETRECON_IPV6_ONLY_WINDOW.total_seconds()) // 3600)),
