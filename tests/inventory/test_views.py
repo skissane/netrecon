@@ -188,8 +188,8 @@ def test_now_page_events_and_heartbeat_banners(admin_client: Client) -> None:
     content = admin_client.get("/admin/now/").content.decode()
     assert "2 unacknowledged events" in content
     assert "New interface: 1, IPv6-only interface: 1" in content
-    events_url = reverse("admin:inventory_event_changelist")
-    assert f'href="{events_url}?acknowledged__exact=0"' in content
+    events_url = reverse("events")
+    assert f'href="{events_url}"' in content
     assert "now-banner-failed" in content
     assert "Collector: last heartbeat 4 min ago." in content
 
@@ -235,6 +235,162 @@ def test_now_page_bounded_queries(admin_client: Client, django_assert_num_querie
     # Constant query count: session/user + devices + 3 prefetches + ignored count + events + heartbeat.
     with django_assert_num_queries(9):
         response = admin_client.get("/admin/now/")
+    assert response.status_code == 200
+
+
+def test_events_page_requires_login(client: Client) -> None:
+    response = client.get("/admin/events/")
+    assert response.status_code == 302
+    assert response["Location"] == "/admin/login/?next=/admin/events/"
+
+
+def test_events_link_in_admin_top_bar(admin_client: Client) -> None:
+    assert 'href="/admin/events/"' in admin_client.get("/admin/").content.decode()
+    assert 'href="/admin/events/"' in admin_client.get("/admin/events/").content.decode()
+
+
+def test_events_page_filtering_and_fallback(admin_client: Client) -> None:
+    now = timezone.now()
+    iface = make_interface("02:00:5e:00:00:01", first_seen=now, last_seen=now)
+    Device.objects.filter(pk=iface.device.pk).update(friendly_name="Laptop")
+    Event.objects.create(
+        kind=Event.Kind.NEW_INTERFACE,
+        interface=iface,
+        device=iface.device,
+        detail="New iface detail",
+        created=now - timedelta(minutes=2),
+        acknowledged=False,
+    )
+    Event.objects.create(
+        kind=Event.Kind.PREFIX_MISMATCH,
+        detail="Prefix mismatch detail",
+        created=now - timedelta(minutes=1),
+        acknowledged=False,
+    )
+    Event.objects.create(
+        kind=Event.Kind.COLLECTOR_ERROR,
+        detail="Already acked detail",
+        created=now,
+        acknowledged=True,
+    )
+
+    # Default: unacknowledged only.
+    content = admin_client.get("/admin/events/").content.decode()
+    assert "New iface detail" in content
+    assert "Prefix mismatch detail" in content
+    assert "Already acked detail" not in content
+    assert "Acknowledge all (2)" in content
+    assert "Laptop" in content
+    assert "02:00:5e:00:00:01" in content
+    assert f'href="{reverse("device_detail", args=[iface.device.pk])}"' in content
+
+    # Acknowledged filter.
+    acked = admin_client.get("/admin/events/", {"status": "acknowledged"}).content.decode()
+    assert "Already acked detail" in acked
+    assert "New iface detail" not in acked
+
+    # All filter.
+    all_events = admin_client.get("/admin/events/", {"status": "all"}).content.decode()
+    assert "New iface detail" in all_events
+    assert "Prefix mismatch detail" in all_events
+    assert "Already acked detail" in all_events
+
+    # Kind filter.
+    by_kind = admin_client.get("/admin/events/", {"kind": "prefix_mismatch"}).content.decode()
+    assert "Prefix mismatch detail" in by_kind
+    assert "New iface detail" not in by_kind
+    assert "Acknowledge all (1)" in by_kind
+
+    # Invalid params fall back to defaults.
+    fallback = admin_client.get("/admin/events/", {"status": "bogus", "kind": "nope"})
+    assert fallback.status_code == 200
+    assert fallback.context["status_filter"] == "unacknowledged"
+    assert fallback.context["kind_filter"] == ""
+
+
+def test_acknowledge_one_event(admin_client: Client) -> None:
+    now = timezone.now()
+    first = Event.objects.create(kind=Event.Kind.NEW_INTERFACE, detail="first", created=now)
+    second = Event.objects.create(kind=Event.Kind.IPV6_ONLY, detail="second", created=now)
+
+    url = reverse("event_acknowledge", args=[first.pk])
+    assert admin_client.get(url).status_code == 405
+
+    response = admin_client.post(url, {"status": "all"})
+    assert response.status_code == 302
+    assert response["Location"] == "/admin/events/?status=all"
+
+    first.refresh_from_db()
+    second.refresh_from_db()
+    assert first.acknowledged
+    assert not second.acknowledged
+
+    missing_url = reverse("event_acknowledge", args=[999999])
+    assert admin_client.post(missing_url).status_code == 404
+
+
+def test_acknowledge_all_events_and_kind_scope(admin_client: Client) -> None:
+    now = timezone.now()
+    e1 = Event.objects.create(kind=Event.Kind.NEW_INTERFACE, detail="one", created=now)
+    e2 = Event.objects.create(kind=Event.Kind.NEW_INTERFACE, detail="two", created=now)
+    e3 = Event.objects.create(kind=Event.Kind.COLLECTOR_ERROR, detail="three", created=now)
+
+    url = reverse("events_acknowledge_all")
+    assert admin_client.get(url).status_code == 405
+
+    # Scoped to kind=new_interface.
+    response = admin_client.post(url, {"status": "unacknowledged", "kind": "new_interface"})
+    assert response.status_code == 302
+    assert response["Location"] == "/admin/events/?kind=new_interface"
+    e1.refresh_from_db()
+    e2.refresh_from_db()
+    e3.refresh_from_db()
+    assert e1.acknowledged and e2.acknowledged
+    assert not e3.acknowledged
+
+    # Acknowledge remaining unfiltered.
+    response = admin_client.post(url, {"status": "unacknowledged", "kind": ""})
+    assert response.status_code == 302
+    assert response["Location"] == "/admin/events/"
+    e3.refresh_from_db()
+    assert e3.acknowledged
+
+
+def test_events_page_escapes_untrusted_text(admin_client: Client) -> None:
+    now = timezone.now()
+    iface = make_interface("02:00:5e:00:00:01", first_seen=now, last_seen=now)
+    Device.objects.filter(pk=iface.device.pk).update(friendly_name="<script>dev</script>")
+    Event.objects.create(
+        kind=Event.Kind.NEW_INTERFACE,
+        interface=iface,
+        device=iface.device,
+        detail="<img src=x onerror=alert(1)>",
+        created=now,
+    )
+
+    content = admin_client.get("/admin/events/").content.decode()
+    assert "<script>dev</script>" not in content
+    assert "&lt;script&gt;dev&lt;/script&gt;" in content
+    assert "<img src=x onerror=alert(1)>" not in content
+    assert "&lt;img src=x onerror=alert(1)&gt;" in content
+
+
+def test_events_page_bounded_queries(admin_client: Client, django_assert_num_queries: DjangoAssertNumQueries) -> None:
+    now = timezone.now()
+    for i in range(1, 11):
+        iface = make_interface(f"02:00:5e:00:00:{i:02x}", first_seen=now, last_seen=now)
+        Device.objects.filter(pk=iface.device.pk).update(friendly_name=f"Device {i}")
+        Event.objects.create(
+            kind=Event.Kind.NEW_INTERFACE,
+            interface=iface,
+            device=iface.device,
+            detail=f"Event {i}",
+            created=now - timedelta(minutes=i),
+        )
+
+    # Constant query count: session/user + paginator count + events with select_related.
+    with django_assert_num_queries(4):
+        response = admin_client.get("/admin/events/")
     assert response.status_code == 200
 
 

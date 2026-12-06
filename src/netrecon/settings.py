@@ -142,6 +142,16 @@ def _env_network(name: str) -> ipaddress.IPv4Network | ipaddress.IPv6Network | N
         raise ImproperlyConfigured(f"{name} must be a network such as 192.0.2.0/24, not {value!r}.") from e
 
 
+def _env_ipv6_network(name: str) -> ipaddress.IPv6Network | None:
+    value = os.environ.get(name, "").strip()
+    if not value:
+        return None
+    try:
+        return ipaddress.IPv6Network(value)
+    except ValueError as e:
+        raise ImproperlyConfigured(f"{name} must be an IPv6 network such as 2001:db8:0:1::/64, not {value!r}.") from e
+
+
 def _env_macs(name: str) -> frozenset[str]:
     try:
         return frozenset(normalize_mac(mac) for mac in _env_list(name))
@@ -151,8 +161,10 @@ def _env_macs(name: str) -> frozenset[str]:
 
 # The LAN's subnets. The collector finds its LAN interface by looking for an
 # address in one of them, and does no discovery if neither is set.
-NETRECON_LAN_SUBNETS = [
-    subnet for subnet in (_env_network("NETRECON_LAN_SUBNET"), _env_network("NETRECON_LAN_SUBNET6")) if subnet
+NETRECON_LAN_SUBNET = _env_network("NETRECON_LAN_SUBNET")
+NETRECON_LAN_SUBNET6 = _env_ipv6_network("NETRECON_LAN_SUBNET6")
+NETRECON_LAN_SUBNETS: list[ipaddress.IPv4Network | ipaddress.IPv6Network] = [
+    subnet for subnet in (NETRECON_LAN_SUBNET, NETRECON_LAN_SUBNET6) if subnet
 ]
 
 # The host's own MACs (install.py records them), marked as "self" when seen.
@@ -161,6 +173,14 @@ NETRECON_HOST_MACS = _env_macs("NETRECON_HOST_MACS")
 
 # A device or interface is online if it was last seen within this long.
 NETRECON_ONLINE_WINDOW = timedelta(minutes=_env_positive_int("NETRECON_ONLINE_WINDOW_MINUTES", 10))
+
+# How long a non-self interface must be seen on IPv6 without IPv4 before raising
+# an ipv6_only event (PLAN.md section 5).
+NETRECON_IPV6_ONLY_WINDOW = timedelta(hours=_env_positive_int("NETRECON_IPV6_ONLY_WINDOW_HOURS", 24))
+
+# How many consecutive failed ScanRuns for a source before raising a
+# collector_error event.
+NETRECON_SOURCE_FAILURE_THRESHOLD = _env_positive_int("NETRECON_SOURCE_FAILURE_THRESHOLD", 3)
 
 # How often the collector runs each discovery source (the defaults are the
 # starting values from issue #44, to be tuned once Phase 1 runs on a host).

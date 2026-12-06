@@ -149,6 +149,9 @@ def test_source_before_the_collector_starts() -> None:
 @pytest.mark.django_db
 def test_errors() -> None:
     Event.objects.create(kind=Event.Kind.COLLECTOR_ERROR, detail="old", created=T0 - timedelta(hours=2))
+    Event.objects.create(
+        kind=Event.Kind.COLLECTOR_ERROR, detail="ack", created=T0 - timedelta(minutes=2), acknowledged=True
+    )
     Event.objects.create(kind=Event.Kind.NEW_INTERFACE, created=T0)
     assert health.check_errors(T0).status == Status.OK
     Event.objects.create(kind=Event.Kind.COLLECTOR_ERROR, detail="first", created=T0 - timedelta(minutes=5))

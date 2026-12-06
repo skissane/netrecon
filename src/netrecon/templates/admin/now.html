@@ -21,7 +21,7 @@
   <div id="content-main">
     {% if events_banner.total %}
       <div class="now-banner now-banner-warning" role="status">
-        <a href="{% url 'admin:inventory_event_changelist' %}?acknowledged__exact=0"><strong>{{ events_banner.total }} unacknowledged event{{ events_banner.total|pluralize }}</strong></a>
+        <a href="{% url 'events' %}"><strong>{{ events_banner.total }} unacknowledged event{{ events_banner.total|pluralize }}</strong></a>
         ({% for label, count in events_banner.by_kind %}{{ label }}: {{ count }}{% if not forloop.last %}, {% endif %}{% endfor %})
       </div>
     {% endif %}
