@@ -3,9 +3,11 @@ from collections.abc import Iterator
 from datetime import UTC, datetime, timedelta
 
 import pytest
+from pytest_django.fixtures import Settings
 
 from netrecon.collector.ingest import Observation, ingest, recent_macs
 from netrecon.inventory.models import AddressSighting, Device, Fact, Interface
+from tests.fixtures import FIXTURES
 
 pytestmark = pytest.mark.django_db
 
@@ -159,3 +161,54 @@ def test_recent_macs() -> None:
     ingest([obs(T0 - timedelta(hours=1), address="192.0.2.30")], gap=GAP)
     ingest([obs(T0, mac=OTHER_MAC), obs(T0 + timedelta(minutes=1)), obs(T0, address="2001:db8:0:1::20")], gap=GAP)
     assert recent_macs(T0 - timedelta(minutes=5)) == {V4: MAC, V6: MAC}
+
+
+def test_universal_mac_populates_vendor() -> None:
+    universal_mac = "00:00:5e:00:00:14"
+    ingest([obs(T0, mac=universal_mac)], gap=GAP, vendor_lookup=lambda _mac: "Example Registry")
+    interface = Interface.objects.get(mac=universal_mac)
+    assert not interface.locally_administered
+    assert interface.vendor == "Example Registry"
+
+
+def test_locally_administered_mac_has_no_vendor() -> None:
+    # Even if a lookup function returns a vendor, locally-administered MACs never get one.
+    ingest([obs(T0, mac=MAC)], gap=GAP, vendor_lookup=lambda _mac: "Should Not Be Set")
+    interface = Interface.objects.get(mac=MAC)
+    assert interface.locally_administered
+    assert interface.vendor == ""
+
+
+def test_existing_interface_vendor_backfilled_and_updated() -> None:
+    universal_mac = "00:00:5e:00:00:14"
+    # First seen with no vendor (simulating an interface created before OUI lookup existed).
+    ingest([obs(T0, mac=universal_mac)], gap=GAP, vendor_lookup=lambda _mac: "")
+    assert Interface.objects.get(mac=universal_mac).vendor == ""
+
+    # Backfilled once the OUI database knows the vendor.
+    ingest([obs(T0 + GAP, mac=universal_mac)], gap=GAP, vendor_lookup=lambda _mac: "Example Registry")
+    assert Interface.objects.get(mac=universal_mac).vendor == "Example Registry"
+
+    # Updated when a refreshed OUI database reports a newer name.
+    ingest([obs(T0 + 2 * GAP, mac=universal_mac)], gap=GAP, vendor_lookup=lambda _mac: "Example Registry Inc.")
+    assert Interface.objects.get(mac=universal_mac).vendor == "Example Registry Inc."
+
+    # Preserved if a later run has an empty/unavailable OUI database.
+    ingest([obs(T0 + 3 * GAP, mac=universal_mac)], gap=GAP, vendor_lookup=lambda _mac: "")
+    assert Interface.objects.get(mac=universal_mac).vendor == "Example Registry Inc."
+
+
+def test_existing_locally_administered_interface_clears_stale_vendor() -> None:
+    ingest([obs(T0, mac=MAC)], gap=GAP)
+    Interface.objects.filter(mac=MAC).update(vendor="Stale Vendor")
+    ingest([obs(T0 + GAP, mac=MAC)], gap=GAP, vendor_lookup=lambda _mac: "Still Ignored")
+    assert Interface.objects.get(mac=MAC).vendor == ""
+
+
+def test_ingest_uses_configured_oui_file_by_default(settings: Settings) -> None:
+    settings.NETRECON_OUI_FILE = FIXTURES / "ieee_oui.txt"
+    ingest([obs(T0, mac="00:00:5e:12:34:56"), obs(T0, mac="02:00:5e:00:00:01")], gap=GAP)
+    assert dict(Interface.objects.values_list("mac", "vendor")) == {
+        "00:00:5e:12:34:56": "Example MA-S Ltd",
+        "02:00:5e:00:00:01": "",
+    }

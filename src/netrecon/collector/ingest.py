@@ -8,11 +8,12 @@ starts a new one, so a device that goes away and comes back gets a new row.
 
 import dataclasses
 import ipaddress
-from collections.abc import Collection, Iterable
+from collections.abc import Callable, Collection, Iterable
 from datetime import datetime, timedelta
 
 from django.db import transaction
 
+from netrecon.collector import oui
 from netrecon.inventory.addresses import IPAddress, address_scope, is_locally_administered, normalize_mac
 from netrecon.inventory.models import AddressSighting, Device, Fact, Interface
 
@@ -56,16 +57,21 @@ def _extend(obj: AddressSighting | Fact, seen: datetime) -> list[str]:
     return changed
 
 
-def _interface(observation: Observation, self_macs: Collection[str]) -> tuple[Interface, bool]:
+def _interface(
+    observation: Observation, self_macs: Collection[str], vendor_lookup: Callable[[str], str]
+) -> tuple[Interface, bool]:
     seen = observation.seen
     interface = Interface.objects.select_related("device").filter(mac=observation.mac).first()
     is_self = observation.mac in self_macs
     if interface is None:
+        locally_administered = is_locally_administered(observation.mac)
+        vendor = "" if locally_administered else vendor_lookup(observation.mac)
         device = Device.objects.create(first_seen=seen, last_seen=seen)
         interface = Interface.objects.create(
             mac=observation.mac,
             device=device,
-            locally_administered=is_locally_administered(observation.mac),
+            vendor=vendor,
+            locally_administered=locally_administered,
             is_self=is_self,
             first_seen=seen,
             last_seen=seen,
@@ -82,6 +88,15 @@ def _interface(observation: Observation, self_macs: Collection[str]) -> tuple[In
     if is_self and not interface.is_self:
         interface.is_self = True
         changed.append("is_self")
+    if interface.locally_administered:
+        if interface.vendor:
+            interface.vendor = ""
+            changed.append("vendor")
+    else:
+        vendor = vendor_lookup(observation.mac)
+        if vendor and vendor != interface.vendor:
+            interface.vendor = vendor
+            changed.append("vendor")
     if changed:
         interface.save(update_fields=changed)
 
@@ -152,15 +167,22 @@ def recent_macs(since: datetime) -> dict[IPAddress, str]:
     return {ipaddress.ip_address(address): mac for address, mac in sightings}
 
 
-def ingest(observations: Iterable[Observation], *, gap: timedelta, self_macs: Collection[str] = ()) -> IngestResult:
+def ingest(
+    observations: Iterable[Observation],
+    *,
+    gap: timedelta,
+    self_macs: Collection[str] = (),
+    vendor_lookup: Callable[[str], str] | None = None,
+) -> IngestResult:
     """Write ``observations`` to the inventory in one transaction. MACs in
     ``self_macs`` (normalized) are marked as the collector's or the host's own."""
+    lookup = vendor_lookup if vendor_lookup is not None else oui.default_database().lookup
     count = 0
     new_interfaces = 0
     with transaction.atomic():
         for observation in observations:
             count += 1
-            interface, created = _interface(observation, self_macs)
+            interface, created = _interface(observation, self_macs, lookup)
             new_interfaces += created
             if observation.address is not None:
                 _address(interface, observation, observation.address, gap)
