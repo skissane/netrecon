@@ -7,6 +7,7 @@ starts a new one, so a device that goes away and comes back gets a new row.
 """
 
 import dataclasses
+import ipaddress
 from collections.abc import Collection, Iterable
 from datetime import datetime, timedelta
 
@@ -139,6 +140,16 @@ def _fact(interface: Interface, observation: Observation, key: str, value: str, 
     changed = _extend(fact, seen)
     if changed:
         fact.save(update_fields=changed)
+
+
+def recent_macs(since: datetime) -> dict[IPAddress, str]:
+    """The MAC that last had each address seen at or after ``since``."""
+    sightings = (
+        AddressSighting.objects.filter(last_seen__gte=since)
+        .order_by("last_seen", "pk")
+        .values_list("address", "interface__mac")
+    )
+    return {ipaddress.ip_address(address): mac for address, mac in sightings}
 
 
 def ingest(observations: Iterable[Observation], *, gap: timedelta, self_macs: Collection[str] = ()) -> IngestResult:

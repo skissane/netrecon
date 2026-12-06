@@ -4,7 +4,7 @@ from datetime import UTC, datetime, timedelta
 
 import pytest
 
-from netrecon.collector.ingest import Observation, ingest
+from netrecon.collector.ingest import Observation, ingest, recent_macs
 from netrecon.inventory.models import AddressSighting, Device, Fact, Interface
 
 pytestmark = pytest.mark.django_db
@@ -153,3 +153,9 @@ def test_batch_is_one_transaction() -> None:
         ingest(observations(), gap=GAP)
     assert not Interface.objects.exists()
     assert not Device.objects.exists()
+
+
+def test_recent_macs() -> None:
+    ingest([obs(T0 - timedelta(hours=1), address="192.0.2.30")], gap=GAP)
+    ingest([obs(T0, mac=OTHER_MAC), obs(T0 + timedelta(minutes=1)), obs(T0, address="2001:db8:0:1::20")], gap=GAP)
+    assert recent_macs(T0 - timedelta(minutes=5)) == {V4: MAC, V6: MAC}
