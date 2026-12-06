@@ -196,25 +196,19 @@ _IPV6_SCOPE_PRIORITY: dict[Scope, int] = {
 }
 
 
-def recent_targets(
-    since: datetime,
-    *,
-    include_ipv6: bool = True,
-    exclude_self: bool = True,
-) -> list[IPAddress]:
-    """Recent IPv4 (and optionally IPv6) target addresses seen at or after
-    ``since``, at most one IPv4 and one IPv6 per MAC.
+def recent_targets(since: datetime) -> list[IPAddress]:
+    """Recent addresses seen at or after ``since``, at most one IPv4 and one
+    IPv6 per MAC, skipping ``is_self`` interfaces and ``NETRECON_HOST_IPS``.
 
-    When ``exclude_self`` is true, ``is_self`` interfaces and
-    ``NETRECON_HOST_IPS`` are skipped. For IPv6, global addresses are preferred
-    over ULA, and ULA over link-local, choosing the most recent sighting within
-    the best scope.
+    For IPv6, global addresses are preferred over ULA, and ULA over
+    link-local, choosing the most recent sighting within the best scope.
     """
-    qs = AddressSighting.objects.filter(last_seen__gte=since)
-    if exclude_self:
-        qs = qs.filter(interface__is_self=False)
-    sightings = qs.order_by("-last_seen", "-pk").values_list("address", "interface__mac")
-    host_ips = settings.NETRECON_HOST_IPS if exclude_self else frozenset()
+    sightings = (
+        AddressSighting.objects.filter(last_seen__gte=since, interface__is_self=False)
+        .order_by("-last_seen", "-pk")
+        .values_list("address", "interface__mac")
+    )
+    host_ips = settings.NETRECON_HOST_IPS
 
     v4_by_mac: dict[str, ipaddress.IPv4Address] = {}
     v6_by_mac: dict[str, tuple[int, ipaddress.IPv6Address]] = {}
@@ -223,20 +217,17 @@ def recent_targets(
         if address in host_ips:
             continue
         if isinstance(address, ipaddress.IPv4Address):
-            if mac not in v4_by_mac:
-                v4_by_mac[mac] = address
-        elif include_ipv6:
-            scope = address_scope(address)
-            priority = _IPV6_SCOPE_PRIORITY.get(scope)
-            if priority is None:
-                continue
-            current = v6_by_mac.get(mac)
-            if current is None or priority < current[0]:
-                v6_by_mac[mac] = (priority, address)
+            v4_by_mac.setdefault(mac, address)
+            continue
+        priority = _IPV6_SCOPE_PRIORITY.get(address_scope(address))
+        if priority is None:
+            continue
+        current = v6_by_mac.get(mac)
+        if current is None or priority < current[0]:
+            v6_by_mac[mac] = (priority, address)
 
     targets: list[IPAddress] = list(v4_by_mac.values())
-    if include_ipv6:
-        targets.extend(addr for _priority, addr in v6_by_mac.values())
+    targets.extend(address for _priority, address in v6_by_mac.values())
     return list(dict.fromkeys(targets))
 
 

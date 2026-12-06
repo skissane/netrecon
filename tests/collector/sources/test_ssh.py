@@ -357,6 +357,24 @@ def test_probe_enforces_timeout_on_silent_peer(server: Callable[[Handler], ipadd
     assert time.monotonic() - start < 2.0
 
 
+@pytest.mark.parametrize(
+    ("host_key_algorithms", "expected"),
+    [
+        ("rsa-sha2-512,ecdsa-sha2-nistp256,ssh-ed25519", "ed25519"),
+        ("ecdsa-sha2-nistp256-cert-v01@openssh.com,rsa-sha2-256,ecdsa-sha2-nistp384", "ecdsa"),
+        ("ssh-ed25519-cert-v01@openssh.com,rsa-sha2-512", "rsa"),
+        ("ssh-dss", "ed25519"),
+    ],
+)
+def test_preferred_key_type(host_key_algorithms: str, expected: str) -> None:
+    kex = ssh.KexInit(host_key_algorithms, host_key_algorithms, "", "", "", "", "", "")
+    assert ssh.preferred_key_type(kex) == expected
+
+
+def test_preferred_key_type_without_kexinit() -> None:
+    assert ssh.preferred_key_type(None) == "ed25519"
+
+
 def test_keyscan_formats_targets_and_truncates(monkeypatch: pytest.MonkeyPatch) -> None:
     calls: list[tuple[list[str], str | None]] = []
 
@@ -368,16 +386,16 @@ def test_keyscan_formats_targets_and_truncates(monkeypatch: pytest.MonkeyPatch) 
 
     monkeypatch.setattr(ssh, "run_tool", fake_run_tool)
     interface = link("192.0.2.248/24", "fe80::f8/64", name="eth1")
-    out = ssh.keyscan(interface, [ADDR4, ipaddress.IPv6Address("fe80::42")], timeout=10.0)
+    out = ssh.keyscan(interface, [ADDR4, ipaddress.IPv6Address("fe80::42")], "ed25519", timeout=10.0)
     assert "192.0.2.40" in out
-    assert calls[0][0][:2] == ["ssh-keyscan", "-T"]
+    assert calls[0][0] == ["ssh-keyscan", "-T", "3", "-t", "ed25519", "-f", "-"]
     assert calls[0][1] == "192.0.2.40\nfe80::42%eth1\n"
 
-    assert ssh.keyscan(interface, [], timeout=10.0) == ""
-    assert ssh.keyscan(interface, [ADDR4], timeout=0.5) == ""
+    assert ssh.keyscan(interface, [], "ed25519", timeout=10.0) == ""
+    assert ssh.keyscan(interface, [ADDR4], "ed25519", timeout=0.5) == ""
 
     monkeypatch.setattr(ssh, "MAX_KEYSCAN_OUTPUT_BYTES", 30)
-    truncated = ssh.keyscan(interface, [ADDR4], timeout=10.0)
+    truncated = ssh.keyscan(interface, [ADDR4], "ed25519", timeout=10.0)
     assert truncated == "192.0.2.40 ssh-ed25519 AAAA\n"
 
 
@@ -395,10 +413,10 @@ def test_run_round_trip_and_keyscan_resilience(monkeypatch: pytest.MonkeyPatch) 
             (ipaddress.IPv4Address("192.0.2.42"), b"SSH-1.5-Legacy\r\n", None),
         ],
     )
-    keyscan_targets: list[list[object]] = []
+    keyscan_targets: list[tuple[list[object], str]] = []
 
-    def fake_keyscan(iface: lan.Link, targets: list[object], *, timeout: float) -> str:
-        keyscan_targets.append(list(targets))
+    def fake_keyscan(iface: lan.Link, targets: list[object], key_type: str, *, timeout: float) -> str:
+        keyscan_targets.append((list(targets), key_type))
         return f"192.0.2.40 ssh-ed25519 {b64_ed}\n"
 
     monkeypatch.setattr(ssh, "keyscan", fake_keyscan)
@@ -410,7 +428,7 @@ def test_run_round_trip_and_keyscan_resilience(monkeypatch: pytest.MonkeyPatch) 
 
     raw = ssh.run(interface, [ADDR4, ipaddress.IPv4Address("192.0.2.42")], timeout=30.0)
     # Only SSH-2.0 hosts are passed to ssh-keyscan.
-    assert keyscan_targets == [[ADDR4]]
+    assert keyscan_targets == [([ADDR4], "ed25519")]
     [obs] = ssh.parse(raw, SEEN)
     facts = dict(obs.facts)
     assert obs.mac == "02:00:5e:00:00:28"
@@ -418,7 +436,7 @@ def test_run_round_trip_and_keyscan_resilience(monkeypatch: pytest.MonkeyPatch) 
     assert facts["hostkey_ed25519"].startswith("SHA256:")
 
     # Non-fatal ssh-keyscan timeout preserves Stage 1 banner/KEXINIT data.
-    def timeout_keyscan(iface: lan.Link, targets: list[object], *, timeout: float) -> str:
+    def timeout_keyscan(iface: lan.Link, targets: list[object], key_type: str, *, timeout: float) -> str:
         raise ToolError("ssh-keyscan timed out after 10s")
 
     monkeypatch.setattr(ssh, "keyscan", timeout_keyscan)
@@ -428,9 +446,32 @@ def test_run_round_trip_and_keyscan_resilience(monkeypatch: pytest.MonkeyPatch) 
     assert "hostkey_ed25519" not in dict(obs_fallback.facts)
 
     # Missing ssh-keyscan binary surfaces as ToolError.
-    def missing_keyscan(iface: lan.Link, targets: list[object], *, timeout: float) -> str:
+    def missing_keyscan(iface: lan.Link, targets: list[object], key_type: str, *, timeout: float) -> str:
         raise ToolError("ssh-keyscan not found")
 
     monkeypatch.setattr(ssh, "keyscan", missing_keyscan)
     with pytest.raises(ToolError, match="not found"):
         ssh.run(interface, [ADDR4], timeout=30.0)
+
+
+def test_run_scans_each_host_for_one_key_type(monkeypatch: pytest.MonkeyPatch) -> None:
+    rsa_host = ipaddress.IPv4Address("192.0.2.43")
+    interface = link("192.0.2.248/24", name="eth1")
+    monkeypatch.setattr(
+        ssh,
+        "query",
+        lambda iface, targets, *, timeout: [
+            (ADDR4, b"SSH-2.0-OpenSSH_9.9\r\n", build_kexinit_payload(host_keys="rsa-sha2-512,ssh-ed25519")),
+            (rsa_host, b"SSH-2.0-dropbear\r\n", build_kexinit_payload(host_keys="rsa-sha2-256,ssh-rsa")),
+        ],
+    )
+    calls: list[tuple[list[object], str]] = []
+
+    def fake_keyscan(iface: lan.Link, targets: list[object], key_type: str, *, timeout: float) -> str:
+        calls.append((list(targets), key_type))
+        return ""
+
+    monkeypatch.setattr(ssh, "keyscan", fake_keyscan)
+    monkeypatch.setattr(neigh, "run", lambda iface_name, *, timeout: "[]")
+    ssh.run(interface, [ADDR4, rsa_host], timeout=30.0)
+    assert calls == [([ADDR4], "ed25519"), ([rsa_host], "rsa")]

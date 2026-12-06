@@ -56,7 +56,9 @@ _MAX_FACT_VALUE_CHARS = 2048
 _PROBE_WINDOW = 25.0
 _KEYSCAN_WINDOW = 25.0
 _NEIGH_RESERVE = 5.0
-_KEYSCAN_TYPES = "ed25519,ecdsa,rsa"
+# ssh-keyscan opens one connection per key type, so each host is scanned for
+# one type only: the first of these its KEXINIT offers.
+_KEYSCAN_TYPES = ("ed25519", "ecdsa", "rsa")
 
 
 class ProtocolError(Exception):
@@ -202,6 +204,21 @@ def normalize_key_type(raw_type: str) -> str | None:
     if raw_type.startswith("ecdsa-sha2-"):
         return "ecdsa"
     return None
+
+
+def preferred_key_type(kex: KexInit | None) -> str:
+    """The ``ssh-keyscan -t`` type to scan for: the first of ``_KEYSCAN_TYPES``
+    the server offers, or ed25519 if it offers none or sent no KEXINIT."""
+    offered: set[str] = set()
+    if kex is not None:
+        for algorithm in kex.server_host_key_algorithms.split(","):
+            if algorithm == "ssh-ed25519":
+                offered.add("ed25519")
+            elif algorithm.startswith("ecdsa-sha2-") and "-cert-" not in algorithm:
+                offered.add("ecdsa")
+            elif algorithm in ("rsa-sha2-512", "rsa-sha2-256", "ssh-rsa"):
+                offered.add("rsa")
+    return next((key_type for key_type in _KEYSCAN_TYPES if key_type in offered), _KEYSCAN_TYPES[0])
 
 
 def _parse_keyscan_host(token: str) -> IPAddress | None:
@@ -583,10 +600,12 @@ def _truncate_lines(text: str, max_bytes: int) -> str:
 def keyscan(
     interface: lan.Link,
     targets: Sequence[IPAddress],
+    key_type: str,
     *,
     timeout: float = _KEYSCAN_WINDOW,
 ) -> str:
-    """Run ``ssh-keyscan`` for ``targets`` (confirmed SSH-2.0 hosts) within ``timeout``."""
+    """Run ``ssh-keyscan -t key_type`` for ``targets`` (confirmed SSH-2.0
+    hosts) within ``timeout``."""
     if not targets or timeout <= 1.0:
         return ""
     lines = [
@@ -595,7 +614,7 @@ def keyscan(
     ]
     per_host = max(1, min(int(HOST_TIMEOUT), int(timeout)))
     output = run_tool(
-        ["ssh-keyscan", "-T", str(per_host), "-t", _KEYSCAN_TYPES, "-f", "-"],
+        ["ssh-keyscan", "-T", str(per_host), "-t", key_type, "-f", "-"],
         timeout=timeout,
         ok_returncodes=(0, 1),
         input="\n".join(lines) + "\n",
@@ -622,21 +641,27 @@ def run(
     probe_budget = min(_PROBE_WINDOW, _remaining(deadline, _NEIGH_RESERVE))
     replies = query(interface, targets, timeout=probe_budget) if probe_budget > 0 else []
 
-    ssh2_targets: list[IPAddress] = []
-    for address, raw_banner, _raw_kex in replies:
+    targets_by_type: dict[str, list[IPAddress]] = {}
+    for address, raw_banner, raw_kex in replies:
         banner = parse_banner(raw_banner)
         if banner is not None and is_ssh2_banner(banner):
-            ssh2_targets.append(address)
+            kex = parse_kexinit(raw_kex) if raw_kex is not None else None
+            targets_by_type.setdefault(preferred_key_type(kex), []).append(address)
 
-    keyscan_output = ""
-    keyscan_budget = min(_KEYSCAN_WINDOW, _remaining(deadline, _NEIGH_RESERVE))
-    if ssh2_targets and keyscan_budget > 1.0:
+    keyscan_outputs: list[str] = []
+    keyscan_deadline = time.monotonic() + min(_KEYSCAN_WINDOW, _remaining(deadline, _NEIGH_RESERVE))
+    for key_type in _KEYSCAN_TYPES:
+        type_targets = targets_by_type.get(key_type)
+        keyscan_budget = _remaining(keyscan_deadline)
+        if not type_targets or keyscan_budget <= 1.0:
+            continue
         try:
-            keyscan_output = keyscan(interface, ssh2_targets, timeout=keyscan_budget)
+            keyscan_outputs.append(keyscan(interface, type_targets, key_type, timeout=keyscan_budget))
         except ToolError as error:
             if "not found" in str(error):
                 raise
-            logger.warning("ssh: ssh-keyscan failed, keeping banner/KEXINIT data: %s", error)
+            logger.warning("ssh: ssh-keyscan -t %s: %s", key_type, error)
+    keyscan_output = "".join(keyscan_outputs)
 
     neigh_raw = neigh.run(interface.name, timeout=max(1.0, _remaining(deadline)))
     payload = {

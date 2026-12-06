@@ -209,7 +209,6 @@ def test_recent_targets_skips_self_and_prefers_best_ipv6_scope(settings: Setting
         ipaddress.ip_address("2001:db8:0:1::21"),
         ipaddress.ip_address("fd00:db8::15"),
     }
-    assert recent_targets(T0 - timedelta(minutes=5), include_ipv6=False) == [ipaddress.ip_address("192.0.2.20")]
 
 
 UNIVERSAL_MAC = "00:00:5e:00:00:14"
