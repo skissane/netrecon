@@ -13,9 +13,9 @@ from pytest_django.fixtures import Settings
 
 from netrecon.collector import lan, runner
 from netrecon.collector.scheduler import Job, Scheduler
-from netrecon.collector.sources import arp_scan, ipv6_sweep, neigh
+from netrecon.collector.sources import arp_scan, ipv6_sweep, mdns, neigh
 from netrecon.collector.tools import ToolError
-from netrecon.inventory.models import AddressSighting, CollectorHeartbeat, Event, Interface, ScanRun
+from netrecon.inventory.models import AddressSighting, CollectorHeartbeat, Event, Fact, Interface, ScanRun
 from tests.fixtures import read_fixture
 
 
@@ -60,7 +60,7 @@ def test_run_schedules_the_jobs(monkeypatch: pytest.MonkeyPatch, settings: Setti
 
     monkeypatch.setattr(runner, "Scheduler", FakeScheduler)
     runner.run(stop)
-    assert [job.name for job in created[0].jobs] == ["neigh", "arp-scan", "ipv6_sweep"]
+    assert [job.name for job in created[0].jobs] == ["neigh", "arp-scan", "ipv6_sweep", "mdns"]
 
 
 @pytest.mark.django_db
@@ -96,6 +96,8 @@ def lan_found(monkeypatch: pytest.MonkeyPatch, settings: Settings) -> None:
     monkeypatch.setattr(arp_scan, "run", lambda interface, timeout: "")
     # The IPv6 sweep finds nothing, unless a test says otherwise.
     monkeypatch.setattr(ipv6_sweep, "run", lambda interface, source, *, timeout: "")
+    # mDNS finds nothing, unless a test says otherwise.
+    monkeypatch.setattr(mdns, "run", lambda interface, *, timeout: "")
 
 
 @pytest.mark.django_db
@@ -422,3 +424,59 @@ def test_sweep_source_address(settings: Settings, lan_ip6: str | None, link: lan
     settings.NETRECON_LAN_IP6 = ipaddress.IPv6Address(lan_ip6) if lan_ip6 else None
     address = runner.sweep_source_address(link)
     assert (str(address) if address else None) == expected
+
+
+@pytest.mark.django_db
+@pytest.mark.usefixtures("lan_found")
+def test_mdns_job(monkeypatch: pytest.MonkeyPatch, settings: Settings) -> None:
+    settings.NETRECON_MDNS_INTERVAL = timedelta(seconds=600)
+    raw = read_fixture("mdns.json")
+    calls: list[tuple[str, float]] = []
+
+    def fake_run(interface: lan.Link, *, timeout: float) -> str:
+        calls.append((interface.name, timeout))
+        return raw
+
+    monkeypatch.setattr(mdns, "run", fake_run)
+    job = runner.mdns_job()
+    assert (job.name, job.interval, job.timeout) == ("mdns", 600, runner.MDNS_TIMEOUT)
+    assert job.run(15)
+    assert calls == [("eth1", 15)]
+
+    scan = ScanRun.objects.get()
+    assert (scan.source, scan.status, scan.observation_count, scan.new_interface_count) == ("mdns", "ok", 5, 3)
+    assert scan.get_raw_output() == raw
+    assert list(
+        Fact.objects.filter(interface__mac="02:00:5e:00:00:19", source="mdns")
+        .order_by("key", "value")
+        .values_list("key", "value")
+    ) == [
+        ("friendly_name", "Living Room"),
+        ("hostname", "speaker.local"),
+        ("model", "Nest Audio"),
+        ("service", "_googlecast._tcp"),
+    ]
+    sighting = AddressSighting.objects.get(interface__mac="02:00:5e:00:00:19")
+    assert (sighting.address, sighting.sources) == ("192.0.2.25", ["mdns"])
+
+
+@pytest.mark.django_db
+@pytest.mark.usefixtures("lan_found")
+def test_mdns_job_fails_when_its_source_does(monkeypatch: pytest.MonkeyPatch) -> None:
+    def fail(interface: lan.Link, *, timeout: float) -> str:
+        raise OSError("cannot bind multicast socket")
+
+    monkeypatch.setattr(mdns, "run", fail)
+    assert not runner.mdns_job().run(15)
+    assert ScanRun.objects.get().error == "cannot bind multicast socket"
+
+
+@pytest.mark.django_db
+def test_mdns_job_fails_without_lan_interface(monkeypatch: pytest.MonkeyPatch, settings: Settings) -> None:
+    settings.NETRECON_LAN_SUBNETS = SUBNETS
+
+    def not_found(subnets: object) -> lan.Link:
+        raise lan.LanInterfaceNotFound("nope")
+
+    monkeypatch.setattr(lan, "detect_lan_interface", not_found)
+    assert not runner.mdns_job().run(15)

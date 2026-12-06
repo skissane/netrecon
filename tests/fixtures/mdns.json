@@ -1,0 +1,73 @@
+{
+  "records": [
+    {
+      "service_type": "_device-info._tcp.local.",
+      "instance": "Workstation._device-info._tcp.local.",
+      "hostname": "workstation.local.",
+      "addresses": [
+        "192.0.2.20",
+        "2001:db8:0:1::20",
+        "fe80::14"
+      ],
+      "txt": [
+        ["model", "MacBookPro18,3"]
+      ]
+    },
+    {
+      "service_type": "_companion-link._tcp.local.",
+      "instance": "Workstation._companion-link._tcp.local.",
+      "hostname": "workstation.local.",
+      "addresses": [
+        "192.0.2.20",
+        "2001:db8:0:1::20"
+      ],
+      "txt": [
+        ["rpmd", "MacBookPro18,3"]
+      ]
+    },
+    {
+      "service_type": "_googlecast._tcp.local.",
+      "instance": "Smart-Speaker-0001._googlecast._tcp.local.",
+      "hostname": "speaker.local.",
+      "addresses": [
+        "192.0.2.25"
+      ],
+      "txt": [
+        ["fn", "Living Room"],
+        ["md", "Nest Audio"],
+        ["id", "00000000000000000000000000000001"]
+      ]
+    },
+    {
+      "service_type": "_ipp._tcp.local.",
+      "instance": "Office Printer._ipp._tcp.local.",
+      "hostname": "printer.local.",
+      "addresses": [
+        "2001:db8:0:1::30"
+      ],
+      "txt": [
+        ["ty", "Example Laser 400"],
+        ["product", "(Example Laser 400)"],
+        ["usb_mfg", "Example Corp"]
+      ]
+    },
+    {
+      "service_type": "_http._tcp.local.",
+      "instance": "Unmapped Host._http._tcp.local.",
+      "hostname": "unmapped.local.",
+      "addresses": [
+        "192.0.2.99"
+      ],
+      "txt": []
+    }
+  ],
+  "neighbours": [
+    {"dst": "192.0.2.1", "lladdr": "02:00:5e:00:00:01", "state": ["REACHABLE"]},
+    {"dst": "192.0.2.20", "lladdr": "02:00:5e:00:00:14", "state": ["STALE"]},
+    {"dst": "2001:db8:0:1::20", "lladdr": "02:00:5e:00:00:14", "state": ["DELAY"]},
+    {"dst": "fe80::14", "lladdr": "02:00:5e:00:00:14", "state": ["STALE"]},
+    {"dst": "192.0.2.25", "lladdr": "02:00:5e:00:00:19", "state": ["REACHABLE"]},
+    {"dst": "2001:db8:0:1::30", "lladdr": "02:00:5e:00:00:1e", "state": ["REACHABLE"]},
+    {"dst": "192.0.2.99", "state": ["INCOMPLETE"]}
+  ]
+}
