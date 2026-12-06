@@ -10,11 +10,15 @@ from pytest_django import DjangoAssertNumQueries
 from pytest_django.fixtures import Settings
 
 from netrecon.collector import health
-from netrecon.inventory.models import CollectorHeartbeat, Device, Event
+from netrecon.inventory import views as inventory_views
+from netrecon.inventory.models import CollectorHeartbeat, Device, Event, ScanRun
 from netrecon.inventory.views import (
+    MIN_BAR_WIDTH_PCT,
     DeviceRow,
+    build_address_timeline,
     format_utc_iso,
     group_devices,
+    group_facts_by_source,
 )
 from tests.inventory.factories import T0, make_fact, make_interface, make_sighting
 
@@ -231,4 +235,242 @@ def test_now_page_bounded_queries(admin_client: Client, django_assert_num_querie
     # Constant query count: session/user + devices + 3 prefetches + ignored count + events + heartbeat.
     with django_assert_num_queries(9):
         response = admin_client.get("/admin/now/")
+    assert response.status_code == 200
+
+
+def test_now_page_links_to_device_detail(admin_client: Client) -> None:
+    now = timezone.now()
+    iface = make_interface("02:00:5e:00:00:01", first_seen=now, last_seen=now)
+    Device.objects.filter(pk=iface.device.pk).update(friendly_name="Printer")
+    content = admin_client.get("/admin/now/").content.decode()
+    assert f'href="{reverse("device_detail", args=[iface.device.pk])}"' in content
+
+
+def test_build_address_timeline_empty_and_single_point() -> None:
+    empty = build_address_timeline([])
+    assert empty.entries == ()
+    assert empty.span_start is None
+    assert empty.span_end is None
+    assert not empty.truncated
+
+    iface = make_interface("02:00:5e:00:00:01", first_seen=T0)
+    point = make_sighting(iface, "192.0.2.10", first_seen=T0, duration=timedelta(0))
+    timeline = build_address_timeline([point])
+    assert timeline.span_start == T0
+    assert timeline.span_end == T0
+    assert len(timeline.entries) == 1
+    entry = timeline.entries[0]
+    assert entry.left_pct == 0.0
+    assert entry.width_pct == 100.0
+    assert entry.duration_label == "0s"
+
+
+def test_build_address_timeline_mixed_intervals_and_bounds() -> None:
+    iface = make_interface("02:00:5e:00:00:01", first_seen=T0)
+    s1 = make_sighting(iface, "192.0.2.10", first_seen=T0, duration=timedelta(hours=2))
+    s2 = make_sighting(
+        iface, "2001:db8::10", first_seen=T0 + timedelta(hours=1), duration=timedelta(hours=3, minutes=30)
+    )
+    # Point-in-time sighting at the very end of a multi-day span.
+    s3 = make_sighting(iface, "fe80::10", first_seen=T0 + timedelta(days=2), duration=timedelta(0))
+    s4 = make_sighting(iface, "198.51.100.5", first_seen=T0 + timedelta(minutes=10), duration=timedelta(minutes=5))
+    s5 = make_sighting(iface, "198.51.100.6", first_seen=T0, duration=timedelta(days=1, hours=3))
+
+    timeline = build_address_timeline([s3, s2, s1, s4, s5], truncated=True)
+    assert timeline.truncated
+    assert timeline.span_start == T0
+    assert timeline.span_end == T0 + timedelta(days=2)
+    for entry in timeline.entries:
+        assert 0.0 <= entry.left_pct <= 100.0
+        assert entry.width_pct >= MIN_BAR_WIDTH_PCT
+        assert entry.left_pct + entry.width_pct <= 100.0
+    by_addr = {entry.address: entry for entry in timeline.entries}
+    assert by_addr["192.0.2.10"].duration_label == "2h"
+    assert by_addr["2001:db8::10"].duration_label == "3h 30m"
+    assert by_addr["fe80::10"].duration_label == "0s"
+    assert by_addr["fe80::10"].left_pct == 100.0 - MIN_BAR_WIDTH_PCT
+    assert by_addr["198.51.100.5"].duration_label == "5m"
+    assert by_addr["198.51.100.6"].duration_label == "1d 3h"
+
+
+def test_group_facts_by_source() -> None:
+    assert group_facts_by_source([]) == []
+
+    iface = make_interface("02:00:5e:00:00:01", first_seen=T0)
+    f1 = make_fact(iface, "ssdp", "friendly_name", "TV", first_seen=T0)
+    f2 = make_fact(iface, "mDNS", "hostname", "tv.local", first_seen=T0)
+    f3 = make_fact(iface, "mDNS", "model", "Model-1", first_seen=T0 + timedelta(minutes=1))
+    groups = group_facts_by_source([f1, f2, f3])
+    assert [(g.source, [(f.key, f.value) for f in g.facts]) for g in groups] == [
+        ("mDNS", [("hostname", "tv.local"), ("model", "Model-1")]),
+        ("ssdp", [("friendly_name", "TV")]),
+    ]
+
+
+def test_device_detail_requires_login(client: Client) -> None:
+    device = Device.objects.create(first_seen=T0, last_seen=T0)
+    url = reverse("device_detail", args=[device.pk])
+    response = client.get(url)
+    assert response.status_code == 302
+    assert response["Location"] == f"/admin/login/?next={url}"
+
+
+def test_device_detail_not_found(admin_client: Client) -> None:
+    assert admin_client.get(reverse("device_detail", args=[999999])).status_code == 404
+
+
+def test_device_detail_empty_state(admin_client: Client) -> None:
+    device = Device.objects.create(first_seen=T0, last_seen=T0, ignored=True)
+    response = admin_client.get(reverse("device_detail", args=[device.pk]))
+    assert response.status_code == 200
+    content = response.content.decode()
+    assert "(unnamed)" in content
+    assert "Offline" in content
+    assert "Ignored" in content
+    assert "No interfaces." in content
+    assert "No address sightings." in content
+    assert "No facts." in content
+    assert "No scan runs." in content
+    assert f'href="{reverse("admin:inventory_device_change", args=[device.pk])}"' in content
+
+
+def test_device_detail_full_rendering_and_merged_interfaces(admin_client: Client) -> None:
+    now = timezone.now()
+    device = Device.objects.create(
+        friendly_name="Workstation",
+        owner="Alice",
+        category="computer",
+        notes="Desk ethernet + Wi-Fi",
+        first_seen=now - timedelta(days=2),
+        last_seen=now,
+    )
+    eth = make_interface(
+        "00:00:5e:00:00:10",
+        device=device,
+        first_seen=now - timedelta(days=2),
+        last_seen=now,
+        vendor="Example NIC Corp",
+        is_self=True,
+    )
+    wifi = make_interface(
+        "02:00:5e:00:00:11",
+        device=device,
+        first_seen=now - timedelta(hours=3),
+        last_seen=now - timedelta(minutes=1),
+        vendor="",
+    )
+    s_v4 = make_sighting(eth, "192.0.2.10", first_seen=now - timedelta(hours=2), duration=timedelta(hours=2))
+    s_v4.sources = ["arp-scan", "neigh"]
+    s_v4.save(update_fields=["sources"])
+    make_sighting(wifi, "2001:db8::11", first_seen=now - timedelta(hours=1), duration=timedelta(minutes=45))
+    make_fact(eth, "mdns", "hostname", "workstation.local", first_seen=now)
+    make_fact(wifi, "dhcp", "client_id", "ws-wifi", first_seen=now)
+
+    # An older run from the same source is left out: only the latest per source is listed.
+    old_run = ScanRun.objects.create(source="neigh", started=now - timedelta(minutes=5), status=ScanRun.Status.OK)
+    old_run.interfaces.set([eth])
+
+    # A scan run that saw BOTH interfaces of this device should appear only once.
+    shared_run = ScanRun.objects.create(
+        source="neigh",
+        started=now - timedelta(minutes=2),
+        finished=now - timedelta(minutes=1),
+        status=ScanRun.Status.OK,
+        observation_count=4,
+        new_interface_count=0,
+    )
+    shared_run.interfaces.set([eth, wifi])
+
+    running_run = ScanRun.objects.create(source="mdns", started=now, status=ScanRun.Status.RUNNING)
+    running_run.interfaces.set([eth])
+
+    # Unrelated scan run for another device should not appear.
+    other_iface = make_interface("02:00:5e:00:00:99", first_seen=now, last_seen=now)
+    other_run = ScanRun.objects.create(source="arp-scan", started=now, status=ScanRun.Status.OK)
+    other_run.interfaces.set([other_iface])
+
+    response = admin_client.get(reverse("device_detail", args=[device.pk]))
+    assert response.status_code == 200
+    content = response.content.decode()
+    assert "Workstation" in content
+    assert "Online" in content
+    assert "Alice" in content
+    assert "computer" in content
+    assert "Desk ethernet + Wi-Fi" in content
+    assert "00:00:5e:00:00:10" in content
+    assert "02:00:5e:00:00:11" in content
+    assert "Example NIC Corp" in content
+    assert "Self" in content
+    assert "192.0.2.10" in content
+    assert "2001:db8::11" in content
+    assert "arp-scan, neigh" in content
+    assert "workstation.local" in content
+    assert "ws-wifi" in content
+    # Facts grouped alphabetically by source (dhcp before mdns).
+    assert content.index("dhcp (1)") < content.index("mdns (1)")
+    # Shared scan run deduplicated; unrelated run excluded.
+    assert content.count(reverse("admin:inventory_scanrun_change", args=[shared_run.pk])) == 1
+    assert reverse("admin:inventory_scanrun_change", args=[running_run.pk]) in content
+    assert reverse("admin:inventory_scanrun_change", args=[other_run.pk]) not in content
+    assert reverse("admin:inventory_scanrun_change", args=[old_run.pk]) not in content
+    assert "core/local_times.js" in content
+    assert '<meta http-equiv="refresh"' not in content
+
+
+def test_device_detail_truncates_timeline(admin_client: Client, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(inventory_views, "TIMELINE_LIMIT", 2)
+    iface = make_interface("02:00:5e:00:00:01", first_seen=T0)
+    for i in range(3):
+        make_sighting(iface, f"192.0.2.{10 + i}", first_seen=T0 + timedelta(minutes=i))
+    content = admin_client.get(reverse("device_detail", args=[iface.device.pk])).content.decode()
+    assert "Latest 2 shown." in content
+    assert f"interface__device__id__exact={iface.device.pk}" in content
+
+
+def test_device_detail_fallback_times_are_utc(admin_client: Client, settings: Settings) -> None:
+    settings.TIME_ZONE = "Australia/Sydney"
+    seen = datetime(2026, 1, 1, 12, 0, tzinfo=UTC)
+    iface = make_interface("02:00:5e:00:00:01", first_seen=seen, last_seen=seen)
+    make_sighting(iface, "192.0.2.10", first_seen=seen, duration=timedelta(minutes=5))
+    content = admin_client.get(reverse("device_detail", args=[iface.device.pk])).content.decode()
+    assert ">2026-01-01 12:00 UTC</time>" in content
+    assert ">2026-01-01 12:05 UTC</time>" in content
+
+
+def test_device_detail_escapes_untrusted_text(admin_client: Client) -> None:
+    iface = make_interface("00:00:5e:00:00:01", first_seen=T0, vendor="<script>v</script>")
+    Device.objects.filter(pk=iface.device.pk).update(
+        friendly_name="<script>name</script>",
+        owner="<b>owner</b>",
+        category="<i>cat</i>",
+        notes="<img src=x>",
+    )
+    make_fact(iface, "mdns", "hostname", "<svg onload=1>.local", first_seen=T0)
+
+    content = admin_client.get(reverse("device_detail", args=[iface.device.pk])).content.decode()
+    assert "<script>name</script>" not in content
+    assert "<script>v</script>" not in content
+    assert "<svg onload=1>" not in content
+    assert "&lt;script&gt;name&lt;/script&gt;" in content
+    assert "&lt;script&gt;v&lt;/script&gt;" in content
+    assert "&lt;b&gt;owner&lt;/b&gt;" in content
+    assert "&lt;i&gt;cat&lt;/i&gt;" in content
+    assert "&lt;img src=x&gt;" in content
+    assert "&lt;svg onload=1&gt;.local" in content
+
+
+def test_device_detail_bounded_queries(admin_client: Client, django_assert_num_queries: DjangoAssertNumQueries) -> None:
+    now = timezone.now()
+    device = Device.objects.create(friendly_name="Router", first_seen=now, last_seen=now)
+    for i in range(1, 5):
+        iface = make_interface(f"02:00:5e:00:00:{i:02x}", device=device, first_seen=now, last_seen=now)
+        make_sighting(iface, f"192.0.2.{i}", first_seen=now)
+        make_sighting(iface, f"2001:db8::{i}", first_seen=now)
+        make_fact(iface, "mdns", "hostname", f"r-{i}.local", first_seen=now)
+        run = ScanRun.objects.create(source="neigh", started=now, finished=now, status=ScanRun.Status.OK)
+        run.interfaces.add(iface)
+
+    # Constant query count: session/user (2) + device + interfaces + sightings + facts + scan runs.
+    with django_assert_num_queries(7):
+        response = admin_client.get(reverse("device_detail", args=[device.pk]))
     assert response.status_code == 200
