@@ -12,7 +12,6 @@ import pytest
 
 from netrecon.collector import lan
 from netrecon.collector.sources import neigh, ssh
-from netrecon.collector.tools import ToolError
 from tests.fixtures import read_fixture
 
 SEEN = datetime(2026, 1, 1, 12, 0, tzinfo=UTC)
@@ -121,40 +120,107 @@ def test_parse_kexinit_and_hassh() -> None:
     assert ssh.parse_kexinit(bytes(bad_len)) is None
 
 
-def test_parse_keyscan() -> None:
-    raw_ed = b"\x00\x00\x00\x0bssh-ed25519" + b"\x11" * 32
-    raw_ecdsa = b"\x00\x00\x00\x13ecdsa-sha2-nistp256" + b"\x22" * 32
-    raw_rsa = b"\x00\x00\x00\x07ssh-rsa" + b"\x33" * 32
-    b64_ed = base64.b64encode(raw_ed).decode("ascii")
-    b64_ecdsa = base64.b64encode(raw_ecdsa).decode("ascii")
-    b64_rsa = base64.b64encode(raw_rsa).decode("ascii")
+def ssh_string(data: bytes) -> bytes:
+    return struct.pack(">I", len(data)) + data
 
-    text = "\n".join(
-        [
-            "# 192.0.2.40:22 SSH-2.0-OpenSSH_9.9",
-            "",
-            f"192.0.2.40 ssh-ed25519 {b64_ed}",
-            f"192.0.2.40 ssh-ed25519 {b64_ed}",  # duplicate ignored
-            f"192.0.2.40:22 ecdsa-sha2-nistp256 {b64_ecdsa}",
-            f"[2001:db8:0:1::41]:22 ssh-rsa {b64_rsa}",
-            f"fe80::42%eth1 ssh-ed25519 {b64_ed}",
-            "192.0.2.40 unknown-keytype " + b64_ed,
-            "192.0.2.40 ssh-ed25519 !!!not-base64!!!",
-            "incomplete-line",
-            "not-an-ip ssh-ed25519 " + b64_ed,
-        ]
+
+def fingerprint(blob: bytes) -> str:
+    return "SHA256:" + base64.b64encode(hashlib.sha256(blob).digest()).decode("ascii").rstrip("=")
+
+
+ED25519_BLOB = ssh_string(b"ssh-ed25519") + ssh_string(b"\x11" * 32)
+
+
+@pytest.mark.parametrize(
+    ("blob", "expected"),
+    [
+        (ED25519_BLOB, ssh.HostKey("ed25519", fingerprint(ED25519_BLOB))),
+        (ssh_string(b"ecdsa-sha2-nistp384") + b"\x22" * 8, ssh.HostKey("ecdsa", "")),
+        (ssh_string(b"ssh-rsa") + b"\x33" * 8, ssh.HostKey("rsa", "")),
+        (ssh_string(b"ssh-dss") + b"\x44" * 8, ssh.HostKey("dsa", "")),
+        (ssh_string(b"x-unknown") + b"\x55", None),
+        (b"\x00\x00\x00\xffssh", None),
+        (b"", None),
+        (ssh_string(b"ssh-ed25519") + bytes(ssh.MAX_HOST_KEY_BYTES), None),
+    ],
+)
+def test_host_key(blob: bytes, expected: ssh.HostKey | None) -> None:
+    if expected is not None and not expected.fingerprint:
+        expected = ssh.HostKey(expected.key_type, fingerprint(blob))
+    assert ssh.host_key(blob) == expected
+
+
+def test_choose_algorithms() -> None:
+    def server(kex: str, host_keys: str) -> ssh.KexInit:
+        return ssh.KexInit(kex, host_keys, "", "", "", "", "", "")
+
+    modern = server(
+        "sntrup761x25519-sha512@openssh.com,curve25519-sha256,ecdh-sha2-nistp256,kex-strict-s-v00@openssh.com",
+        "rsa-sha2-512,ecdsa-sha2-nistp256,ssh-ed25519",
     )
-    parsed = ssh.parse_keyscan(text)
+    assert ssh.choose_algorithms(modern) == ("curve25519-sha256", "ssh-ed25519")
+    legacy = server("diffie-hellman-group1-sha1,diffie-hellman-group14-sha1", "ssh-dss,ssh-rsa")
+    assert ssh.choose_algorithms(legacy) == ("diffie-hellman-group14-sha1", "ssh-rsa")
+    assert ssh.choose_algorithms(server("sntrup761x25519-sha512@openssh.com", "ssh-ed25519")) is None
+    assert ssh.choose_algorithms(server("curve25519-sha256", "sk-ssh-ed25519@openssh.com")) is None
 
-    fp_ed = "SHA256:" + base64.b64encode(hashlib.sha256(raw_ed).digest()).decode("ascii").rstrip("=")
-    fp_ecdsa = "SHA256:" + base64.b64encode(hashlib.sha256(raw_ecdsa).digest()).decode("ascii").rstrip("=")
-    fp_rsa = "SHA256:" + base64.b64encode(hashlib.sha256(raw_rsa).digest()).decode("ascii").rstrip("=")
 
-    assert parsed == {
-        ADDR4: [ssh.HostKey("ed25519", fp_ed), ssh.HostKey("ecdsa", fp_ecdsa)],
-        ADDR6: [ssh.HostKey("rsa", fp_rsa)],
-        ipaddress.IPv6Address("fe80::42"): [ssh.HostKey("ed25519", fp_ed)],
-    }
+def test_build_kexinit_and_frame_packet() -> None:
+    server = ssh.KexInit("x", "y", "aes128-ctr", "aes256-ctr", "hmac-sha2-256", "hmac-sha1", "none", "none,zlib")
+    payload = ssh.build_kexinit("curve25519-sha256", "ssh-ed25519", server, bytes(16))
+    assert ssh.parse_kexinit(payload) == ssh.KexInit(
+        "curve25519-sha256",
+        "ssh-ed25519",
+        "aes128-ctr",
+        "aes256-ctr",
+        "hmac-sha2-256",
+        "hmac-sha1",
+        "none",
+        "none,zlib",
+    )
+    for size in range(0, 20):
+        packet = ssh.frame_packet(bytes([7]) * size)
+        assert len(packet) % 8 == 0
+        assert ssh.extract_packet_payload(packet) == (bytes([7]) * size, b"")
+
+
+@pytest.mark.parametrize(
+    ("kex", "length"),
+    [
+        ("curve25519-sha256", 32),
+        ("curve25519-sha256@libssh.org", 32),
+        ("ecdh-sha2-nistp256", 65),
+        ("ecdh-sha2-nistp384", 97),
+        ("ecdh-sha2-nistp521", 133),
+    ],
+)
+def test_ecdh_public_key(kex: str, length: int) -> None:
+    assert len(ssh.ecdh_public_key(kex)) == length
+
+
+def test_dh_public_value() -> None:
+    value = ssh.dh_public_value()
+    assert value.bit_length() == 256
+    assert value.bit_count() > 4
+
+
+def test_reply_host_key() -> None:
+    reply = bytes([ssh.SSH_MSG_KEXDH_REPLY]) + ssh_string(ED25519_BLOB) + ssh_string(b"f") + ssh_string(b"sig")
+    assert ssh.reply_host_key(reply, ssh.SSH_MSG_KEXDH_REPLY) == ED25519_BLOB
+    assert ssh.reply_host_key(reply, ssh.SSH_MSG_KEX_DH_GEX_REPLY) is None
+    assert ssh.reply_host_key(bytes([ssh.SSH_MSG_KEXDH_REPLY]) + b"\x00\x00\x01\x00ab", ssh.SSH_MSG_KEXDH_REPLY) is None
+    assert ssh.reply_host_key(bytes([ssh.SSH_MSG_KEXDH_REPLY]) + ssh_string(b""), ssh.SSH_MSG_KEXDH_REPLY) is None
+    assert ssh.reply_host_key(b"", ssh.SSH_MSG_KEXDH_REPLY) is None
+
+
+def test_parse_gex_group() -> None:
+    modulus = (1 << 2047) | 1
+    group = bytes([ssh.SSH_MSG_KEXDH_REPLY]) + ssh._mpint(modulus) + ssh._mpint(2)
+    assert ssh.parse_gex_group(group) == modulus
+    small = bytes([ssh.SSH_MSG_KEXDH_REPLY]) + ssh._mpint((1 << 511) | 1) + ssh._mpint(2)
+    assert ssh.parse_gex_group(small) is None
+    assert ssh.parse_gex_group(bytes([ssh.SSH_MSG_KEXDH_REPLY]) + b"\x00\x00") is None
+    assert ssh.parse_gex_group(b"") is None
 
 
 def test_parse_fixture() -> None:
@@ -168,8 +234,6 @@ def test_parse_fixture() -> None:
     openssh_facts = dict(openssh.facts)
     assert openssh_facts["banner"] == "SSH-2.0-OpenSSH_9.9"
     assert openssh_facts["hostkey_ed25519"].startswith("SHA256:")
-    assert openssh_facts["hostkey_ecdsa"].startswith("SHA256:")
-    assert openssh_facts["hostkey_rsa"].startswith("SHA256:")
     assert len(openssh_facts["hassh"]) == 32
     assert "curve25519-sha256" in openssh_facts["kex_algorithms"]
 
@@ -200,7 +264,7 @@ def test_parse_uses_known_macs() -> None:
         "not json",
         "[]",
         '{"replies": {}}',
-        '{"replies": [], "keyscan": 123}',
+        '{"replies": [], "neighbours": 123}',
         '{"replies": [1, {"address": "nonsense", "banner": ""}, {"address": "192.0.2.40", "banner": "!"}]}',
     ],
 )
@@ -285,23 +349,102 @@ def server(monkeypatch: pytest.MonkeyPatch) -> Iterator[Callable[[Handler], ipad
         thread.join(5)
 
 
-def test_probe_banner_and_kexinit(server: Callable[[Handler], ipaddress.IPv4Address]) -> None:
+def read_packet(conn: socket.socket, buf: bytearray) -> bytes:
+    while True:
+        extracted = ssh.extract_packet_payload(bytes(buf))
+        if extracted is not None:
+            payload, rest = extracted
+            buf[:] = rest
+            return payload
+        chunk = conn.recv(4096)
+        if not chunk:
+            raise OSError("closed")
+        buf.extend(chunk)
+
+
+def read_banner(conn: socket.socket, buf: bytearray) -> bytes:
+    while b"\n" not in buf:
+        buf.extend(conn.recv(256))
+    line, _, rest = bytes(buf).partition(b"\n")
+    buf[:] = rest
+    return line + b"\n"
+
+
+def test_probe_banner_kexinit_and_host_key(server: Callable[[Handler], ipaddress.IPv4Address]) -> None:
     received: list[bytes] = []
-    kex_payload = build_kexinit_payload()
+    kex_payload = build_kexinit_payload(
+        kex="curve25519-sha256,ecdh-sha2-nistp256", host_keys="rsa-sha2-512,ssh-ed25519"
+    )
 
     def handle(conn: socket.socket) -> None:
         conn.sendall(b"Authorized access only\r\nSSH-2.0-OpenSSH_9.9\r\n")
-        received.append(conn.recv(256))
+        buf = bytearray()
+        received.append(read_banner(conn, buf))
         ignore_pkt = frame_packet(bytes([ssh.SSH_MSG_IGNORE]) + b"\x00\x00\x00\x00")
         conn.sendall(ignore_pkt + frame_packet(kex_payload))
+        received.append(read_packet(conn, buf))
+        received.append(read_packet(conn, buf))
+        reply = bytes([ssh.SSH_MSG_KEXDH_REPLY]) + ssh_string(ED25519_BLOB) + ssh_string(b"q") + ssh_string(b"sig")
+        conn.sendall(frame_packet(reply))
 
     address = server(handle)
     result = ssh.probe(address, time.monotonic() + 5)
     assert result is not None
-    raw_banner, raw_kex = result
-    assert ssh.parse_banner(raw_banner) == "SSH-2.0-OpenSSH_9.9"
-    assert raw_kex == kex_payload
-    assert received == [ssh.CLIENT_BANNER]
+    assert ssh.parse_banner(result.banner) == "SSH-2.0-OpenSSH_9.9"
+    assert result.kexinit == kex_payload
+    assert result.host_key == ED25519_BLOB
+    client_banner, client_kexinit, client_init = received
+    assert client_banner == ssh.CLIENT_BANNER
+    chosen = ssh.parse_kexinit(client_kexinit)
+    assert chosen is not None
+    assert (chosen.kex_algorithms, chosen.server_host_key_algorithms) == ("curve25519-sha256", "ssh-ed25519")
+    assert chosen.encryption_s2c == "aes128-ctr"
+    assert client_init[0] == ssh.SSH_MSG_KEXDH_INIT
+    assert len(client_init) == 1 + 4 + 32
+
+
+def test_probe_group_exchange(server: Callable[[Handler], ipaddress.IPv4Address]) -> None:
+    received: list[bytes] = []
+    kex_payload = build_kexinit_payload(kex="diffie-hellman-group-exchange-sha256", host_keys="ssh-rsa")
+    rsa_blob = ssh_string(b"ssh-rsa") + ssh_string(b"\x01\x00\x01") + ssh_string(b"\x33" * 16)
+
+    def handle(conn: socket.socket) -> None:
+        conn.sendall(b"SSH-2.0-OpenSSH_6.6\r\n")
+        buf = bytearray()
+        read_banner(conn, buf)
+        conn.sendall(frame_packet(kex_payload))
+        read_packet(conn, buf)
+        received.append(read_packet(conn, buf))
+        group = bytes([ssh.SSH_MSG_KEXDH_REPLY]) + ssh._mpint((1 << 2047) | 1) + ssh._mpint(2)
+        conn.sendall(frame_packet(group))
+        received.append(read_packet(conn, buf))
+        reply = bytes([ssh.SSH_MSG_KEX_DH_GEX_REPLY]) + ssh_string(rsa_blob) + ssh_string(b"f") + ssh_string(b"sig")
+        conn.sendall(frame_packet(reply))
+
+    address = server(handle)
+    result = ssh.probe(address, time.monotonic() + 5)
+    assert result is not None
+    assert result.host_key == rsa_blob
+    request, init = received
+    assert request == bytes([ssh.SSH_MSG_KEX_DH_GEX_REQUEST]) + struct.pack(">III", 1024, 2048, 8192)
+    assert init[0] == ssh.SSH_MSG_KEX_DH_GEX_INIT
+
+
+def test_probe_keeps_kexinit_if_server_disconnects(server: Callable[[Handler], ipaddress.IPv4Address]) -> None:
+    kex_payload = build_kexinit_payload()
+
+    def handle(conn: socket.socket) -> None:
+        conn.sendall(b"SSH-2.0-OpenSSH_9.9\r\n")
+        buf = bytearray()
+        read_banner(conn, buf)
+        conn.sendall(frame_packet(kex_payload))
+        read_packet(conn, buf)
+        read_packet(conn, buf)
+        conn.sendall(frame_packet(bytes([ssh.SSH_MSG_DISCONNECT]) + bytes(12)))
+
+    address = server(handle)
+    result = ssh.probe(address, time.monotonic() + 5)
+    assert result == ssh.RawReply(b"SSH-2.0-OpenSSH_9.9\r\n", kex_payload, None)
 
 
 def test_probe_keeps_banner_if_server_closes_before_kexinit(server: Callable[[Handler], ipaddress.IPv4Address]) -> None:
@@ -310,7 +453,7 @@ def test_probe_keeps_banner_if_server_closes_before_kexinit(server: Callable[[Ha
 
     address = server(handle)
     result = ssh.probe(address, time.monotonic() + 5)
-    assert result == (b"SSH-2.0-OpenSSH_9.9\r\n", None)
+    assert result == ssh.RawReply(b"SSH-2.0-OpenSSH_9.9\r\n")
 
 
 def test_probe_ssh1_does_not_send_client_banner(server: Callable[[Handler], ipaddress.IPv4Address]) -> None:
@@ -319,7 +462,7 @@ def test_probe_ssh1_does_not_send_client_banner(server: Callable[[Handler], ipad
 
     address = server(handle)
     result = ssh.probe(address, time.monotonic() + 5)
-    assert result == (b"SSH-1.5-Legacy\r\n", None)
+    assert result == ssh.RawReply(b"SSH-1.5-Legacy\r\n")
 
 
 def test_probe_handles_oversized_kexinit_packet(server: Callable[[Handler], ipaddress.IPv4Address]) -> None:
@@ -330,7 +473,7 @@ def test_probe_handles_oversized_kexinit_packet(server: Callable[[Handler], ipad
 
     address = server(handle)
     result = ssh.probe(address, time.monotonic() + 5)
-    assert result == (b"SSH-2.0-OpenSSH_9.9\r\n", None)
+    assert result == ssh.RawReply(b"SSH-2.0-OpenSSH_9.9\r\n")
 
 
 def test_probe_rejects_non_ssh_and_respects_deadline(server: Callable[[Handler], ipaddress.IPv4Address]) -> None:
@@ -357,121 +500,28 @@ def test_probe_enforces_timeout_on_silent_peer(server: Callable[[Handler], ipadd
     assert time.monotonic() - start < 2.0
 
 
-@pytest.mark.parametrize(
-    ("host_key_algorithms", "expected"),
-    [
-        ("rsa-sha2-512,ecdsa-sha2-nistp256,ssh-ed25519", "ed25519"),
-        ("ecdsa-sha2-nistp256-cert-v01@openssh.com,rsa-sha2-256,ecdsa-sha2-nistp384", "ecdsa"),
-        ("ssh-ed25519-cert-v01@openssh.com,rsa-sha2-512", "rsa"),
-        ("ssh-dss", "ed25519"),
-    ],
-)
-def test_preferred_key_type(host_key_algorithms: str, expected: str) -> None:
-    kex = ssh.KexInit(host_key_algorithms, host_key_algorithms, "", "", "", "", "", "")
-    assert ssh.preferred_key_type(kex) == expected
-
-
-def test_preferred_key_type_without_kexinit() -> None:
-    assert ssh.preferred_key_type(None) == "ed25519"
-
-
-def test_keyscan_formats_targets_and_truncates(monkeypatch: pytest.MonkeyPatch) -> None:
-    calls: list[tuple[list[str], str | None]] = []
-
-    def fake_run_tool(
-        args: list[str], *, timeout: float, ok_returncodes: tuple[int, ...] = (0,), input: str | None = None
-    ) -> str:
-        calls.append((list(args), input))
-        return "192.0.2.40 ssh-ed25519 AAAA\nfe80::42%eth1 ssh-ed25519 BBBB\n"
-
-    monkeypatch.setattr(ssh, "run_tool", fake_run_tool)
-    interface = link("192.0.2.248/24", "fe80::f8/64", name="eth1")
-    out = ssh.keyscan(interface, [ADDR4, ipaddress.IPv6Address("fe80::42")], "ed25519", timeout=10.0)
-    assert "192.0.2.40" in out
-    assert calls[0][0] == ["ssh-keyscan", "-T", "3", "-t", "ed25519", "-f", "-"]
-    assert calls[0][1] == "192.0.2.40\nfe80::42%eth1\n"
-
-    assert ssh.keyscan(interface, [], "ed25519", timeout=10.0) == ""
-    assert ssh.keyscan(interface, [ADDR4], "ed25519", timeout=0.5) == ""
-
-    monkeypatch.setattr(ssh, "MAX_KEYSCAN_OUTPUT_BYTES", 30)
-    truncated = ssh.keyscan(interface, [ADDR4], "ed25519", timeout=10.0)
-    assert truncated == "192.0.2.40 ssh-ed25519 AAAA\n"
-
-
-def test_run_round_trip_and_keyscan_resilience(monkeypatch: pytest.MonkeyPatch) -> None:
-    kex = build_kexinit_payload()
-    raw_ed = b"\x00\x00\x00\x0bssh-ed25519" + b"\x11" * 32
-    b64_ed = base64.b64encode(raw_ed).decode("ascii")
+def test_run_round_trip(monkeypatch: pytest.MonkeyPatch) -> None:
     interface = link("192.0.2.248/24", name="eth1")
-
+    kex = build_kexinit_payload()
     monkeypatch.setattr(
         ssh,
         "query",
         lambda iface, targets, *, timeout: [
-            (ADDR4, b"SSH-2.0-OpenSSH_9.9\r\n", kex),
-            (ipaddress.IPv4Address("192.0.2.42"), b"SSH-1.5-Legacy\r\n", None),
+            (ADDR4, ssh.RawReply(b"SSH-2.0-OpenSSH_9.9\r\n", kex, ED25519_BLOB)),
+            (ipaddress.IPv4Address("192.0.2.42"), ssh.RawReply(b"SSH-1.5-Legacy\r\n")),
         ],
     )
-    keyscan_targets: list[tuple[list[object], str]] = []
-
-    def fake_keyscan(iface: lan.Link, targets: list[object], key_type: str, *, timeout: float) -> str:
-        keyscan_targets.append((list(targets), key_type))
-        return f"192.0.2.40 ssh-ed25519 {b64_ed}\n"
-
-    monkeypatch.setattr(ssh, "keyscan", fake_keyscan)
     monkeypatch.setattr(
         neigh,
         "run",
-        lambda iface_name, *, timeout: '[{"dst": "192.0.2.40", "lladdr": "02:00:5e:00:00:28", "state": ["REACHABLE"]}]',
+        lambda iface_name, *, timeout: (
+            '[{"dst": "192.0.2.40", "lladdr": "02:00:5e:00:00:28", "state": ["REACHABLE"]},'
+            ' {"dst": "192.0.2.42", "lladdr": "02:00:5e:00:00:2a", "state": ["REACHABLE"]}]'
+        ),
     )
 
     raw = ssh.run(interface, [ADDR4, ipaddress.IPv4Address("192.0.2.42")], timeout=30.0)
-    # Only SSH-2.0 hosts are passed to ssh-keyscan.
-    assert keyscan_targets == [([ADDR4], "ed25519")]
-    [obs] = ssh.parse(raw, SEEN)
-    facts = dict(obs.facts)
-    assert obs.mac == "02:00:5e:00:00:28"
-    assert facts["banner"] == "SSH-2.0-OpenSSH_9.9"
-    assert facts["hostkey_ed25519"].startswith("SHA256:")
-
-    # Non-fatal ssh-keyscan timeout preserves Stage 1 banner/KEXINIT data.
-    def timeout_keyscan(iface: lan.Link, targets: list[object], key_type: str, *, timeout: float) -> str:
-        raise ToolError("ssh-keyscan timed out after 10s")
-
-    monkeypatch.setattr(ssh, "keyscan", timeout_keyscan)
-    raw_fallback = ssh.run(interface, [ADDR4], timeout=30.0)
-    [obs_fallback] = ssh.parse(raw_fallback, SEEN)
-    assert dict(obs_fallback.facts)["banner"] == "SSH-2.0-OpenSSH_9.9"
-    assert "hostkey_ed25519" not in dict(obs_fallback.facts)
-
-    # Missing ssh-keyscan binary surfaces as ToolError.
-    def missing_keyscan(iface: lan.Link, targets: list[object], key_type: str, *, timeout: float) -> str:
-        raise ToolError("ssh-keyscan not found")
-
-    monkeypatch.setattr(ssh, "keyscan", missing_keyscan)
-    with pytest.raises(ToolError, match="not found"):
-        ssh.run(interface, [ADDR4], timeout=30.0)
-
-
-def test_run_scans_each_host_for_one_key_type(monkeypatch: pytest.MonkeyPatch) -> None:
-    rsa_host = ipaddress.IPv4Address("192.0.2.43")
-    interface = link("192.0.2.248/24", name="eth1")
-    monkeypatch.setattr(
-        ssh,
-        "query",
-        lambda iface, targets, *, timeout: [
-            (ADDR4, b"SSH-2.0-OpenSSH_9.9\r\n", build_kexinit_payload(host_keys="rsa-sha2-512,ssh-ed25519")),
-            (rsa_host, b"SSH-2.0-dropbear\r\n", build_kexinit_payload(host_keys="rsa-sha2-256,ssh-rsa")),
-        ],
-    )
-    calls: list[tuple[list[object], str]] = []
-
-    def fake_keyscan(iface: lan.Link, targets: list[object], key_type: str, *, timeout: float) -> str:
-        calls.append((list(targets), key_type))
-        return ""
-
-    monkeypatch.setattr(ssh, "keyscan", fake_keyscan)
-    monkeypatch.setattr(neigh, "run", lambda iface_name, *, timeout: "[]")
-    ssh.run(interface, [ADDR4, rsa_host], timeout=30.0)
-    assert calls == [([ADDR4], "ed25519"), ([rsa_host], "rsa")]
+    by_mac = {obs.mac: dict(obs.facts) for obs in ssh.parse(raw, SEEN)}
+    assert by_mac["02:00:5e:00:00:28"]["banner"] == "SSH-2.0-OpenSSH_9.9"
+    assert by_mac["02:00:5e:00:00:28"]["hostkey_ed25519"] == fingerprint(ED25519_BLOB)
+    assert by_mac["02:00:5e:00:00:2a"] == {"banner": "SSH-1.5-Legacy"}

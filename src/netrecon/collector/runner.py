@@ -76,7 +76,7 @@ LOCKDOWND_TIMEOUT = 30.0
 # How long an active MLD general query and report capture may take.
 MLD_TIMEOUT = 30.0
 
-# How long SSH banner, KEXINIT and ssh-keyscan probes may take.
+# How long SSH banner, KEXINIT and host key probes may take.
 SSH_TIMEOUT = 60.0
 
 # Retry delay after a passive sniffer failure before exponential backoff.

@@ -2,11 +2,9 @@
 
 Connects to TCP port 22 on recently seen non-self LAN addresses (IPv4 and IPv6),
 reads the cleartext ``SSH-2.0-…`` identification banner and ``SSH_MSG_KEXINIT``
-packet, then runs ``ssh-keyscan`` only against addresses that answered with an
-SSH-2.0 banner to collect ``SHA256:…`` host key fingerprints.
-
-Never enters the authentication phase: no usernames, no ``none`` auth, and no
-failed-login log entries on the target.
+packet, then sends a key exchange init and reads the server's reply, which
+carries its host key. Disconnects before ``SSH_MSG_NEWKEYS``: one connection
+per address, never reaching authentication, so no failed-login log entries.
 """
 
 import base64
@@ -17,16 +15,19 @@ import hashlib
 import ipaddress
 import json
 import logging
+import os
 import socket
 import struct
 import time
 from collections.abc import Mapping, Sequence
 from datetime import datetime
 
+from cryptography.hazmat.primitives.asymmetric import ec, x25519
+from cryptography.hazmat.primitives.serialization import Encoding, PublicFormat
+
 from netrecon.collector import lan
 from netrecon.collector.ingest import Observation
 from netrecon.collector.sources import neigh
-from netrecon.collector.tools import ToolError, run_tool
 from netrecon.inventory.addresses import IPAddress
 
 logger = logging.getLogger(__name__)
@@ -37,28 +38,67 @@ SSH_PORT = 22
 CLIENT_BANNER = b"SSH-2.0-netrecon\r\n"
 
 # RFC 4253 message numbers encountered before authentication.
+SSH_MSG_DISCONNECT = 1
 SSH_MSG_IGNORE = 2
 SSH_MSG_DEBUG = 4
 SSH_MSG_KEXINIT = 20
+# Key exchange messages (RFC 4253 §8, RFC 4419, RFC 5656, RFC 8731).
+SSH_MSG_KEXDH_INIT = 30  # also SSH_MSG_KEX_ECDH_INIT
+SSH_MSG_KEXDH_REPLY = 31  # also SSH_MSG_KEX_ECDH_REPLY and SSH_MSG_KEX_DH_GEX_GROUP
+SSH_MSG_KEX_DH_GEX_INIT = 32
+SSH_MSG_KEX_DH_GEX_REPLY = 33
+SSH_MSG_KEX_DH_GEX_REQUEST = 34
+
+# Key exchange methods we can run as far as the server's reply, most preferred
+# first. The first one the server also offers is used.
+KEX_ALGORITHMS = (
+    "curve25519-sha256",
+    "curve25519-sha256@libssh.org",
+    "ecdh-sha2-nistp256",
+    "ecdh-sha2-nistp384",
+    "ecdh-sha2-nistp521",
+    "diffie-hellman-group-exchange-sha256",
+    "diffie-hellman-group16-sha512",
+    "diffie-hellman-group18-sha512",
+    "diffie-hellman-group14-sha256",
+    "diffie-hellman-group14-sha1",
+    "diffie-hellman-group-exchange-sha1",
+    "diffie-hellman-group1-sha1",
+)
+# Host key algorithms, most preferred first. The signature is never checked,
+# so any type will do.
+HOST_KEY_ALGORITHMS = (
+    "ssh-ed25519",
+    "ecdsa-sha2-nistp256",
+    "ecdsa-sha2-nistp384",
+    "ecdsa-sha2-nistp521",
+    "rsa-sha2-512",
+    "rsa-sha2-256",
+    "ssh-rsa",
+    "ssh-dss",
+)
+_ECDH_CURVES: dict[str, ec.EllipticCurve] = {
+    "ecdh-sha2-nistp256": ec.SECP256R1(),
+    "ecdh-sha2-nistp384": ec.SECP384R1(),
+    "ecdh-sha2-nistp521": ec.SECP521R1(),
+}
+# RFC 4419 group exchange: minimum, preferred and maximum modulus bits.
+_GEX_BITS = (1024, 2048, 8192)
 
 # Operational bounds.
 MAX_TARGETS = 256
 MAX_WORKERS = 32
-HOST_TIMEOUT = 3.0
+HOST_TIMEOUT = 5.0
 MAX_PRE_BANNER_LINES = 32
 MAX_BANNER_LINE_BYTES = 255
 MAX_BANNER_BYTES = 4096
 MAX_PACKET_BYTES = 35000
 MAX_HOST_BYTES = 64 * 1024
 MAX_SKIPPED_PACKETS = 8
-MAX_KEYSCAN_OUTPUT_BYTES = 512 * 1024
+MAX_HOST_KEY_BYTES = 16 * 1024
 _MAX_FACT_VALUE_CHARS = 2048
-_PROBE_WINDOW = 25.0
-_KEYSCAN_WINDOW = 25.0
+_PROBE_WINDOW = 50.0
 _NEIGH_RESERVE = 5.0
-# ssh-keyscan opens one connection per key type, so each host is scanned for
-# one type only: the first of these its KEXINIT offers.
-_KEYSCAN_TYPES = ("ed25519", "ecdsa", "rsa")
 
 
 class ProtocolError(Exception):
@@ -206,70 +246,125 @@ def normalize_key_type(raw_type: str) -> str | None:
     return None
 
 
-def preferred_key_type(kex: KexInit | None) -> str:
-    """The ``ssh-keyscan -t`` type to scan for: the first of ``_KEYSCAN_TYPES``
-    the server offers, or ed25519 if it offers none or sent no KEXINIT."""
-    offered: set[str] = set()
-    if kex is not None:
-        for algorithm in kex.server_host_key_algorithms.split(","):
-            if algorithm == "ssh-ed25519":
-                offered.add("ed25519")
-            elif algorithm.startswith("ecdsa-sha2-") and "-cert-" not in algorithm:
-                offered.add("ecdsa")
-            elif algorithm in ("rsa-sha2-512", "rsa-sha2-256", "ssh-rsa"):
-                offered.add("rsa")
-    return next((key_type for key_type in _KEYSCAN_TYPES if key_type in offered), _KEYSCAN_TYPES[0])
-
-
-def _parse_keyscan_host(token: str) -> IPAddress | None:
-    host = token.strip()
-    if host.startswith("["):
-        end = host.find("]")
-        if end == -1:
-            return None
-        host = host[1:end]
-    elif host.count(":") == 1:
-        host = host.split(":", 1)[0]
-    host = host.split("%", 1)[0]
-    try:
-        return ipaddress.ip_address(host)
-    except ValueError:
+def host_key(blob: bytes) -> HostKey | None:
+    """The ``SHA256:…`` fingerprint of an RFC 4253 §6.6 public key blob."""
+    if not blob or len(blob) > MAX_HOST_KEY_BYTES:
         return None
+    try:
+        raw_type, _offset = _read_string(blob, 0)
+        key_type = normalize_key_type(raw_type.decode("ascii"))
+    except ProtocolError, UnicodeDecodeError:
+        return None
+    if key_type is None:
+        return None
+    digest = hashlib.sha256(blob).digest()
+    return HostKey(key_type=key_type, fingerprint="SHA256:" + base64.b64encode(digest).decode("ascii").rstrip("="))
 
 
-def parse_keyscan(text: str) -> dict[IPAddress, list[HostKey]]:
-    """Parse ``ssh-keyscan`` standard output into ``SHA256:…`` fingerprints per IP."""
-    keys_by_ip: dict[IPAddress, list[HostKey]] = {}
-    seen: dict[IPAddress, set[HostKey]] = {}
-    for line in text.splitlines():
-        stripped = line.strip()
-        if not stripped or stripped.startswith("#"):
-            continue
-        parts = stripped.split()
-        if len(parts) < 3:
-            logger.warning("ssh: skipping malformed keyscan line %r", stripped)
-            continue
-        address = _parse_keyscan_host(parts[0])
-        key_type = normalize_key_type(parts[1])
-        if address is None or key_type is None:
-            logger.warning("ssh: skipping unsupported keyscan line %r", stripped)
-            continue
-        try:
-            raw_key = base64.b64decode(parts[2], validate=True)
-        except binascii.Error, ValueError:
-            logger.warning("ssh: skipping invalid base64 key for %s", address)
-            continue
-        if not raw_key:
-            logger.warning("ssh: skipping empty key for %s", address)
-            continue
-        digest = hashlib.sha256(raw_key).digest()
-        fingerprint = "SHA256:" + base64.b64encode(digest).decode("ascii").rstrip("=")
-        host_key = HostKey(key_type=key_type, fingerprint=fingerprint)
-        ip_seen = seen.setdefault(address, set())
-        if host_key not in ip_seen:
-            ip_seen.add(host_key)
-            keys_by_ip.setdefault(address, []).append(host_key)
-    return keys_by_ip
+def _read_string(data: bytes, offset: int) -> tuple[bytes, int]:
+    if offset + 4 > len(data):
+        raise ProtocolError("truncated string")
+    (length,) = struct.unpack(">I", data[offset : offset + 4])
+    start = offset + 4
+    if start + length > len(data):
+        raise ProtocolError("truncated string")
+    return data[start : start + length], start + length
+
+
+def _string(data: bytes) -> bytes:
+    return struct.pack(">I", len(data)) + data
+
+
+def _name_list(names: Sequence[str]) -> bytes:
+    return _string(",".join(names).encode("ascii"))
+
+
+def _mpint(value: int) -> bytes:
+    return _string(value.to_bytes(value.bit_length() // 8 + 1, "big") if value else b"")
+
+
+def choose_algorithms(server: KexInit) -> tuple[str, str] | None:
+    """The key exchange and host key algorithms to use with ``server``, or
+    ``None`` if it offers none we can use."""
+    offered_kex = server.kex_algorithms.split(",")
+    offered_host_keys = server.server_host_key_algorithms.split(",")
+    kex = next((name for name in KEX_ALGORITHMS if name in offered_kex), None)
+    host_key_algorithm = next((name for name in HOST_KEY_ALGORITHMS if name in offered_host_keys), None)
+    if kex is None or host_key_algorithm is None:
+        return None
+    return kex, host_key_algorithm
+
+
+def build_kexinit(kex: str, host_key_algorithm: str, server: KexInit, cookie: bytes) -> bytes:
+    """Our ``SSH_MSG_KEXINIT`` payload: the chosen methods, and the server's
+    own cipher, MAC and compression lists so that negotiation can't fail."""
+    return (
+        bytes([SSH_MSG_KEXINIT])
+        + cookie
+        + _name_list([kex])
+        + _name_list([host_key_algorithm])
+        + _string(server.encryption_c2s.encode("ascii"))
+        + _string(server.encryption_s2c.encode("ascii"))
+        + _string(server.mac_c2s.encode("ascii"))
+        + _string(server.mac_s2c.encode("ascii"))
+        + _string(server.compression_c2s.encode("ascii"))
+        + _string(server.compression_s2c.encode("ascii"))
+        + _string(b"")
+        + _string(b"")
+        + b"\x00"
+        + struct.pack(">I", 0)
+    )
+
+
+def frame_packet(payload: bytes) -> bytes:
+    """Wrap ``payload`` in an unencrypted RFC 4253 §6 binary packet."""
+    padding = 8 - (5 + len(payload)) % 8
+    if padding < 4:
+        padding += 8
+    return struct.pack(">IB", 1 + len(payload) + padding, padding) + payload + bytes(padding)
+
+
+def ecdh_public_key(kex: str) -> bytes:
+    """A fresh ephemeral public key for ``kex``, a curve25519 or ECDH method."""
+    if kex.startswith("curve25519-"):
+        return x25519.X25519PrivateKey.generate().public_key().public_bytes_raw()
+    key = ec.generate_private_key(_ECDH_CURVES[kex])
+    return key.public_key().public_bytes(Encoding.X962, PublicFormat.UncompressedPoint)
+
+
+def dh_public_value() -> int:
+    """A Diffie-Hellman public value ``e`` for any of the offered groups.
+
+    The shared secret is never derived, so ``e`` needn't be ``g^x mod p``; it
+    only has to pass the server's checks: ``1 < e < p - 1`` (every group's
+    ``p`` is at least 1024 bits) and enough bits set.
+    """
+    return int.from_bytes(os.urandom(32), "big") | (1 << 255) | 1
+
+
+def reply_host_key(payload: bytes, expected_type: int) -> bytes | None:
+    """The host key blob ``K_S`` from a key exchange reply payload."""
+    if not payload or payload[0] != expected_type:
+        return None
+    try:
+        blob, _offset = _read_string(payload, 1)
+    except ProtocolError:
+        return None
+    return blob if 0 < len(blob) <= MAX_HOST_KEY_BYTES else None
+
+
+def parse_gex_group(payload: bytes) -> int | None:
+    """The modulus ``p`` from ``SSH_MSG_KEX_DH_GEX_GROUP``, if within bounds."""
+    if not payload or payload[0] != SSH_MSG_KEXDH_REPLY:
+        return None
+    try:
+        raw_p, _offset = _read_string(payload, 1)
+    except ProtocolError:
+        return None
+    modulus = int.from_bytes(raw_p, "big")
+    if not _GEX_BITS[0] <= modulus.bit_length() <= _GEX_BITS[2]:
+        return None
+    return modulus
 
 
 def response_facts(response: SshResponse) -> tuple[tuple[str, str], ...]:
@@ -363,13 +458,11 @@ def parse(text: str, seen: datetime, known: Mapping[IPAddress, str] | None = Non
         logger.warning("ssh: output is not a JSON object")
         return []
     raw_replies = payload.get("replies", [])
-    raw_keyscan = payload.get("keyscan", "")
     raw_neighbours = payload.get("neighbours", [])
-    if not isinstance(raw_replies, list) or not isinstance(raw_keyscan, str) or not isinstance(raw_neighbours, list):
+    if not isinstance(raw_replies, list) or not isinstance(raw_neighbours, list):
         logger.warning("ssh: malformed output")
         return []
 
-    host_keys_by_ip = parse_keyscan(raw_keyscan)
     responses: list[SshResponse] = []
     for entry in raw_replies:
         if not isinstance(entry, dict):
@@ -377,6 +470,7 @@ def parse(text: str, seen: datetime, known: Mapping[IPAddress, str] | None = Non
         address = _parse_ip(entry.get("address"))
         raw_banner = _b64(entry.get("banner"))
         raw_kexinit = _b64(entry.get("kexinit")) if entry.get("kexinit") is not None else None
+        raw_host_key = _b64(entry.get("hostkey")) if entry.get("hostkey") is not None else None
         if address is None or raw_banner is None:
             logger.warning("ssh: skipping malformed reply %r", entry)
             continue
@@ -384,7 +478,8 @@ def parse(text: str, seen: datetime, known: Mapping[IPAddress, str] | None = Non
         if banner is None:
             continue
         kexinit = parse_kexinit(raw_kexinit) if raw_kexinit is not None else None
-        host_keys = tuple(host_keys_by_ip.get(address, ()))
+        key = host_key(raw_host_key) if raw_host_key is not None else None
+        host_keys = (key,) if key is not None else ()
         responses.append(SshResponse(address=address, banner=banner, kexinit=kexinit, host_keys=host_keys))
 
     neighbours = neigh.parse(json.dumps(raw_neighbours), seen)
@@ -423,46 +518,82 @@ def _read_banner(sock: socket.socket, deadline: float) -> tuple[bytes, bytes, in
     return bytes(buf), b"", len(buf)
 
 
-def _read_kexinit(sock: socket.socket, leftover: bytes, bytes_read: int, deadline: float) -> bytes | None:
-    """Read cleartext binary packets until ``SSH_MSG_KEXINIT`` (type 20)."""
-    buf = bytearray(leftover)
-    skipped = 0
-    while skipped <= MAX_SKIPPED_PACKETS:
-        while len(buf) < 4:
-            if bytes_read >= MAX_HOST_BYTES:
+class _PacketReader:
+    """Reads unencrypted binary packets from ``sock``, within ``deadline``
+    and the per-host byte cap."""
+
+    def __init__(self, sock: socket.socket, leftover: bytes, bytes_read: int, deadline: float) -> None:
+        self._sock = sock
+        self._buf = bytearray(leftover)
+        self._bytes_read = bytes_read
+        self._deadline = deadline
+        self._skipped = 0
+
+    def _fill(self, size: int) -> None:
+        while len(self._buf) < size:
+            if self._bytes_read >= MAX_HOST_BYTES:
                 raise ProtocolError("exceeded byte cap")
-            chunk = _recv_chunk(sock, min(4096, MAX_HOST_BYTES - bytes_read), deadline)
+            chunk = _recv_chunk(
+                self._sock, min(4096, size - len(self._buf), MAX_HOST_BYTES - self._bytes_read), self._deadline
+            )
             if not chunk:
-                return None
-            bytes_read += len(chunk)
-            buf.extend(chunk)
-        (packet_length,) = struct.unpack(">I", buf[:4])
-        if packet_length < 6 or packet_length > MAX_PACKET_BYTES:
-            raise ProtocolError(f"packet length {packet_length}")
-        needed = 4 + packet_length
-        while len(buf) < needed:
-            if bytes_read >= MAX_HOST_BYTES:
-                raise ProtocolError("exceeded byte cap")
-            chunk = _recv_chunk(sock, min(needed - len(buf), MAX_HOST_BYTES - bytes_read), deadline)
-            if not chunk:
-                return None
-            bytes_read += len(chunk)
-            buf.extend(chunk)
-        extracted = extract_packet_payload(bytes(buf))
-        if extracted is None:
-            raise ProtocolError("invalid packet framing")
-        payload, rest = extracted
-        buf = bytearray(rest)
-        if not payload:
-            raise ProtocolError("empty payload")
-        msg_type = payload[0]
-        if msg_type == SSH_MSG_KEXINIT:
-            return payload
-        if msg_type in (SSH_MSG_IGNORE, SSH_MSG_DEBUG):
-            skipped += 1
-            continue
+                raise ProtocolError("connection closed")
+            self._bytes_read += len(chunk)
+            self._buf.extend(chunk)
+
+    def packet(self) -> bytes:
+        """The next payload, skipping ``SSH_MSG_IGNORE`` and ``SSH_MSG_DEBUG``."""
+        while True:
+            self._fill(4)
+            (packet_length,) = struct.unpack(">I", self._buf[:4])
+            if packet_length < 6 or packet_length > MAX_PACKET_BYTES:
+                raise ProtocolError(f"packet length {packet_length}")
+            self._fill(4 + packet_length)
+            extracted = extract_packet_payload(bytes(self._buf))
+            if extracted is None:
+                raise ProtocolError("invalid packet framing")
+            payload, rest = extracted
+            self._buf = bytearray(rest)
+            if not payload:
+                raise ProtocolError("empty payload")
+            if payload[0] == SSH_MSG_DISCONNECT:
+                raise ProtocolError("disconnected")
+            if payload[0] not in (SSH_MSG_IGNORE, SSH_MSG_DEBUG):
+                return payload
+            self._skipped += 1
+            if self._skipped > MAX_SKIPPED_PACKETS:
+                raise ProtocolError("too many skipped packets")
+
+
+def _send(sock: socket.socket, data: bytes, deadline: float) -> None:
+    remaining = deadline - time.monotonic()
+    if remaining <= 0:
+        raise TimeoutError("timed out")
+    sock.settimeout(remaining)
+    sock.sendall(data)
+
+
+def _exchange(sock: socket.socket, reader: _PacketReader, server: KexInit, deadline: float) -> bytes | None:
+    """Run the key exchange up to the server's reply and return its host key
+    blob. Stops before ``SSH_MSG_NEWKEYS``, so no keys are ever derived."""
+    chosen = choose_algorithms(server)
+    if chosen is None:
         return None
-    return None
+    kex, host_key_algorithm = chosen
+    _send(sock, frame_packet(build_kexinit(kex, host_key_algorithm, server, os.urandom(16))), deadline)
+    if kex.startswith("diffie-hellman-group-exchange-"):
+        request = bytes([SSH_MSG_KEX_DH_GEX_REQUEST]) + struct.pack(">III", *_GEX_BITS)
+        _send(sock, frame_packet(request), deadline)
+        if parse_gex_group(reader.packet()) is None:
+            raise ProtocolError("invalid group")
+        _send(sock, frame_packet(bytes([SSH_MSG_KEX_DH_GEX_INIT]) + _mpint(dh_public_value())), deadline)
+        return reply_host_key(reader.packet(), SSH_MSG_KEX_DH_GEX_REPLY)
+    if kex.startswith("diffie-hellman-"):
+        init = bytes([SSH_MSG_KEXDH_INIT]) + _mpint(dh_public_value())
+    else:
+        init = bytes([SSH_MSG_KEXDH_INIT]) + _string(ecdh_public_key(kex))
+    _send(sock, frame_packet(init), deadline)
+    return reply_host_key(reader.packet(), SSH_MSG_KEXDH_REPLY)
 
 
 def _connect(
@@ -486,15 +617,24 @@ def _connect(
     return sock
 
 
+@dataclasses.dataclass(frozen=True)
+class RawReply:
+    """What one host sent: banner bytes, ``SSH_MSG_KEXINIT`` payload and host key blob."""
+
+    banner: bytes
+    kexinit: bytes | None = None
+    host_key: bytes | None = None
+
+
 def probe(
     address: IPAddress,
     deadline: float,
     *,
     source_v4: ipaddress.IPv4Address | None = None,
     ifindex: int = 0,
-) -> tuple[bytes, bytes | None] | None:
+) -> RawReply | None:
     """Connect to TCP port 22 on ``address``, read the SSH banner, and for
-    SSH-2.0 peers read ``SSH_MSG_KEXINIT``. Closes immediately after."""
+    SSH-2.0 peers read ``SSH_MSG_KEXINIT`` and the host key. Closes immediately after."""
     host_deadline = min(deadline, time.monotonic() + HOST_TIMEOUT)
     remaining = host_deadline - time.monotonic()
     if remaining <= 0:
@@ -506,17 +646,22 @@ def probe(
             if banner is None:
                 return None
             if not is_ssh2_banner(banner):
-                return banner_bytes, None
+                return RawReply(banner_bytes)
             kexinit_payload: bytes | None = None
+            host_key_blob: bytes | None = None
             try:
-                send_remaining = host_deadline - time.monotonic()
-                if send_remaining > 0:
-                    sock.settimeout(send_remaining)
-                    sock.sendall(CLIENT_BANNER)
-                    kexinit_payload = _read_kexinit(sock, leftover, bytes_read, host_deadline)
+                _send(sock, CLIENT_BANNER, host_deadline)
+                reader = _PacketReader(sock, leftover, bytes_read, host_deadline)
+                payload = reader.packet()
+                if payload[0] != SSH_MSG_KEXINIT:
+                    return RawReply(banner_bytes)
+                kexinit_payload = payload
+                server = parse_kexinit(payload)
+                if server is not None:
+                    host_key_blob = _exchange(sock, reader, server, host_deadline)
             except (OSError, ProtocolError) as error:
-                logger.debug("ssh: KEXINIT %s: %s", address, error)
-            return banner_bytes, kexinit_payload
+                logger.debug("ssh: %s: key exchange: %s", address, error)
+            return RawReply(banner_bytes, kexinit_payload, host_key_blob)
     except (OSError, ProtocolError) as error:
         logger.debug("ssh: %s: %s", address, error)
         return None
@@ -557,7 +702,7 @@ def query(
     targets: Sequence[IPAddress],
     *,
     timeout: float = _PROBE_WINDOW,
-) -> list[tuple[IPAddress, bytes, bytes | None]]:
+) -> list[tuple[IPAddress, RawReply]]:
     """Probe ``targets`` on ``interface`` concurrently, all within ``timeout`` seconds."""
     filtered = _filter_targets(interface, targets)
     if not filtered:
@@ -574,7 +719,7 @@ def query(
                 return []
 
     deadline = time.monotonic() + timeout
-    results: list[tuple[IPAddress, bytes, bytes | None]] = []
+    results: list[tuple[IPAddress, RawReply]] = []
     # Every probe ends by ``deadline``, so the pool's shutdown can't outlast it.
     with concurrent.futures.ThreadPoolExecutor(max_workers=MAX_WORKERS, thread_name_prefix="ssh") as pool:
         futures = {
@@ -583,46 +728,12 @@ def query(
         for future, target in futures.items():
             reply = future.result()
             if reply is not None:
-                results.append((target, *reply))
+                results.append((target, reply))
     return results
 
 
-def _truncate_lines(text: str, max_bytes: int) -> str:
-    encoded = text.encode("utf-8", errors="ignore")
-    if len(encoded) <= max_bytes:
-        return text
-    cut = encoded[:max_bytes].rfind(b"\n")
-    if cut == -1:
-        return ""
-    return encoded[: cut + 1].decode("utf-8", errors="ignore")
-
-
-def keyscan(
-    interface: lan.Link,
-    targets: Sequence[IPAddress],
-    key_type: str,
-    *,
-    timeout: float = _KEYSCAN_WINDOW,
-) -> str:
-    """Run ``ssh-keyscan -t key_type`` for ``targets`` (confirmed SSH-2.0
-    hosts) within ``timeout``."""
-    if not targets or timeout <= 1.0:
-        return ""
-    lines = [
-        f"{addr}%{interface.name}" if isinstance(addr, ipaddress.IPv6Address) and addr.is_link_local else str(addr)
-        for addr in targets
-    ]
-    per_host = max(1, min(int(HOST_TIMEOUT), int(timeout)))
-    output = run_tool(
-        ["ssh-keyscan", "-T", str(per_host), "-t", key_type, "-f", "-"],
-        timeout=timeout,
-        ok_returncodes=(0, 1),
-        input="\n".join(lines) + "\n",
-    )
-    if len(output.encode("utf-8", errors="ignore")) > MAX_KEYSCAN_OUTPUT_BYTES:
-        logger.warning("ssh: truncating ssh-keyscan output to %d bytes", MAX_KEYSCAN_OUTPUT_BYTES)
-        output = _truncate_lines(output, MAX_KEYSCAN_OUTPUT_BYTES)
-    return output
+def _b64_or_none(data: bytes | None) -> str | None:
+    return base64.b64encode(data).decode("ascii") if data is not None else None
 
 
 def _remaining(deadline: float, reserve: float = 0.0) -> float:
@@ -635,45 +746,22 @@ def run(
     *,
     timeout: float = 60.0,
 ) -> str:
-    """Probe ``targets`` for SSH banners and KEXINIT, run ``ssh-keyscan`` on
-    confirmed SSH-2.0 hosts, read the neighbour table, and return all as JSON."""
+    """Probe ``targets`` for SSH banners, KEXINIT and host keys, read the
+    neighbour table, and return all as JSON."""
     deadline = time.monotonic() + timeout
     probe_budget = min(_PROBE_WINDOW, _remaining(deadline, _NEIGH_RESERVE))
     replies = query(interface, targets, timeout=probe_budget) if probe_budget > 0 else []
-
-    targets_by_type: dict[str, list[IPAddress]] = {}
-    for address, raw_banner, raw_kex in replies:
-        banner = parse_banner(raw_banner)
-        if banner is not None and is_ssh2_banner(banner):
-            kex = parse_kexinit(raw_kex) if raw_kex is not None else None
-            targets_by_type.setdefault(preferred_key_type(kex), []).append(address)
-
-    keyscan_outputs: list[str] = []
-    keyscan_deadline = time.monotonic() + min(_KEYSCAN_WINDOW, _remaining(deadline, _NEIGH_RESERVE))
-    for key_type in _KEYSCAN_TYPES:
-        type_targets = targets_by_type.get(key_type)
-        keyscan_budget = _remaining(keyscan_deadline)
-        if not type_targets or keyscan_budget <= 1.0:
-            continue
-        try:
-            keyscan_outputs.append(keyscan(interface, type_targets, key_type, timeout=keyscan_budget))
-        except ToolError as error:
-            if "not found" in str(error):
-                raise
-            logger.warning("ssh: ssh-keyscan -t %s: %s", key_type, error)
-    keyscan_output = "".join(keyscan_outputs)
-
     neigh_raw = neigh.run(interface.name, timeout=max(1.0, _remaining(deadline)))
     payload = {
         "replies": [
             {
                 "address": str(address),
-                "banner": base64.b64encode(raw_banner).decode("ascii"),
-                "kexinit": base64.b64encode(raw_kex).decode("ascii") if raw_kex is not None else None,
+                "banner": _b64_or_none(reply.banner),
+                "kexinit": _b64_or_none(reply.kexinit),
+                "hostkey": _b64_or_none(reply.host_key),
             }
-            for address, raw_banner, raw_kex in replies
+            for address, reply in replies
         ],
-        "keyscan": keyscan_output,
         "neighbours": json.loads(neigh_raw) if neigh_raw.strip() else [],
     }
     return json.dumps(payload, indent=2) + "\n"
