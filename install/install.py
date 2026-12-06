@@ -1195,13 +1195,16 @@ def check(args: argparse.Namespace, system: System, paths: Paths, env_file: Path
     if values is None:
         raise InstallError(f"not installed ({env_file} not found)")
     deadline = system.now() + args.wait
+    last = ""
     while True:
         results = health_checks(system, paths, env_file, values)
         statuses = {result.status for result in results}
         if PENDING not in statuses or FAILED in statuses or system.now() >= deadline:
             break
-        waiting = ", ".join(result.name for result in results if result.status == PENDING)
-        system.say(f"Waiting for: {waiting}")
+        waiting = "; ".join(f"{result.name} ({result.detail})" for result in results if result.status == PENDING)
+        if waiting != last:
+            system.say(f"Waiting: {waiting}")
+            last = waiting
         system.sleep(CHECK_POLL)
     for result in results:
         system.say(f"{result.status.upper():8} {result.name}: {result.detail}")

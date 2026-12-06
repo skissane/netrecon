@@ -52,7 +52,11 @@ services:
       test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/healthz/')"]
       interval: 60s
       timeout: 10s
-      start_period: 20s
+      # While starting, check every few seconds, so it's healthy (and
+      # install.py --check stops waiting) soon after it answers rather than a
+      # whole interval later.
+      start_period: 60s
+      start_interval: 2s
     depends_on:
       migrate:
         condition: service_completed_successfully

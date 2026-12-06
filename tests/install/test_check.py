@@ -177,7 +177,10 @@ def test_check_waits_for_pending_checks() -> None:
     system = CheckSystem(containers=[starting, HEALTHY], app=[APP_PENDING, APP_PENDING, APP_OK])
     status, stdout, stderr = run_check(system)
     assert status == 0, stderr
-    assert stdout.splitlines()[:2] == ["Waiting for: Containers, Source arp-scan", "Waiting for: Source arp-scan"]
+    assert stdout.splitlines()[:2] == [
+        "Waiting: Containers (migrate running; web starting); Source arp-scan (Hasn't run yet)",
+        "Waiting: Source arp-scan (Hasn't run yet)",
+    ]
     assert system.clock == 2 * install.CHECK_POLL
 
 
@@ -185,6 +188,7 @@ def test_check_gives_up_waiting() -> None:
     system = CheckSystem(app=[APP_PENDING])
     status, stdout, stderr = run_check(system, "--wait", "40")
     assert status == 1
+    assert stdout.count("Waiting:") == 1
     assert "PENDING  Source arp-scan: Hasn't run yet" in stdout
     assert stderr == "install.py: error: 1 of 7 checks failed\n"
     assert system.clock == 45
