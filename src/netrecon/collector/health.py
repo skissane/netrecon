@@ -36,6 +36,7 @@ from netrecon.collector.sources import (
     rdns,
     ssdp,
     ssh,
+    tuya,
     wsd,
 )
 from netrecon.core.management.commands.ensure_superuser import DEFAULT_USERNAME
@@ -88,6 +89,7 @@ def sources() -> list[Source]:
         Source(lockdownd.SOURCE, settings.NETRECON_LOCKDOWND_INTERVAL, timedelta(seconds=runner.LOCKDOWND_TIMEOUT)),
         Source(mld.SOURCE, settings.NETRECON_MLD_INTERVAL, timedelta(seconds=runner.MLD_TIMEOUT)),
         Source(ssh.SOURCE, settings.NETRECON_SSH_INTERVAL, timedelta(seconds=runner.SSH_TIMEOUT)),
+        Source(tuya.SOURCE, settings.NETRECON_TUYA_INTERVAL, timedelta(seconds=runner.TUYA_TIMEOUT)),
     ]
     if settings.NETRECON_PASSIVE_ENABLED:
         result.append(

@@ -208,7 +208,7 @@ def split_interface(
 def suggest_merges() -> list[MergeSuggestion]:
     """Suggest groups of non-ignored devices that share a normalised
     ``hostname`` fact (from mDNS, WSD, NetBIOS or reverse DNS), a lockdownd
-    device name, or an SSH host key fingerprint."""
+    device name, an SSH host key fingerprint, or a Tuya device ID."""
     rows = (
         Fact.objects.filter(Q(key="hostname") | Q(key="friendly_name", source="lockdownd"))
         .filter(interface__device__ignored=False)
@@ -241,6 +241,19 @@ def suggest_merges() -> list[MergeSuggestion]:
         if fingerprint not in hostkey_priority or priority < hostkey_priority[fingerprint]:
             hostkey_priority[fingerprint] = priority
 
+    tuya_rows = (
+        Fact.objects.filter(source="tuya", key="device_id", interface__device__ignored=False)
+        .exclude(value="")
+        .values_list("value", "interface__device_id")
+        .distinct()
+    )
+    by_tuya_id: dict[str, set[int]] = defaultdict(set)
+    for raw_value, device_id in tuya_rows:
+        tuya_id = raw_value.strip()
+        if not tuya_id:
+            continue
+        by_tuya_id[tuya_id].add(device_id)
+
     candidate_groups: list[tuple[str, frozenset[int]]] = []
     seen_sets: set[frozenset[int]] = set()
     for hostname in sorted(by_hostname):
@@ -254,6 +267,12 @@ def suggest_merges() -> list[MergeSuggestion]:
         if len(ids) >= 2 and ids not in seen_sets:
             seen_sets.add(ids)
             candidate_groups.append((f"SSH host key {fingerprint}", ids))
+
+    for tuya_id in sorted(by_tuya_id):
+        ids = frozenset(by_tuya_id[tuya_id])
+        if len(ids) >= 2 and ids not in seen_sets:
+            seen_sets.add(ids)
+            candidate_groups.append((f"Tuya device {tuya_id}", ids))
 
     if not candidate_groups:
         return []

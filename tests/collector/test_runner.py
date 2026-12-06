@@ -26,6 +26,7 @@ from netrecon.collector.sources import (
     rdns,
     ssdp,
     ssh,
+    tuya,
     wsd,
 )
 from netrecon.collector.tools import ToolError
@@ -92,6 +93,7 @@ def test_run_schedules_the_jobs(monkeypatch: pytest.MonkeyPatch, settings: Setti
         "lockdownd",
         "mld",
         "ssh",
+        "tuya",
         "passive",
     ]
 
@@ -145,6 +147,8 @@ def lan_found(monkeypatch: pytest.MonkeyPatch, settings: Settings) -> None:
     monkeypatch.setattr(mld, "run", lambda interface, *, timeout, stop=None: "")
     # SSH finds nothing, unless a test says otherwise.
     monkeypatch.setattr(ssh, "run", lambda interface, targets, *, timeout: "")
+    # Tuya finds nothing, unless a test says otherwise.
+    monkeypatch.setattr(tuya, "run", lambda interface, targets, *, timeout: "")
 
 
 @pytest.mark.django_db
@@ -1233,3 +1237,83 @@ def test_ssh_job_fails_without_lan_interface(monkeypatch: pytest.MonkeyPatch, se
 
     monkeypatch.setattr(lan, "detect_lan_interface", not_found)
     assert not runner.ssh_job().run(30)
+
+
+@pytest.mark.django_db
+@pytest.mark.usefixtures("lan_found")
+def test_tuya_job(monkeypatch: pytest.MonkeyPatch, settings: Settings) -> None:
+    settings.NETRECON_TUYA_INTERVAL = timedelta(seconds=1200)
+    settings.NETRECON_HOST_IPS = frozenset({ipaddress.ip_address("192.0.2.10")})
+    now = timezone.now()
+    ingest.ingest(
+        [
+            ingest.Observation(
+                mac="02:00:5e:00:00:32",
+                source="arp-scan",
+                seen=now - timedelta(minutes=1),
+                address=ipaddress.ip_address("192.0.2.50"),
+            ),
+            ingest.Observation(
+                mac="02:00:5e:00:00:01",
+                source="arp-scan",
+                seen=now - timedelta(minutes=1),
+                address=ipaddress.ip_address("192.0.2.11"),
+            ),
+            ingest.Observation(
+                mac="02:00:5e:00:00:34",
+                source="arp-scan",
+                seen=now - timedelta(minutes=1),
+                address=ipaddress.ip_address("192.0.2.10"),
+            ),
+        ],
+        gap=timedelta(minutes=1),
+        self_macs={"02:00:5e:00:00:01"},
+    )
+
+    raw = read_fixture("tuya.json")
+    calls: list[tuple[str, list[ipaddress.IPv4Address], float]] = []
+
+    def fake_run(interface: lan.Link, targets: list[ipaddress.IPv4Address], *, timeout: float) -> str:
+        calls.append((interface.name, list(targets), timeout))
+        return raw
+
+    monkeypatch.setattr(tuya, "run", fake_run)
+    job = runner.tuya_job()
+    assert (job.name, job.interval, job.timeout) == ("tuya", 1200, runner.TUYA_TIMEOUT)
+    assert job.run(15)
+    assert calls == [("eth1", [ipaddress.IPv4Address("192.0.2.50")], 15)]
+
+    scan = ScanRun.objects.get()
+    assert (scan.source, scan.status, scan.observation_count, scan.new_interface_count) == ("tuya", "ok", 2, 1)
+    assert scan.get_raw_output() == raw
+    assert list(
+        Fact.objects.filter(interface__mac="02:00:5e:00:00:33", source="tuya")
+        .order_by("key")
+        .values_list("key", "value")
+    ) == [
+        ("discovery_method", "probe"),
+        ("framing", "6699"),
+        ("protocol_version", "3.5"),
+    ]
+
+
+@pytest.mark.django_db
+@pytest.mark.usefixtures("lan_found")
+def test_tuya_job_fails_when_its_source_does(monkeypatch: pytest.MonkeyPatch) -> None:
+    def fail(interface: lan.Link, targets: list[ipaddress.IPv4Address], *, timeout: float) -> str:
+        raise OSError("network unreachable")
+
+    monkeypatch.setattr(tuya, "run", fail)
+    assert not runner.tuya_job().run(15)
+    assert ScanRun.objects.get().error == "network unreachable"
+
+
+@pytest.mark.django_db
+def test_tuya_job_fails_without_lan_interface(monkeypatch: pytest.MonkeyPatch, settings: Settings) -> None:
+    settings.NETRECON_LAN_SUBNETS = SUBNETS
+
+    def not_found(subnets: object) -> lan.Link:
+        raise lan.LanInterfaceNotFound("nope")
+
+    monkeypatch.setattr(lan, "detect_lan_interface", not_found)
+    assert not runner.tuya_job().run(15)
