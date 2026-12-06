@@ -1,0 +1,139 @@
+{% extends "admin/base_site.html" %}
+
+{% load static tz %}
+
+{% block extrahead %}
+  {{ block.super }}
+  <script src="{% static 'core/local_times.js' %}" defer></script>
+{% endblock extrahead %}
+{% block extrastyle %}
+  {{ block.super }}
+  <link rel="stylesheet" href="{% static 'inventory/now.css' %}">
+{% endblock extrastyle %}
+{% block breadcrumbs %}
+  <div class="breadcrumbs">
+    <a href="{% url 'admin:index' %}">Home</a>
+    › Events
+  </div>
+{% endblock breadcrumbs %}
+{% block content %}
+  <div id="content-main">
+    <div class="now-toolbar">
+      <div class="events-filters">
+        <div>
+          Status:
+          {% if status_filter == "unacknowledged" %}
+            <strong aria-current="page">Unacknowledged</strong>
+          {% else %}
+            <a href="{% url 'events' %}{% if kind_filter %}?kind={{ kind_filter }}{% endif %}">Unacknowledged</a>
+          {% endif %}
+          |
+          {% if status_filter == "acknowledged" %}
+            <strong aria-current="page">Acknowledged</strong>
+          {% else %}
+            <a href="{% url 'events' %}?status=acknowledged{% if kind_filter %}&amp;kind={{ kind_filter }}{% endif %}">Acknowledged</a>
+          {% endif %}
+          |
+          {% if status_filter == "all" %}
+            <strong aria-current="page">All</strong>
+          {% else %}
+            <a href="{% url 'events' %}?status=all{% if kind_filter %}&amp;kind={{ kind_filter }}{% endif %}">All</a>
+          {% endif %}
+        </div>
+        <div>
+          Kind:
+          {% if not kind_filter %}
+            <strong aria-current="page">All</strong>
+          {% else %}
+            <a href="{% url 'events' %}{% if status_filter != 'unacknowledged' %}?status={{ status_filter }}{% endif %}">All</a>
+          {% endif %}
+          {% for value, label in kind_choices %}
+            |
+            {% if kind_filter == value %}
+              <strong aria-current="page">{{ label }}</strong>
+            {% else %}
+              <a href="{% url 'events' %}?{% if status_filter != 'unacknowledged' %}status={{ status_filter }}&amp;{% endif %}kind={{ value }}">{{ label }}</a>
+            {% endif %}
+          {% endfor %}
+        </div>
+        <div class="now-meta" data-lt-local-only hidden>
+          Times in <span data-lt-time-zone></span>.
+        </div>
+      </div>
+      {% if unacknowledged_count %}
+        <form method="post"
+              action="{% url 'events_acknowledge_all' %}"
+              class="events-inline-form">
+          {% csrf_token %}
+          <input type="hidden" name="status" value="{{ status_filter }}">
+          <input type="hidden" name="kind" value="{{ kind_filter }}">
+          <button type="submit" class="button">Acknowledge all ({{ unacknowledged_count }})</button>
+        </form>
+      {% endif %}
+    </div>
+    {% if rows %}
+      <div class="module">
+        <table class="now-table">
+          <thead>
+            <tr>
+              <th scope="col">Time</th>
+              <th scope="col">Kind</th>
+              <th scope="col">Device / Interface</th>
+              <th scope="col">Detail</th>
+              <th scope="col">Action</th>
+            </tr>
+          </thead>
+          <tbody>
+            {% for row in rows %}
+              <tr>
+                <td>
+                  <time data-lt-local datetime="{{ row.created_iso }}">{{ row.created|utc|date:"Y-m-d H:i" }} UTC</time>
+                </td>
+                <td>{{ row.kind_label }}</td>
+                <td>
+                  {% if row.device_id %}
+                    <a href="{% url 'device_detail' row.device_id %}">{{ row.device_label }}</a>
+                  {% endif %}
+                  {% if row.interface_id %}
+                    <div class="now-meta now-mono">
+                      <a href="{% url 'admin:inventory_interface_change' row.interface_id %}">{{ row.interface_mac }}</a>
+                    </div>
+                  {% endif %}
+                  {% if not row.device_id and not row.interface_id %}—{% endif %}
+                </td>
+                <td>{{ row.detail }}</td>
+                <td>
+                  {% if not row.acknowledged %}
+                    <form method="post"
+                          action="{% url 'event_acknowledge' row.event_id %}"
+                          class="events-inline-form">
+                      {% csrf_token %}
+                      <input type="hidden" name="status" value="{{ status_filter }}">
+                      <input type="hidden" name="kind" value="{{ kind_filter }}">
+                      <button type="submit" class="button">Acknowledge</button>
+                    </form>
+                  {% else %}
+                    <span class="now-meta">Acknowledged</span>
+                  {% endif %}
+                </td>
+              </tr>
+            {% endfor %}
+          </tbody>
+        </table>
+      </div>
+      {% if page_obj.has_other_pages %}
+        <p class="events-pagination">
+          {% if page_obj.has_previous %}
+            <a href="?{% if filter_query %}{{ filter_query }}&amp;{% endif %}page={{ page_obj.previous_page_number }}">Previous</a>
+          {% endif %}
+          Page {{ page_obj.number }} of {{ page_obj.paginator.num_pages }}
+          {% if page_obj.has_next %}
+            <a href="?{% if filter_query %}{{ filter_query }}&amp;{% endif %}page={{ page_obj.next_page_number }}">Next</a>
+          {% endif %}
+        </p>
+      {% endif %}
+    {% else %}
+      <p>No events.</p>
+    {% endif %}
+  </div>
+{% endblock content %}

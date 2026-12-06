@@ -24,6 +24,8 @@ x-hardening: &hardening
     NETRECON_IPV6_SWEEP_INTERVAL_SECONDS: ${NETRECON_IPV6_SWEEP_INTERVAL_SECONDS:-}
     NETRECON_MDNS_INTERVAL_SECONDS: ${NETRECON_MDNS_INTERVAL_SECONDS:-}
     NETRECON_GAP_INTERVALS: ${NETRECON_GAP_INTERVALS:-}
+    NETRECON_IPV6_ONLY_WINDOW_HOURS: ${NETRECON_IPV6_ONLY_WINDOW_HOURS:-}
+    NETRECON_SOURCE_FAILURE_THRESHOLD: ${NETRECON_SOURCE_FAILURE_THRESHOLD:-}
     # The collector finds its LAN interface by these, marks the host's own MACs
     # (comma-separated) as "self", and pings from its fixed IPv6 address
     # (below) in the IPv6 sweep. The web UI's Settings page shows them.
