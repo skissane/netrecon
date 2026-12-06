@@ -4,7 +4,6 @@ from collections import defaultdict
 from collections.abc import Iterable
 from dataclasses import dataclass
 from datetime import UTC, datetime
-from typing import Literal
 
 from django.conf import settings
 from django.contrib import admin
@@ -16,9 +15,6 @@ from django.utils import timezone
 from netrecon.collector import health
 from netrecon.inventory.addresses import address_sort_key
 from netrecon.inventory.models import AddressSighting, CollectorHeartbeat, Device, Event, Fact, Interface, online_since
-
-# Matches the neigh source's default 60s interval.
-REFRESH_SECONDS = 60
 
 GROUP_BY_OWNER = "owner"
 GROUP_BY_CATEGORY = "category"
@@ -48,14 +44,6 @@ class DeviceGroup:
     heading: str
     devices: tuple[DeviceRow, ...]
     is_unnamed: bool = False
-
-
-@dataclass(frozen=True)
-class HeartbeatStatus:
-    status: Literal["ok", "pending", "stale"]
-    age: str
-    last_alive: datetime | None
-    last_alive_iso: str
 
 
 @dataclass(frozen=True)
@@ -184,23 +172,13 @@ def get_events_banner() -> EventsBanner:
     return EventsBanner(total=sum(count for _, count in by_kind), by_kind=tuple(by_kind))
 
 
-def get_heartbeat_status(heartbeat: CollectorHeartbeat | None, now: datetime) -> HeartbeatStatus:
-    """Summarise the collector heartbeat for the Now page banner."""
-    if heartbeat is None:
-        return HeartbeatStatus(status="pending", age="", last_alive=None, last_alive_iso="")
-    age = health.format_age(heartbeat.last_alive, now)
-    last_alive_iso = format_utc_iso(heartbeat.last_alive)
-    status: Literal["ok", "stale"] = "stale" if now - heartbeat.last_alive > health.HEARTBEAT_MAX_AGE else "ok"
-    return HeartbeatStatus(status=status, age=age, last_alive=heartbeat.last_alive, last_alive_iso=last_alive_iso)
-
-
 def now_page(request: HttpRequest) -> HttpResponse:
     now = timezone.now()
     group_by = GROUP_BY_CATEGORY if request.GET.get("group") == GROUP_BY_CATEGORY else GROUP_BY_OWNER
     rows, ignored_online_count = online_device_rows(now)
     groups = group_devices(rows, group_by)
     events_banner = get_events_banner()
-    heartbeat = get_heartbeat_status(CollectorHeartbeat.objects.filter(pk=1).first(), now)
+    heartbeat = health.check_heartbeat(CollectorHeartbeat.objects.filter(pk=1).first(), now)
     online_window_minutes = max(1, round(settings.NETRECON_ONLINE_WINDOW.total_seconds() / 60))
     context = {
         **admin.site.each_context(request),
@@ -211,7 +189,8 @@ def now_page(request: HttpRequest) -> HttpResponse:
         "ignored_online_count": ignored_online_count,
         "events_banner": events_banner,
         "heartbeat": heartbeat,
-        "refresh_seconds": REFRESH_SECONDS,
+        # As often as the neighbour table, the most frequent source.
+        "refresh_seconds": round(settings.NETRECON_NEIGH_INTERVAL.total_seconds()),
         "online_window_minutes": online_window_minutes,
         "rendered_at": now,
         "rendered_at_iso": format_utc_iso(now),

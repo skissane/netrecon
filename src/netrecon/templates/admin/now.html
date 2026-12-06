@@ -1,6 +1,6 @@
 {% extends "admin/base_site.html" %}
 
-{% load static %}
+{% load static tz %}
 
 {% block extrahead %}
   {{ block.super }}
@@ -21,24 +21,12 @@
   <div id="content-main">
     {% if events_banner.total %}
       <div class="now-banner now-banner-warning" role="status">
-        <strong>{{ events_banner.total }} unacknowledged event{{ events_banner.total|pluralize }}</strong>
+        <a href="{% url 'admin:inventory_event_changelist' %}?acknowledged__exact=0"><strong>{{ events_banner.total }} unacknowledged event{{ events_banner.total|pluralize }}</strong></a>
         ({% for label, count in events_banner.by_kind %}{{ label }}: {{ count }}{% if not forloop.last %}, {% endif %}{% endfor %})
-        — <a href="{% url 'admin:inventory_event_changelist' %}?acknowledged__exact=0">Review events</a>
       </div>
     {% endif %}
     <div class="now-banner now-banner-{{ heartbeat.status }}" role="status">
-      {% if heartbeat.status == "pending" %}
-        Collector has not started yet.
-      {% elif heartbeat.status == "stale" %}
-        <strong>Collector heartbeat is stale:</strong>
-        last alive {{ heartbeat.age }}
-        (<time data-lt-local
-               datetime="{{ heartbeat.last_alive_iso }}">{{ heartbeat.last_alive|date:"Y-m-d H:i" }} UTC</time>).
-      {% else %}
-        Collector heartbeat: {{ heartbeat.age }}
-        (<time data-lt-local
-               datetime="{{ heartbeat.last_alive_iso }}">{{ heartbeat.last_alive|date:"Y-m-d H:i" }} UTC</time>).
-      {% endif %}
+      Collector: {{ heartbeat.detail }}.
       <a href="{% url 'health' %}">Health</a>
     </div>
     <div class="now-toolbar">
@@ -51,7 +39,7 @@
           </a>.
         {% endif %}
         Updated
-        <time data-lt-local datetime="{{ rendered_at_iso }}">{{ rendered_at|date:"Y-m-d H:i" }} UTC</time>.
+        <time data-lt-local datetime="{{ rendered_at_iso }}">{{ rendered_at|utc|date:"Y-m-d H:i" }} UTC</time>.
         <span data-lt-local-only hidden>
           Times in <span data-lt-time-zone></span>.
         </span>
@@ -85,7 +73,7 @@
                   Owner
                 {% endif %}
               </th>
-              <th scope="col">Vendor / Hints</th>
+              <th scope="col">Vendor</th>
               <th scope="col">Addresses</th>
               <th scope="col">Last seen</th>
             </tr>
@@ -122,7 +110,8 @@
                   {% for address in row.addresses %}<div>{{ address }}</div>{% endfor %}
                 </td>
                 <td>
-                  <time data-lt-local datetime="{{ row.last_seen_iso }}">{{ row.last_seen|date:"Y-m-d H:i" }} UTC</time>
+                  <time data-lt-local
+                        datetime="{{ row.last_seen_iso }}">{{ row.last_seen|utc|date:"Y-m-d H:i" }} UTC</time>
                 </td>
               </tr>
             {% endfor %}

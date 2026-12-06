@@ -73,8 +73,7 @@ def sources() -> list[Source]:
     ]
 
 
-def format_age(then: datetime, now: datetime) -> str:
-    """Human-readable age of ``then`` relative to ``now``."""
+def _ago(then: datetime, now: datetime) -> str:
     seconds = max(0, round((now - then).total_seconds()))
     if seconds < 120:
         return f"{seconds}s ago"
@@ -147,9 +146,9 @@ def check_heartbeat(heartbeat: CollectorHeartbeat | None, now: datetime) -> Chec
     if heartbeat is None:
         return Check(name, Status.PENDING, "not started yet")
     if now - heartbeat.last_alive > HEARTBEAT_MAX_AGE:
-        return Check(name, Status.FAILED, f"last heartbeat {format_age(heartbeat.last_alive, now)}")
-    started = f"; started {format_age(heartbeat.started, now)}" if heartbeat.started else ""
-    return Check(name, Status.OK, f"last heartbeat {format_age(heartbeat.last_alive, now)}{started}")
+        return Check(name, Status.FAILED, f"last heartbeat {_ago(heartbeat.last_alive, now)}")
+    started = f"; started {_ago(heartbeat.started, now)}" if heartbeat.started else ""
+    return Check(name, Status.OK, f"last heartbeat {_ago(heartbeat.last_alive, now)}{started}")
 
 
 def check_source(source: Source, heartbeat: CollectorHeartbeat | None, now: datetime) -> Check:
@@ -159,20 +158,20 @@ def check_source(source: Source, heartbeat: CollectorHeartbeat | None, now: date
     stuck_since = now - source.timeout - timedelta(seconds=OVERRUN_GRACE) - SLACK
     stuck = runs.filter(status=ScanRun.Status.RUNNING, started__lt=stuck_since).order_by("started").first()
     if stuck is not None:
-        return Check(name, Status.FAILED, f"run stuck since {format_age(stuck.started, now)}")
+        return Check(name, Status.FAILED, f"run stuck since {_ago(stuck.started, now)}")
     latest = runs.exclude(status=ScanRun.Status.RUNNING).order_by("-started").first()
     started = heartbeat.started if heartbeat else None
     if latest is None or (started is not None and latest.started < started):
         # The first run comes within the scheduler's jitter of the collector starting.
         if started is None or now < started + source.interval * Job.jitter + source.timeout + SLACK:
             return Check(name, Status.PENDING, "no run yet")
-        return Check(name, Status.FAILED, f"no run since the collector started {format_age(started, now)}")
+        return Check(name, Status.FAILED, f"no run since the collector started {_ago(started, now)}")
     if latest.status == ScanRun.Status.FAILED:
-        return Check(name, Status.FAILED, f"last run failed ({format_age(latest.started, now)}): {latest.error}")
+        return Check(name, Status.FAILED, f"last run failed ({_ago(latest.started, now)}): {latest.error}")
     finished = latest.finished or latest.started
     if now - finished > 2 * source.interval + source.timeout + SLACK:
-        return Check(name, Status.FAILED, f"last run {format_age(finished, now)}; interval is {source.interval}")
-    return Check(name, Status.OK, f"last run {format_age(finished, now)}, {latest.observation_count} observations")
+        return Check(name, Status.FAILED, f"last run {_ago(finished, now)}; interval is {source.interval}")
+    return Check(name, Status.OK, f"last run {_ago(finished, now)}, {latest.observation_count} observations")
 
 
 def check_errors(now: datetime) -> Check:

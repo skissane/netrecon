@@ -1,4 +1,5 @@
-from datetime import timedelta
+from datetime import UTC, datetime, timedelta
+from unittest.mock import patch
 
 import pytest
 from django.contrib.auth.models import User
@@ -6,13 +7,13 @@ from django.test import Client
 from django.urls import reverse
 from django.utils import timezone
 from pytest_django import DjangoAssertNumQueries
+from pytest_django.fixtures import Settings
 
 from netrecon.collector import health
 from netrecon.inventory.models import CollectorHeartbeat, Device, Event
 from netrecon.inventory.views import (
     DeviceRow,
     format_utc_iso,
-    get_heartbeat_status,
     group_devices,
 )
 from tests.inventory.factories import T0, make_fact, make_interface, make_sighting
@@ -83,21 +84,6 @@ def test_group_devices_by_category_and_omits_empty_groups() -> None:
     ]
 
 
-def test_heartbeat_status_states() -> None:
-    assert get_heartbeat_status(None, T0).status == "pending"
-
-    fresh = CollectorHeartbeat(pk=1, last_alive=T0 - timedelta(seconds=30))
-    fresh_status = get_heartbeat_status(fresh, T0)
-    assert fresh_status.status == "ok"
-    assert fresh_status.age == "30s ago"
-    assert fresh_status.last_alive_iso == "2026-01-01T11:59:30Z"
-
-    stale = CollectorHeartbeat(pk=1, last_alive=T0 - health.HEARTBEAT_MAX_AGE - timedelta(seconds=1))
-    stale_status = get_heartbeat_status(stale, T0)
-    assert stale_status.status == "stale"
-    assert stale_status.age == "2 min ago"
-
-
 def test_now_page_requires_login(client: Client) -> None:
     response = client.get("/admin/now/")
     assert response.status_code == 302
@@ -119,7 +105,7 @@ def test_now_page_empty_state_and_chrome(admin_client: Client) -> None:
     assert "data-lt-time-zone" in content
     assert "0 devices online" in content
     assert "No devices online" in content
-    assert "Collector has not started yet." in content
+    assert "Collector: not started yet." in content
     assert "unacknowledged event" not in content
 
 
@@ -188,8 +174,7 @@ def test_now_page_events_and_heartbeat_banners(admin_client: Client) -> None:
     content = admin_client.get("/admin/now/").content.decode()
     assert "unacknowledged event" not in content
     assert "now-banner-ok" in content
-    assert "Collector heartbeat:" in content
-    assert "data-lt-local" in content
+    assert "Collector: last heartbeat 15s ago." in content
 
     # Add unacknowledged events and make heartbeat stale.
     Event.objects.create(kind=Event.Kind.NEW_INTERFACE, created=now, acknowledged=False)
@@ -201,8 +186,23 @@ def test_now_page_events_and_heartbeat_banners(admin_client: Client) -> None:
     assert "New interface: 1, IPv6-only interface: 1" in content
     events_url = reverse("admin:inventory_event_changelist")
     assert f'href="{events_url}?acknowledged__exact=0"' in content
-    assert "now-banner-stale" in content
-    assert "Collector heartbeat is stale:" in content
+    assert "now-banner-failed" in content
+    assert "Collector: last heartbeat 4 min ago." in content
+
+
+def test_now_page_refreshes_as_often_as_the_neighbour_table(admin_client: Client, settings: Settings) -> None:
+    settings.NETRECON_NEIGH_INTERVAL = timedelta(seconds=30)
+    assert '<meta http-equiv="refresh" content="30">' in admin_client.get("/admin/now/").content.decode()
+
+
+def test_now_page_fallback_times_are_utc(admin_client: Client, settings: Settings) -> None:
+    settings.TIME_ZONE = "Australia/Sydney"
+    seen = datetime(2026, 1, 1, 12, 0, tzinfo=UTC)
+    make_interface("02:00:5e:00:00:01", first_seen=seen, last_seen=seen)
+    with patch("django.utils.timezone.now", return_value=seen + timedelta(minutes=1)):
+        content = admin_client.get("/admin/now/").content.decode()
+    assert ">2026-01-01 12:00 UTC</time>" in content
+    assert ">2026-01-01 12:01 UTC</time>" in content
 
 
 def test_now_page_escapes_untrusted_text(admin_client: Client) -> None:
