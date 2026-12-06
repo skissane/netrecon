@@ -26,7 +26,7 @@ Out of scope for now: Wi-Fi hosts (ipvlan), blocking or pausing devices from the
 | Background work | A long-running `manage.py collector` daemon with a simple in-process scheduler. No Celery, no broker |
 | Deployment | Docker Compose with three services: `migrate` (runs once and exits), `web`, `collector` |
 | Network | `collector` on a **macvlan** network attached to the LAN interface, plus the project's default network. `web` on the default network only |
-| Web access | Published on `127.0.0.1:8000` on the host and reached through an SSH tunnel. Django login is still required |
+| Web access | Published on `127.0.0.1:8000` on the host and reached through an SSH tunnel, or an HTTPS reverse proxy at the hostnames in `NETRECON_PUBLIC_HOSTS`. Django login is still required |
 | Privileges | `collector` drops every capability and adds back only `NET_RAW`. `web` runs as a non-root user with no capabilities |
 | Host integration | `install.py` (Python standard library only) detects the network, lays down files and installs a systemd unit |
 | Upgrades | Re-running `install.py` is the upgrade. Migrations run in the `migrate` service, which backs up the database first |

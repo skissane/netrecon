@@ -1,0 +1,39 @@
+{% extends "admin/base_site.html" %}
+
+{% comment %}
+  The settings this install runs with (core/views.py), read-only: install.py
+  writes them to the env file, /etc/opt/netrecon/netrecon.env.
+{% endcomment %}
+{% block breadcrumbs %}
+  <div class="breadcrumbs">
+    <a href="{% url 'admin:index' %}">Home</a>
+    › Settings
+  </div>
+{% endblock breadcrumbs %}
+{% block content %}
+  <div id="content-main">
+    <p>
+      Read-only. Set in <code>/etc/opt/netrecon/netrecon.env</code>, mostly by <code>install.py</code>.
+    </p>
+    <table>
+      <thead>
+        <tr>
+          <th scope="col">Setting</th>
+          <th scope="col">Value</th>
+        </tr>
+      </thead>
+      <tbody>
+        {% for name, value in rows %}
+          <tr>
+            <td><code>{{ name }}</code></td>
+            <td><code>{{ value }}</code></td>
+          </tr>
+        {% endfor %}
+        <tr>
+          <td>This request</td>
+          <td><code>{{ request_url }}</code></td>
+        </tr>
+      </tbody>
+    </table>
+  </div>
+{% endblock content %}
