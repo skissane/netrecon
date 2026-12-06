@@ -24,6 +24,10 @@ ssh -L 8000:127.0.0.1:8000 <host>
 
 Then open <http://localhost:8000>.
 
+To also reach it through an HTTPS reverse proxy such as Cloudflare Tunnel, point the proxy at `http://127.0.0.1:8000` and give its hostnames to install.py with `--public-hosts=netrecon.example.com` (comma-separated for more than one).
+The proxy should set `X-Forwarded-Proto: https`, as Cloudflare Tunnel does.
+The admin's **Settings** page shows the settings in effect, and the URL the current request reached Django as.
+
 ## Installing
 
 You need a Linux host with a wired connection to the LAN, Docker with the Compose plugin, Python 3.12 or later, and an address on the LAN, outside the router's DHCP pool, for the collector.

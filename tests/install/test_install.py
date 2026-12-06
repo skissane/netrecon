@@ -579,6 +579,31 @@ def test_dry_run_reconfigure() -> None:
     assert values["NETRECON_LAN_IP_RANGE"] == "192.0.2.200/29"
 
 
+def test_dry_run_public_hosts() -> None:
+    status, stdout, stderr = dry_run(
+        FakeSystem(env_file=existing_env()), "--public-hosts= A.example.com, b.example.com"
+    )
+    assert status == 0, stderr
+    values = env_values(stdout)
+    assert values["NETRECON_PUBLIC_HOSTS"] == "a.example.com,b.example.com"
+    assert list(values)[-2:] == ["NETRECON_PUBLIC_HOSTS", "NETRECON_NEIGH_INTERVAL_SECONDS"]
+
+    env = existing_env() + "NETRECON_PUBLIC_HOSTS=a.example.com\n"
+    # Kept on upgrades, and with --reconfigure, which detects only the network again.
+    for args in ([], ["--reconfigure", "--yes", "--ip-range=192.0.2.200/29"]):
+        status, stdout, stderr = dry_run(FakeSystem(env_file=env), *args)
+        assert status == 0, stderr
+        assert env_values(stdout)["NETRECON_PUBLIC_HOSTS"] == "a.example.com"
+    # Given empty, removed.
+    status, stdout, stderr = dry_run(FakeSystem(env_file=env), "--public-hosts=")
+    assert status == 0, stderr
+    assert "NETRECON_PUBLIC_HOSTS" not in env_values(stdout)
+
+    status, stdout, stderr = dry_run(FakeSystem(env_file=env), "--public-hosts=https://a.example.com")
+    assert status == 1
+    assert "--public-hosts: https://a.example.com: not a hostname" in stderr
+
+
 def test_dry_run_without_root_skips_the_arp_check() -> None:
     system = FakeSystem(arp_error=PermissionError())
     status, stdout, stderr = dry_run(system, "--yes", "--ip-range=192.0.2.200/29")
@@ -711,6 +736,7 @@ def test_build_env_knows_every_key() -> None:
             existing=None,
             reconfigure=False,
             ip_range=None,
+            public_hosts=None,
             yes=True,
             dry_run=True,
             image="netrecon:test",
@@ -806,7 +832,7 @@ def mode(path: Path) -> int:
 def test_first_install(tmp_path: Path) -> None:
     where = paths(tmp_path)
     system = FakeSystem(files=True, answers=["192.0.2.200/29"], images=IMAGES)
-    status, stdout, stderr = run_main(system, where, "--yes")
+    status, stdout, stderr = run_main(system, where, "--yes", "--public-hosts=netrecon.example.com")
     assert status == 0, stderr
     image = f"ghcr.io/skissane/netrecon:sha-{COMMIT}"
 
@@ -840,6 +866,7 @@ def test_first_install(tmp_path: Path) -> None:
     ]
     assert "Removed old image netrecon:local-1" in stdout
     assert "Web UI: http://127.0.0.1:8000/" in stdout
+    assert "Web UI: https://netrecon.example.com/" in stdout
 
 
 def upgrade_env(where: install.Paths) -> str:
