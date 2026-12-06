@@ -1,6 +1,6 @@
 FROM ghcr.io/astral-sh/uv:0.13.5 AS uv
 
-FROM python:3.14-slim AS builder
+FROM python:3.15-slim AS builder
 
 COPY --from=uv /uv /uvx /bin/
 
@@ -22,7 +22,7 @@ RUN NETRECON_STATIC_ROOT=/app/staticfiles NETRECON_SECRET_KEY_FILE=/tmp/secret_k
     && rm /tmp/secret_key \
     && chmod -R a+rX /app/staticfiles
 
-FROM python:3.14-slim
+FROM python:3.15-slim
 
 # Links the image CI pushes to GHCR to this repository.
 LABEL org.opencontainers.image.source="https://github.com/skissane/netrecon"
