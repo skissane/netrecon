@@ -7,7 +7,7 @@ from datetime import UTC, datetime, timedelta
 
 from django.conf import settings
 from django.contrib import admin
-from django.db.models import Count, Prefetch
+from django.db.models import Count, Max, Prefetch
 from django.http import HttpRequest, HttpResponse
 from django.shortcuts import get_object_or_404
 from django.template.response import TemplateResponse
@@ -34,7 +34,6 @@ HINT_FACT_KEYS: tuple[str, ...] = ("friendly_name", "hostname", "model")
 
 # Bounds for the device detail page.
 TIMELINE_LIMIT = 200
-RECENT_SCAN_RUNS = 25
 MIN_BAR_WIDTH_PCT = 1.0
 
 
@@ -409,7 +408,12 @@ def device_detail_page(request: HttpRequest, device_id: int) -> HttpResponse:
     )
     fact_groups = group_facts_by_source(facts)
 
-    runs = ScanRun.objects.filter(interfaces__device=device).distinct().order_by("-started", "-pk")[:RECENT_SCAN_RUNS]
+    # The latest run from each source that saw the device: the neighbour table
+    # runs every minute and would otherwise fill the list.
+    latest = (
+        ScanRun.objects.filter(interfaces__device=device).values("source").annotate(latest=Max("pk")).values("latest")
+    )
+    runs = ScanRun.objects.filter(pk__in=latest).order_by("source")
     scan_runs = tuple(
         ScanRunRow(
             id=run.pk,

@@ -106,7 +106,7 @@
           </tbody>
         </table>
       {% else %}
-        <p class="dd-empty">No interfaces recorded.</p>
+        <p class="dd-empty">No interfaces.</p>
       {% endif %}
     </section>
     <section class="module dd-section">
@@ -158,12 +158,12 @@
         </div>
         {% if timeline.truncated %}
           <p class="dd-truncated">
-            Showing the most recent {{ timeline_limit }} sightings.
-            <a href="{% url 'admin:inventory_addresssighting_changelist' %}?interface__device__id__exact={{ device.pk }}">View all sightings</a>.
+            Latest {{ timeline_limit }} shown.
+            <a href="{% url 'admin:inventory_addresssighting_changelist' %}?interface__device__id__exact={{ device.pk }}">All sightings</a>
           </p>
         {% endif %}
       {% else %}
-        <p class="dd-empty">No address sightings recorded.</p>
+        <p class="dd-empty">No address sightings.</p>
       {% endif %}
     </section>
     <section class="module dd-section">
@@ -203,11 +203,11 @@
           </div>
         {% endfor %}
       {% else %}
-        <p class="dd-empty">No facts recorded.</p>
+        <p class="dd-empty">No facts.</p>
       {% endif %}
     </section>
     <section class="module dd-section">
-      <h2>Recent scan runs ({{ scan_runs|length }})</h2>
+      <h2>Latest scan runs</h2>
       {% if scan_runs %}
         <table class="dd-table">
           <thead>
@@ -247,7 +247,7 @@
           </tbody>
         </table>
       {% else %}
-        <p class="dd-empty">No scan runs recorded for this device yet.</p>
+        <p class="dd-empty">No scan runs.</p>
       {% endif %}
     </section>
   </div>

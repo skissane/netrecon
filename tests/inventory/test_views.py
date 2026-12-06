@@ -327,10 +327,10 @@ def test_device_detail_empty_state(admin_client: Client) -> None:
     assert "(unnamed)" in content
     assert "Offline" in content
     assert "Ignored" in content
-    assert "No interfaces recorded." in content
-    assert "No address sightings recorded." in content
-    assert "No facts recorded." in content
-    assert "No scan runs recorded for this device yet." in content
+    assert "No interfaces." in content
+    assert "No address sightings." in content
+    assert "No facts." in content
+    assert "No scan runs." in content
     assert f'href="{reverse("admin:inventory_device_change", args=[device.pk])}"' in content
 
 
@@ -365,6 +365,10 @@ def test_device_detail_full_rendering_and_merged_interfaces(admin_client: Client
     make_sighting(wifi, "2001:db8::11", first_seen=now - timedelta(hours=1), duration=timedelta(minutes=45))
     make_fact(eth, "mdns", "hostname", "workstation.local", first_seen=now)
     make_fact(wifi, "dhcp", "client_id", "ws-wifi", first_seen=now)
+
+    # An older run from the same source is left out: only the latest per source is listed.
+    old_run = ScanRun.objects.create(source="neigh", started=now - timedelta(minutes=5), status=ScanRun.Status.OK)
+    old_run.interfaces.set([eth])
 
     # A scan run that saw BOTH interfaces of this device should appear only once.
     shared_run = ScanRun.objects.create(
@@ -408,6 +412,7 @@ def test_device_detail_full_rendering_and_merged_interfaces(admin_client: Client
     assert content.count(reverse("admin:inventory_scanrun_change", args=[shared_run.pk])) == 1
     assert reverse("admin:inventory_scanrun_change", args=[running_run.pk]) in content
     assert reverse("admin:inventory_scanrun_change", args=[other_run.pk]) not in content
+    assert reverse("admin:inventory_scanrun_change", args=[old_run.pk]) not in content
     assert "core/local_times.js" in content
     assert '<meta http-equiv="refresh"' not in content
 
@@ -418,7 +423,7 @@ def test_device_detail_truncates_timeline(admin_client: Client, monkeypatch: pyt
     for i in range(3):
         make_sighting(iface, f"192.0.2.{10 + i}", first_seen=T0 + timedelta(minutes=i))
     content = admin_client.get(reverse("device_detail", args=[iface.device.pk])).content.decode()
-    assert "Showing the most recent 2 sightings." in content
+    assert "Latest 2 shown." in content
     assert f"interface__device__id__exact={iface.device.pk}" in content
 
 

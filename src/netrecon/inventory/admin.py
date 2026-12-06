@@ -15,7 +15,6 @@ from django.db.models import F, Model, Prefetch, QuerySet
 from django.forms.renderers import BaseRenderer
 from django.forms.widgets import TextInput
 from django.http import HttpRequest
-from django.urls import reverse
 from django.utils import timezone
 from django.utils.html import format_html, format_html_join
 from django.utils.safestring import SafeString, mark_safe
@@ -128,7 +127,6 @@ class InterfaceInline(admin.TabularInline[Interface, Device]):
 class DeviceAdmin(admin.ModelAdmin[Device]):
     list_display = (
         "name",
-        "detail_link",
         "friendly_name",
         "owner",
         "category",
@@ -137,7 +135,8 @@ class DeviceAdmin(admin.ModelAdmin[Device]):
         "last_seen",
         "online",
     )
-    list_display_links = ("name",)
+    # The name links to the detail page, which links to the change form.
+    list_display_links = None
     list_editable = ("friendly_name", "owner", "category")
     list_filter = (
         OnlineFilter,
@@ -194,15 +193,13 @@ class DeviceAdmin(admin.ModelAdmin[Device]):
         return super().get_form(request, obj, change, **kwargs)
 
     @admin.display(description="device", ordering="friendly_name")
-    def name(self, device: Device) -> str:
+    def name(self, device: Device) -> SafeString:
         if device.friendly_name:
-            return device.friendly_name
-        macs = [interface.mac for interface in device.interfaces.all()]
-        return f"(unnamed) {', '.join(macs)}" if macs else str(device)
-
-    @admin.display(description="detail")
-    def detail_link(self, device: Device) -> SafeString:
-        return format_html('<a href="{}">Detail</a>', reverse("device_detail", args=[device.pk]))
+            label = device.friendly_name
+        else:
+            macs = [interface.mac for interface in device.interfaces.all()]
+            label = f"(unnamed) {', '.join(macs)}" if macs else str(device)
+        return format_html('<a href="{}">{}</a>', device.get_absolute_url(), label)
 
     @admin.display(description="vendor")
     def vendors(self, device: Device) -> str:

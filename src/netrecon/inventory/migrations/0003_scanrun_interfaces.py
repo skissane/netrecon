@@ -6,13 +6,13 @@ from django.db import migrations, models
 class Migration(migrations.Migration):
 
     dependencies = [
-        ('inventory', '0002_collector_started'),
+        ("inventory", "0002_collector_started"),
     ]
 
     operations = [
         migrations.AddField(
-            model_name='scanrun',
-            name='interfaces',
-            field=models.ManyToManyField(blank=True, related_name='scan_runs', to='inventory.interface'),
+            model_name="scanrun",
+            name="interfaces",
+            field=models.ManyToManyField(blank=True, related_name="scan_runs", to="inventory.interface"),
         ),
     ]
