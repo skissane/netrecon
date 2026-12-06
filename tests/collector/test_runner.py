@@ -13,7 +13,7 @@ from pytest_django.fixtures import Settings
 
 from netrecon.collector import ingest, lan, runner
 from netrecon.collector.scheduler import Job, Scheduler
-from netrecon.collector.sources import arp_scan, ipv6_sweep, mdns, neigh, ssdp, wsd
+from netrecon.collector.sources import arp_scan, ipv6_sweep, mdns, neigh, netbios, ssdp, wsd
 from netrecon.collector.tools import ToolError
 from netrecon.inventory.models import AddressSighting, CollectorHeartbeat, Event, Fact, Interface, ScanRun
 from tests.fixtures import read_fixture
@@ -65,7 +65,15 @@ def test_run_schedules_the_jobs(monkeypatch: pytest.MonkeyPatch, settings: Setti
 
     monkeypatch.setattr(runner, "Scheduler", FakeScheduler)
     runner.run(stop)
-    assert [job.name for job in created[0].jobs] == ["neigh", "arp-scan", "ipv6_sweep", "mdns", "ssdp", "wsd"]
+    assert [job.name for job in created[0].jobs] == [
+        "neigh",
+        "arp-scan",
+        "ipv6_sweep",
+        "mdns",
+        "ssdp",
+        "wsd",
+        "netbios",
+    ]
 
 
 @pytest.mark.django_db
@@ -107,6 +115,8 @@ def lan_found(monkeypatch: pytest.MonkeyPatch, settings: Settings) -> None:
     monkeypatch.setattr(ssdp, "run", lambda interface, *, timeout: "")
     # WSD finds nothing, unless a test says otherwise.
     monkeypatch.setattr(wsd, "run", lambda interface, *, timeout: "")
+    # NetBIOS finds nothing, unless a test says otherwise.
+    monkeypatch.setattr(netbios, "run", lambda interface, targets, *, timeout: "")
 
 
 @pytest.mark.django_db
@@ -690,6 +700,105 @@ def test_wsd_job_fails_without_lan_interface(monkeypatch: pytest.MonkeyPatch, se
 
     monkeypatch.setattr(lan, "detect_lan_interface", not_found)
     assert not runner.wsd_job().run(15)
+
+
+@pytest.mark.django_db
+@pytest.mark.usefixtures("lan_found")
+def test_netbios_job(monkeypatch: pytest.MonkeyPatch, settings: Settings) -> None:
+    settings.NETRECON_NETBIOS_INTERVAL = timedelta(seconds=1200)
+    # Seed a recent IPv4 sighting, a recent IPv6 sighting, and a stale IPv4 sighting.
+    now = timezone.now()
+    ingest.ingest(
+        [
+            ingest.Observation(
+                mac="02:00:5e:00:00:14",
+                source="arp-scan",
+                seen=now - timedelta(minutes=1),
+                address=ipaddress.ip_address("192.0.2.20"),
+            ),
+            ingest.Observation(
+                mac="02:00:5e:00:00:14",
+                source="ipv6_sweep",
+                seen=now - timedelta(minutes=1),
+                address=ipaddress.ip_address("2001:db8:0:1::20"),
+            ),
+            ingest.Observation(
+                mac="02:00:5e:00:00:99",
+                source="arp-scan",
+                seen=now - timedelta(days=1),
+                address=ipaddress.ip_address("192.0.2.150"),
+            ),
+        ],
+        gap=timedelta(minutes=1),
+    )
+
+    raw = read_fixture("netbios.json")
+    calls: list[tuple[str, list[ipaddress.IPv4Address], float]] = []
+
+    def fake_run(interface: lan.Link, targets: list[ipaddress.IPv4Address], *, timeout: float) -> str:
+        calls.append((interface.name, list(targets), timeout))
+        return raw
+
+    monkeypatch.setattr(netbios, "run", fake_run)
+    job = runner.netbios_job()
+    assert (job.name, job.interval, job.timeout) == ("netbios", 1200, runner.NETBIOS_TIMEOUT)
+    assert job.run(15)
+    assert calls == [("eth1", [ipaddress.IPv4Address("192.0.2.20")], 15)]
+
+    scan = ScanRun.objects.get()
+    assert (scan.source, scan.status, scan.observation_count, scan.new_interface_count) == ("netbios", "ok", 2, 1)
+    assert scan.get_raw_output() == raw
+    assert list(
+        Fact.objects.filter(interface__mac="02:00:5e:00:00:14", source="netbios")
+        .order_by("key", "value")
+        .values_list("key", "value")
+    ) == [
+        ("hostname", "DESKTOP-LAB"),
+        ("workgroup", "WORKGROUP"),
+    ]
+    sighting = AddressSighting.objects.get(interface__mac="02:00:5e:00:00:19")
+    assert (sighting.address, sighting.sources) == ("192.0.2.25", ["netbios"])
+
+
+@pytest.mark.django_db
+@pytest.mark.usefixtures("lan_found")
+@pytest.mark.parametrize(("age", "found"), [(timedelta(minutes=1), True), (timedelta(days=1), False)])
+def test_netbios_job_uses_recent_sightings(monkeypatch: pytest.MonkeyPatch, age: timedelta, found: bool) -> None:
+    # The fixture's neighbour table has no MAC for 192.0.2.99.
+    sighting = ingest.Observation(
+        mac="02:00:5e:00:00:63",
+        source="arp-scan",
+        seen=timezone.now() - age,
+        address=ipaddress.ip_address("192.0.2.99"),
+    )
+    ingest.ingest([sighting], gap=timedelta(minutes=1))
+    raw = read_fixture("netbios.json")
+    monkeypatch.setattr(netbios, "run", lambda interface, targets, *, timeout: raw)
+    assert runner.netbios_job().run(15)
+    facts = Fact.objects.filter(interface__mac="02:00:5e:00:00:63", source="netbios", key="hostname")
+    assert list(facts.values_list("value", flat=True)) == (["UNMAPPED-BOX"] if found else [])
+
+
+@pytest.mark.django_db
+@pytest.mark.usefixtures("lan_found")
+def test_netbios_job_fails_when_its_source_does(monkeypatch: pytest.MonkeyPatch) -> None:
+    def fail(interface: lan.Link, targets: list[ipaddress.IPv4Address], *, timeout: float) -> str:
+        raise OSError("cannot bind UDP socket")
+
+    monkeypatch.setattr(netbios, "run", fail)
+    assert not runner.netbios_job().run(15)
+    assert ScanRun.objects.get().error == "cannot bind UDP socket"
+
+
+@pytest.mark.django_db
+def test_netbios_job_fails_without_lan_interface(monkeypatch: pytest.MonkeyPatch, settings: Settings) -> None:
+    settings.NETRECON_LAN_SUBNETS = SUBNETS
+
+    def not_found(subnets: object) -> lan.Link:
+        raise lan.LanInterfaceNotFound("nope")
+
+    monkeypatch.setattr(lan, "detect_lan_interface", not_found)
+    assert not runner.netbios_job().run(15)
 
 
 @pytest.mark.django_db

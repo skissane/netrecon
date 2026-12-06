@@ -6,7 +6,7 @@ from pathlib import Path
 import pytest
 from pytest_django.fixtures import Settings
 
-from netrecon.collector.ingest import HOST_SOURCE, Observation, ingest, recent_macs, sync_host
+from netrecon.collector.ingest import HOST_SOURCE, Observation, ingest, recent_ipv4, recent_macs, sync_host
 from netrecon.inventory.models import AddressSighting, Device, Event, Fact, Interface
 from tests.fixtures import FIXTURES
 from tests.inventory.factories import make_interface
@@ -164,6 +164,7 @@ def test_recent_macs() -> None:
     ingest([obs(T0 - timedelta(hours=1), address="192.0.2.30")], gap=GAP)
     ingest([obs(T0, mac=OTHER_MAC), obs(T0 + timedelta(minutes=1)), obs(T0, address="2001:db8:0:1::20")], gap=GAP)
     assert recent_macs(T0 - timedelta(minutes=5)) == {V4: MAC, V6: MAC}
+    assert recent_ipv4(T0 - timedelta(minutes=5)) == [V4]
 
 
 UNIVERSAL_MAC = "00:00:5e:00:00:14"

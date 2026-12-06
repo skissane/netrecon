@@ -31,3 +31,4 @@ Not failures: clients behind a mesh point are untested ([#41](https://github.com
 
 - [ ] **Devices** shows `ssdp` friendly names and models (TVs, Chromecasts, routers).
 - [ ] **Devices** shows `wsd` computer names, workgroups/domains and models (Windows machines, WSD printers).
+- [ ] **Devices** shows `netbios` hostnames and workgroups (Windows, Samba, NAS devices).

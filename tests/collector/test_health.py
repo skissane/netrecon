@@ -231,6 +231,7 @@ def test_run_checks() -> None:
         "Source mdns",
         "Source ssdp",
         "Source wsd",
+        "Source netbios",
         "Collector errors",
         "Devices",
     ]
