@@ -443,6 +443,21 @@ def test_mdns_ipv6_host_only_and_sleep_proxy_guard() -> None:
     )
 
 
+def test_mdns_sleep_proxy_srv_and_txt_without_addresses_are_ignored() -> None:
+    instance = rdns.encode_dns_name("Laptop._smb._tcp.local")
+    srv_rr = _dns_rr(instance, 33, 0x8001, 120, struct.pack("!HHH", 0, 0, 445) + rdns.encode_dns_name("laptop.local"))
+    txt_rr = _dns_rr(instance, 16, 0x8001, 4500, _dns_txt([b"model=MacBookPro"]))
+    dns_msg = struct.pack("!HHHHHH", 0, 0x8400, 0, 2, 0, 0) + srv_rr + txt_rr
+    proxied = build_eth(
+        MAC_B,
+        MAC_MCAST,
+        packets.ETH_P_IP,
+        build_ipv4("192.0.2.99", "224.0.0.251", packets.IPPROTO_UDP, build_udp(5353, 5353, dns_msg)),
+    )
+    res = packets.parse_frame(proxied, T0)
+    assert [(obs.mac, str(obs.address), obs.facts) for obs in res.observations] == [(MAC_B, "192.0.2.99", ())]
+
+
 def test_mdns_ignores_queries_and_cyclic_pointers() -> None:
     # Query packet (QR=0).
     q_msg = (

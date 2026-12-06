@@ -132,6 +132,28 @@ def test_open_capture_socket_configures_allmulti_and_bpf(monkeypatch: pytest.Mon
     assert calls[3] == ("setblocking", False)
 
 
+def test_open_capture_socket_closes_and_raises_when_bpf_attach_fails(monkeypatch: pytest.MonkeyPatch) -> None:
+    closed: list[bool] = []
+
+    class FakeSocket:
+        def bind(self, addr: object) -> None:
+            pass
+
+        def setsockopt(self, level: int, optname: int, value: bytes) -> None:
+            if optname == passive._SO_ATTACH_FILTER:
+                raise OSError("invalid argument")
+
+        def close(self) -> None:
+            closed.append(True)
+
+    monkeypatch.setattr(socket, "AF_PACKET", 17, raising=False)
+    monkeypatch.setattr(socket, "socket", lambda family, kind, proto: FakeSocket())
+    monkeypatch.setattr(socket, "if_nametoindex", lambda name: 7)
+    with pytest.raises(OSError, match="invalid argument"):
+        passive.open_capture_socket("eth1", bpf_filter=passive.build_passive_bpf())
+    assert closed == [True]
+
+
 def test_capture_frames_receives_and_calls_on_idle() -> None:
     sender, receiver = socket.socketpair(socket.AF_UNIX, socket.SOCK_DGRAM)
     receiver.setblocking(False)
@@ -214,6 +236,7 @@ def test_passive_run_ingests_batches_reports_and_checks_prefixes() -> None:
             gap=timedelta(minutes=5),
             self_macs={"02:00:5e:00:00:f8"},
             configured_subnet6=ipaddress.IPv6Network("2001:db8:0:1::/64"),
+            subnet4=ipaddress.IPv4Network("192.0.2.0/24"),
             open_socket=lambda _name: receiver,
             monotonic=fake_monotonic,
             wall_clock=fake_wall,
@@ -235,6 +258,34 @@ def test_passive_run_ingests_batches_reports_and_checks_prefixes() -> None:
     assert sum(run.observation_count for run in runs) == 3
     seen_macs = {mac for run in runs for mac in run.interfaces.values_list("mac", flat=True)}
     assert seen_macs == {MAC_A, MAC_ROUTER}
+
+
+@pytest.mark.parametrize(
+    ("subnet", "expected"),
+    [
+        (ipaddress.IPv4Network("192.0.2.0/24"), ["192.0.2.10", None, None, "2001:db8:0:1::10"]),
+        (None, [None, None, None, "2001:db8:0:1::10"]),
+    ],
+)
+def test_restrict_ipv4_drops_off_subnet_addresses(
+    subnet: ipaddress.IPv4Network | None, expected: list[str | None]
+) -> None:
+    addresses = ["192.0.2.10", "169.254.1.2", None, "2001:db8:0:1::10"]
+    result = packets.ParseResult(
+        observations=tuple(
+            Observation(
+                mac=MAC_A,
+                source="arp",
+                seen=T0,
+                address=ipaddress.ip_address(address) if address else None,
+                facts=(("hostname", "h"),),
+            )
+            for address in addresses
+        )
+    )
+    restricted = passive.restrict_ipv4(result, subnet)
+    assert [str(obs.address) if obs.address else None for obs in restricted.observations] == expected
+    assert all(obs.facts == (("hostname", "h"),) for obs in restricted.observations)
 
 
 @pytest.mark.django_db

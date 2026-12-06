@@ -112,6 +112,9 @@ def scan(
         raw = run(interface.name)
         scan.set_raw_output(raw)
         self_macs = set(settings.NETRECON_HOST_MACS)
+        subnet4 = settings.NETRECON_LAN_SUBNET
+        if not isinstance(subnet4, ipaddress.IPv4Network):
+            subnet4 = None
         if interface.mac:
             self_macs.add(interface.mac)
         result = ingest.ingest(parse(raw, scan.started), gap=gap, self_macs=self_macs)
@@ -332,6 +335,9 @@ def passive_job(stop: threading.Event) -> Job:
         if interface is None:
             return False
         self_macs = set(settings.NETRECON_HOST_MACS)
+        subnet4 = settings.NETRECON_LAN_SUBNET
+        if not isinstance(subnet4, ipaddress.IPv4Network):
+            subnet4 = None
         if interface.mac:
             self_macs.add(interface.mac)
         return passive.run(
@@ -342,6 +348,7 @@ def passive_job(stop: threading.Event) -> Job:
             gap=gap,
             self_macs=self_macs,
             configured_subnet6=settings.NETRECON_LAN_SUBNET6,
+            subnet4=subnet4,
         )
 
     return Job(

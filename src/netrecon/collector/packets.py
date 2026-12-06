@@ -648,10 +648,10 @@ def _parse_mdns(eth_src_mac: str, ip_src: IPAddress, payload: bytes, seen: datet
 
     facts: set[tuple[str, str]] = set()
     for record in records:
-        # Sleep Proxy guard: ignore records advertising addresses that don't
-        # include the packet's sender IP, so a proxy doesn't inherit a sleeping
-        # device's hostname, model, or IP.
-        if record.addresses and ip_src not in record.addresses:
+        # Sleep Proxy guard: use only records whose host addresses are in the
+        # packet and include the sender's IP, so a proxy answering for a
+        # sleeping device doesn't inherit its hostname, services or IP.
+        if ip_src not in record.addresses:
             continue
         facts.update(mdns.record_facts(record))
         for addr in record.addresses:

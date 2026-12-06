@@ -140,10 +140,7 @@ def open_capture_socket(interface_name: str, *, bpf_filter: bytes | None = None)
                 raise ValueError("BPF filter length must be a multiple of 8 bytes")
             buf = ctypes.create_string_buffer(bpf_filter)
             fprog = struct.pack("HP", len(bpf_filter) // 8, ctypes.addressof(buf))
-            try:
-                sock.setsockopt(socket.SOL_SOCKET, _SO_ATTACH_FILTER, fprog)
-            except OSError as exc:
-                logger.warning("Could not attach BPF filter on %s: %s", interface_name, exc)
+            sock.setsockopt(socket.SOL_SOCKET, _SO_ATTACH_FILTER, fprog)
         sock.setblocking(False)
     except OSError:
         sock.close()
@@ -250,6 +247,21 @@ class ObservationBatch:
         return observations, prefixes
 
 
+def restrict_ipv4(result: packets.ParseResult, subnet: ipaddress.IPv4Network | None) -> packets.ParseResult:
+    """Drop IPv4 addresses outside ``subnet`` (all of them if it's None),
+    keeping the MAC and facts, so link-local or stray addresses aren't
+    recorded or queried by other sources."""
+    if not any(isinstance(obs.address, ipaddress.IPv4Address) for obs in result.observations):
+        return result
+    observations = tuple(
+        dataclasses.replace(obs, address=None)
+        if isinstance(obs.address, ipaddress.IPv4Address) and (subnet is None or obs.address not in subnet)
+        else obs
+        for obs in result.observations
+    )
+    return dataclasses.replace(result, observations=observations)
+
+
 def _open_passive_socket(interface_name: str) -> socket.socket:
     return open_capture_socket(interface_name, bpf_filter=build_passive_bpf())
 
@@ -263,6 +275,7 @@ def run(
     gap: timedelta,
     self_macs: Collection[str] = (),
     configured_subnet6: ipaddress.IPv6Network | None = None,
+    subnet4: ipaddress.IPv4Network | None = None,
     open_socket: Callable[[str], socket.socket] | None = None,
     monotonic: Callable[[], float] = time.monotonic,
     wall_clock: Callable[[], datetime] = timezone.now,
@@ -348,7 +361,7 @@ def run(
                 wall_clock=wall_clock,
                 on_idle=maybe_flush_and_report,
             ):
-                batch.add(packets.parse_frame(frame, seen))
+                batch.add(restrict_ipv4(packets.parse_frame(frame, seen), subnet4))
                 maybe_flush_and_report()
         flush()
         if window_observations > 0 or not reported_any:

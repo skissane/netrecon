@@ -972,8 +972,10 @@ def test_passive_job(monkeypatch: pytest.MonkeyPatch, settings: Settings) -> Non
         gap: timedelta,
         self_macs: set[str],
         configured_subnet6: ipaddress.IPv6Network | None,
+        subnet4: ipaddress.IPv4Network | None,
     ) -> bool:
         assert stop_event is stop
+        assert subnet4 == settings.NETRECON_LAN_SUBNET
         calls.append((interface.name, flush_interval, report_interval, gap, set(self_macs)))
         return True
 
