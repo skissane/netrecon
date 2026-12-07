@@ -11,7 +11,15 @@ from pytest_django import DjangoAssertNumQueries
 from pytest_django.fixtures import Settings
 
 from netrecon.inventory import views as inventory_views
-from netrecon.inventory.models import HEARTBEAT_MAX_AGE, CastStatus, CollectorHeartbeat, Device, Event, ScanRun
+from netrecon.inventory.models import (
+    HEARTBEAT_MAX_AGE,
+    Activity,
+    CastStatus,
+    CollectorHeartbeat,
+    Device,
+    Event,
+    ScanRun,
+)
 from netrecon.inventory.views import (
     MIN_BAR_WIDTH_PCT,
     DeviceRow,
@@ -21,7 +29,7 @@ from netrecon.inventory.views import (
     group_devices,
     group_facts_by_source,
 )
-from tests.inventory.factories import T0, make_fact, make_interface, make_sighting
+from tests.inventory.factories import T0, make_activity, make_fact, make_interface, make_sighting
 
 pytestmark = pytest.mark.django_db
 
@@ -516,6 +524,7 @@ def test_device_detail_empty_state(admin_client: Client) -> None:
     assert "No interfaces." in content
     assert "No address sightings." in content
     assert "No facts." in content
+    assert "No activity." in content
     assert "No scan runs." in content
     assert f'href="{reverse("admin:inventory_device_change", args=[device.pk])}"' in content
 
@@ -655,9 +664,16 @@ def test_device_detail_bounded_queries(admin_client: Client, django_assert_num_q
         make_fact(iface, "mdns", "hostname", f"r-{i}.local", first_seen=now)
         run = ScanRun.objects.create(source="neigh", started=now, finished=now, status=ScanRun.Status.OK)
         run.interfaces.add(iface)
+        make_activity(
+            device,
+            subject="YouTube",
+            start=now - timedelta(minutes=i * 10),
+            end=now - timedelta(minutes=i * 10 - 5),
+            data={"app_name": "YouTube", "title": f"Clip {i}", "player_state": "PLAYING"},
+        )
 
-    # Constant query count: session/user (2) + device + interfaces + sightings + facts + scan runs.
-    with django_assert_num_queries(7):
+    # Constant query count: session/user (2) + device + interfaces + sightings + facts + activities + scan runs.
+    with django_assert_num_queries(8):
         response = admin_client.get(reverse("device_detail", args=[device.pk]))
     assert response.status_code == 200
 
@@ -824,8 +840,8 @@ def test_cast_page_ordering_rendering_fallback_and_ignored(
         last_reachable_at=now,
     )
 
-    # Session + user + heartbeat + statuses + prefetched facts + ignored count = 6 queries.
-    with django_assert_num_queries(6):
+    # Session + user + heartbeat + statuses + prefetched facts + ignored count + cast history = 7 queries.
+    with django_assert_num_queries(7):
         response = admin_client.get("/admin/cast/")
 
     assert response.status_code == 200
@@ -885,3 +901,181 @@ def test_device_detail_shows_scan_run_durations(admin_client: Client) -> None:
     content = response.content.decode()
     assert "4.5s" in content
     assert "(running)" in content
+
+
+def test_cast_page_play_history(
+    admin_client: Client,
+    monkeypatch: pytest.MonkeyPatch,
+    settings: Settings,
+) -> None:
+    settings.TIME_ZONE = "Australia/Sydney"
+    monkeypatch.setattr(inventory_views, "CAST_HISTORY_PER_DEVICE", 2)
+    now = datetime(2026, 1, 1, 13, 0, tzinfo=UTC)
+    monkeypatch.setattr(timezone, "now", lambda: now)
+
+    tv_iface = make_interface("02:00:5e:00:00:81", first_seen=now, last_seen=now)
+    Device.objects.filter(pk=tv_iface.device.pk).update(friendly_name="Living Room TV")
+    CastStatus.objects.create(
+        interface=tv_iface,
+        reachable=True,
+        app_id="233637DE",
+        app_name="YouTube",
+        player_state=CastStatus.PlayerState.PLAYING,
+        title="Current Video",
+        polled_at=now,
+        last_reachable_at=now,
+    )
+    # Three intervals for TV: only the latest 2 should be shown (cap = 2).
+    make_activity(
+        tv_iface.device,
+        subject="OldApp",
+        start=now - timedelta(hours=3),
+        end=now - timedelta(hours=2, minutes=40),
+        data={"app_name": "OldApp", "title": "Truncated Old Title", "player_state": "PLAYING"},
+    )
+    make_activity(
+        tv_iface.device,
+        subject="Netflix",
+        start=now - timedelta(hours=1),
+        end=now - timedelta(minutes=30),
+        data={
+            "app_name": "Netflix",
+            "title": "Previous Episode",
+            "subtitle": "Series S01E01",
+            "player_state": "PLAYING",
+        },
+    )
+    make_activity(
+        tv_iface.device,
+        subject="<script>app</script>",
+        start=now - timedelta(minutes=10),
+        end=None,
+        data={
+            "app_name": "<script>app</script>",
+            "title": "<b>Current</b>",
+            "subtitle": "<i>Sub</i>",
+            "player_state": "PLAYING",
+        },
+    )
+    # Non-Cast activity on the same device must not appear on the Cast page.
+    make_activity(
+        tv_iface.device,
+        source=Activity.Source.AW,
+        subject="alice:aw-watcher-window",
+        start=now - timedelta(minutes=5),
+        end=now,
+        data={"app": "Firefox", "title": "AW Only Title"},
+    )
+
+    # Ignored device's history must not appear.
+    ignored_iface = make_interface("02:00:5e:00:00:82", first_seen=now, last_seen=now)
+    Device.objects.filter(pk=ignored_iface.device.pk).update(friendly_name="Ignored TV", ignored=True)
+    CastStatus.objects.create(
+        interface=ignored_iface,
+        reachable=True,
+        app_id="233637DE",
+        app_name="YouTube",
+        player_state=CastStatus.PlayerState.IDLE,
+        polled_at=now,
+        last_reachable_at=now,
+    )
+    make_activity(
+        ignored_iface.device,
+        subject="YouTube",
+        start=now - timedelta(minutes=20),
+        end=now - timedelta(minutes=15),
+        data={"app_name": "YouTube", "title": "Ignored History Title", "player_state": "PLAYING"},
+    )
+
+    response = admin_client.get("/admin/cast/")
+    assert response.status_code == 200
+    history = response.context["history"]
+    assert len(history) == 1
+    assert history[0].name == "Living Room TV"
+    assert len(history[0].entries) == 2
+    assert history[0].entries[0].is_ongoing
+    assert history[0].entries[0].duration_label == "10m"
+    assert history[0].entries[1].duration_label == "30m"
+
+    content = response.content.decode()
+    assert "Recent play history" in content
+    assert "Previous Episode" in content
+    assert "Series S01E01" in content
+    assert "Ongoing" in content
+    assert ">2026-01-01 12:00 UTC</time>" in content
+    assert ">2026-01-01 12:50 UTC</time>" in content
+    assert "Truncated Old Title" not in content
+    assert "AW Only Title" not in content
+    assert "Ignored History Title" not in content
+    assert "<script>app</script>" not in content
+    assert "&lt;script&gt;app&lt;/script&gt;" in content
+    assert "&lt;b&gt;Current&lt;/b&gt;" in content
+    assert "&lt;i&gt;Sub&lt;/i&gt;" in content
+
+
+def test_device_detail_recent_activity_truncation_and_escaping(
+    admin_client: Client,
+    monkeypatch: pytest.MonkeyPatch,
+    settings: Settings,
+) -> None:
+    settings.TIME_ZONE = "Australia/Sydney"
+    monkeypatch.setattr(inventory_views, "ACTIVITY_LIMIT", 2)
+    now = datetime(2026, 1, 1, 13, 0, tzinfo=UTC)
+    monkeypatch.setattr(timezone, "now", lambda: now)
+
+    iface = make_interface("02:00:5e:00:00:83", first_seen=now, last_seen=now)
+    device = iface.device
+
+    make_activity(
+        device,
+        source=Activity.Source.CAST,
+        subject="OldApp",
+        start=now - timedelta(hours=3),
+        end=now - timedelta(hours=2),
+        data={"app_name": "OldApp", "title": "Dropped Old Activity", "player_state": "PLAYING"},
+    )
+    make_activity(
+        device,
+        source=Activity.Source.AW,
+        subject="alice:aw-watcher-window",
+        start=now - timedelta(minutes=30),
+        end=now - timedelta(minutes=15),
+        data={"app": "Editor", "title": "main.py"},
+    )
+    make_activity(
+        device,
+        source=Activity.Source.CAST,
+        subject="<script>subj</script>",
+        start=now - timedelta(minutes=5),
+        end=None,
+        data={
+            "app_name": "YouTube",
+            "title": "<img src=x>",
+            "subtitle": "<b>Sub</b>",
+            "player_state": "PAUSED",
+        },
+    )
+
+    response = admin_client.get(reverse("device_detail", args=[device.pk]))
+    assert response.status_code == 200
+    assert response.context["activities_truncated"] is True
+    assert len(response.context["activities"]) == 2
+
+    content = response.content.decode()
+    assert "Recent activity (2)" in content
+    assert "ActivityWatch" in content
+    assert "alice:aw-watcher-window" in content
+    assert "Editor: main.py" in content
+    assert "Ongoing" in content
+    assert "Paused" in content
+    assert ">2026-01-01 12:30 UTC</time>" in content
+    assert ">2026-01-01 12:45 UTC</time>" in content
+    assert ">2026-01-01 12:55 UTC</time>" in content
+    assert "Latest 2 activities shown." in content
+    assert f"{reverse('admin:inventory_activity_changelist')}?device__id__exact={device.pk}" in content
+    assert "Dropped Old Activity" not in content
+    assert "<script>subj</script>" not in content
+    assert "<img src=x>" not in content
+    assert "&lt;script&gt;subj&lt;/script&gt;" in content
+    assert "&lt;img src=x&gt;" in content
+    assert "&lt;b&gt;Sub&lt;/b&gt;" in content

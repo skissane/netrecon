@@ -5,12 +5,15 @@ service fact or an existing ``CastStatus`` row) on Cast v2 port TCP 8009 using
 ``pychromecast`` in read-only mode.
 
 Three layers are kept separate:
-- Pure parsing, quiet/idle classification, and neighbour-table correlation
-  (``parse_status``, ``correlate_polls``; quiet/idle rules live on ``CastStatus``).
+- Pure parsing, quiet/idle classification, interval transition helpers, and
+  neighbour-table correlation (``parse_status``, ``cast_activity_payload``,
+  ``matches_cast_activity``, ``resolve_device_snapshot``, ``correlate_polls``;
+  quiet/idle rules live on ``CastStatus``).
 - Read-only ``pychromecast`` client behind the ``CastProber`` protocol and
   bounded concurrent polling (``probe_pychromecast``, ``probe_all``).
 - Target selection and database orchestration (``candidate_targets``, ``run``),
-  overwriting one ``CastStatus`` row per Cast interface with no viewing history.
+  overwriting one ``CastStatus`` row per Cast interface and recording playback
+  intervals in ``Activity``.
 """
 
 import concurrent.futures
@@ -37,7 +40,7 @@ from netrecon.collector import events, ingest, lan
 from netrecon.collector.sources import neigh
 from netrecon.collector.tools import ToolError
 from netrecon.inventory.addresses import IPAddress
-from netrecon.inventory.models import AddressSighting, CastStatus, Interface, ScanRun, online_since
+from netrecon.inventory.models import Activity, AddressSighting, CastStatus, Interface, ScanRun, online_since
 
 logger = logging.getLogger(__name__)
 
@@ -176,6 +179,54 @@ def parse_status(raw: RawCastResponse) -> CastSnapshot:
         title=title,
         subtitle=subtitle,
     )
+
+
+def cast_activity_payload(snapshot: CastSnapshot) -> tuple[str, dict[str, str]] | None:
+    """Return ``(subject, data)`` for an active Cast snapshot, or ``None`` if quiet/unreachable."""
+    if not snapshot.reachable or CastStatus.is_quiet(snapshot.app_id, snapshot.app_name, snapshot.player_state):
+        return None
+    subject = snapshot.app_name or snapshot.app_id
+    data = {
+        "app_id": snapshot.app_id,
+        "app_name": snapshot.app_name,
+        "player_state": snapshot.player_state,
+        "title": snapshot.title,
+        "subtitle": snapshot.subtitle,
+    }
+    return subject, data
+
+
+def matches_cast_activity(
+    activity_subject: str,
+    activity_data: Mapping[str, object],
+    snapshot: CastSnapshot,
+) -> bool:
+    """Whether an open Cast ``Activity`` matches ``snapshot``'s playback state."""
+    payload = cast_activity_payload(snapshot)
+    if payload is None:
+        return False
+    subject, data = payload
+    return (
+        activity_subject == subject
+        and activity_data.get("app_id", "") == data["app_id"]
+        and activity_data.get("app_name", "") == data["app_name"]
+        and activity_data.get("player_state", "") == data["player_state"]
+        and activity_data.get("title", "") == data["title"]
+        and activity_data.get("subtitle", "") == data["subtitle"]
+    )
+
+
+def _snapshot_priority(snapshot: CastSnapshot) -> int:
+    if cast_activity_payload(snapshot) is not None:
+        return 0
+    if snapshot.reachable:
+        return 1
+    return 2
+
+
+def resolve_device_snapshot(snapshots: Sequence[CastSnapshot]) -> CastSnapshot:
+    """Pick the most informative snapshot when a device has multiple Cast interfaces."""
+    return min(snapshots, key=_snapshot_priority)
 
 
 def correlate_polls(
@@ -361,6 +412,89 @@ def _read_neighbours(interface_name: str, *, timeout: float, seen: datetime) -> 
     return {obs.address: obs.mac for obs in neigh.parse(raw, seen) if obs.address is not None}
 
 
+def _sync_cast_activities(
+    snapshots_by_device: Mapping[int, Sequence[CastSnapshot]],
+    prev_last_reachable_by_device: Mapping[int, datetime],
+    started: datetime,
+) -> None:
+    if not snapshots_by_device:
+        return
+    open_by_device: dict[int, list[Activity]] = {}
+    for activity in Activity.objects.filter(
+        device_id__in=snapshots_by_device,
+        source=Activity.Source.CAST,
+        end__isnull=True,
+    ).order_by("-start", "-pk"):
+        open_by_device.setdefault(activity.device_id, []).append(activity)
+
+    to_close: list[Activity] = []
+    to_create: list[Activity] = []
+
+    for device_id, snapshots in snapshots_by_device.items():
+        snap = resolve_device_snapshot(snapshots)
+        open_intervals = open_by_device.get(device_id, [])
+        payload = cast_activity_payload(snap)
+
+        if payload is not None:
+            subject, data = payload
+            if open_intervals and matches_cast_activity(open_intervals[0].subject, open_intervals[0].data, snap):
+                for extra in open_intervals[1:]:
+                    extra.end = max(extra.start, started)
+                    to_close.append(extra)
+                continue
+            for interval in open_intervals:
+                interval.end = max(interval.start, started)
+                to_close.append(interval)
+            to_create.append(
+                Activity(
+                    device_id=device_id,
+                    source=Activity.Source.CAST,
+                    subject=subject,
+                    start=started,
+                    end=None,
+                    data=data,
+                )
+            )
+        elif open_intervals:
+            close_at = started if snap.reachable else (prev_last_reachable_by_device.get(device_id) or started)
+            for interval in open_intervals:
+                interval.end = max(interval.start, close_at)
+                to_close.append(interval)
+
+    if to_close:
+        Activity.objects.bulk_update(to_close, ["end"])
+    if to_create:
+        Activity.objects.bulk_create(to_create)
+
+
+def _close_ignored_cast_activities(started: datetime) -> None:
+    """Close any open Cast intervals belonging to devices marked ignored."""
+    open_ignored = list(
+        Activity.objects.filter(
+            source=Activity.Source.CAST,
+            end__isnull=True,
+            device__ignored=True,
+        )
+    )
+    if not open_ignored:
+        return
+    device_ids = {activity.device_id for activity in open_ignored}
+    last_reachable_by_device: dict[int, datetime] = {}
+    for device_id, last_reachable in CastStatus.objects.filter(
+        interface__device_id__in=device_ids,
+        last_reachable_at__isnull=False,
+    ).values_list("interface__device_id", "last_reachable_at"):
+        if last_reachable is None:
+            continue
+        prev = last_reachable_by_device.get(device_id)
+        if prev is None or last_reachable > prev:
+            last_reachable_by_device[device_id] = last_reachable
+    for activity in open_ignored:
+        close_at = last_reachable_by_device.get(activity.device_id) or started
+        activity.end = max(activity.start, close_at)
+    Activity.objects.bulk_update(open_ignored, ["end"])
+
+
 def run(
     interface: lan.Link,
     *,
@@ -369,13 +503,14 @@ def run(
     self_macs: Collection[str],
     prober: CastProber = probe_pychromecast,
 ) -> bool:
-    """Poll known Cast devices, update ``CastStatus`` in-place, and record a ``ScanRun``."""
+    """Poll known Cast devices, update ``CastStatus`` and ``Activity`` intervals, and record a ``ScanRun``."""
     started = timezone.now()
     scan = ScanRun.objects.create(source=SOURCE, started=started)
     deadline = time.monotonic() + timeout
     try:
         targets = candidate_targets()
         if not targets:
+            _close_ignored_cast_activities(started)
             scan.status = ScanRun.Status.OK
             scan.finished = timezone.now()
             scan.save()
@@ -395,12 +530,27 @@ def run(
                 ingest.ingest(observations, gap=gap, self_macs=self_macs) if observations else ingest.IngestResult(0, 0)
             )
             interfaces_by_mac = {
-                iface.mac: iface for iface in Interface.objects.filter(mac__in=[update.mac for update in updates])
+                iface.mac: iface
+                for iface in Interface.objects.filter(mac__in=[update.mac for update in updates]).select_related(
+                    "device", "cast_status"
+                )
             }
+            prev_last_reachable_by_device: dict[int, datetime] = {}
+            snapshots_by_device: dict[int, list[CastSnapshot]] = {}
             for update in updates:
                 iface = interfaces_by_mac.get(update.mac)
                 if iface is None:
                     continue
+                try:
+                    prev_status: CastStatus | None = iface.cast_status
+                except CastStatus.DoesNotExist:
+                    prev_status = None
+                if prev_status is not None and prev_status.last_reachable_at is not None:
+                    existing = prev_last_reachable_by_device.get(iface.device_id)
+                    if existing is None or prev_status.last_reachable_at > existing:
+                        prev_last_reachable_by_device[iface.device_id] = prev_status.last_reachable_at
+                snapshots_by_device.setdefault(iface.device_id, []).append(update.snapshot)
+
                 snap = update.snapshot
                 if snap.reachable:
                     CastStatus.objects.update_or_create(
@@ -431,6 +581,8 @@ def run(
                             "last_error": snap.error,
                         },
                     )
+            _sync_cast_activities(snapshots_by_device, prev_last_reachable_by_device, started)
+            _close_ignored_cast_activities(started)
     except Exception as exc:
         logger.exception("Source %s failed", SOURCE)
         scan.status = ScanRun.Status.FAILED

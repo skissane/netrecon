@@ -9,6 +9,7 @@ from pytest_django.fixtures import Settings
 
 from netrecon.inventory.models import (
     HEARTBEAT_MAX_AGE,
+    Activity,
     AddressSighting,
     CollectorHeartbeat,
     Device,
@@ -55,6 +56,84 @@ def test_str(interface: Interface) -> None:
         str(ScanRequest(source="nmap", target="192.0.2.10", outcome=ScanRequest.Outcome.TRIGGERED, created=T0))
         == "nmap (192.0.2.10): triggered"
     )
+    assert (
+        str(Activity(device=device, source=Activity.Source.CAST, subject="YouTube", start=T0))
+        == "Printer [cast] YouTube at 2026-01-01 12:00:00"
+    )
+    assert str(Activity(device=device, source=Activity.Source.AW, start=T0)) == "Printer [aw] at 2026-01-01 12:00:00"
+
+
+def test_activity_duration_and_label(interface: Interface) -> None:
+    closed = Activity(
+        device=interface.device,
+        source=Activity.Source.CAST,
+        subject="YouTube",
+        start=T0,
+        end=T0 + timedelta(minutes=5, seconds=12),
+    )
+    assert closed.duration(T0 + timedelta(hours=1)) == timedelta(minutes=5, seconds=12)
+    assert closed.duration_label(T0 + timedelta(hours=1)) == "5m 12s"
+
+    ongoing = Activity(device=interface.device, source=Activity.Source.CAST, subject="YouTube", start=T0, end=None)
+    assert ongoing.duration(T0 + timedelta(minutes=2, seconds=30)) == timedelta(minutes=2, seconds=30)
+    assert ongoing.duration_label(T0 + timedelta(minutes=2, seconds=30)) == "2m 30s (ongoing)"
+
+    skewed = Activity(
+        device=interface.device,
+        source=Activity.Source.CAST,
+        subject="YouTube",
+        start=T0,
+        end=T0 - timedelta(seconds=10),
+    )
+    assert skewed.duration() == timedelta(0)
+    assert skewed.duration_label() == "0s"
+
+
+def test_activity_source_key_uniqueness(interface: Interface) -> None:
+    device = interface.device
+    other_device = Device.objects.create(first_seen=T0, last_seen=T0)
+
+    # Multiple NULL source_keys are allowed (used by Cast).
+    Activity.objects.create(device=device, source=Activity.Source.CAST, subject="YouTube", start=T0, source_key=None)
+    Activity.objects.create(
+        device=device,
+        source=Activity.Source.CAST,
+        subject="YouTube",
+        start=T0 + timedelta(minutes=1),
+        source_key=None,
+    )
+
+    # Non-null source_key is unique per (device, source, subject, source_key).
+    Activity.objects.create(
+        device=device,
+        source=Activity.Source.AW,
+        subject="alice:aw-watcher-window",
+        start=T0,
+        source_key="evt-1",
+    )
+    # Same source_key on another subject or another device is allowed.
+    Activity.objects.create(
+        device=device,
+        source=Activity.Source.AW,
+        subject="alice:aw-watcher-afk",
+        start=T0,
+        source_key="evt-1",
+    )
+    Activity.objects.create(
+        device=other_device,
+        source=Activity.Source.AW,
+        subject="alice:aw-watcher-window",
+        start=T0,
+        source_key="evt-1",
+    )
+    with pytest.raises(IntegrityError):
+        Activity.objects.create(
+            device=device,
+            source=Activity.Source.AW,
+            subject="alice:aw-watcher-window",
+            start=T0 + timedelta(minutes=1),
+            source_key="evt-1",
+        )
 
 
 def test_scan_run_duration() -> None:
@@ -98,18 +177,25 @@ def test_admin_pages(client: Client, interface: Interface) -> None:
     )
     scan = ScanRun.objects.create(source="neigh", started=T0)
     event = Event.objects.create(kind=Event.Kind.COLLECTOR_ERROR, created=T0)
+    activity = Activity.objects.create(
+        device=interface.device, source=Activity.Source.CAST, subject="YouTube", start=T0
+    )
     client.force_login(User.objects.create_superuser(username="admin", password="x"))
-    urls = [reverse(f"admin:inventory_{name}_changelist") for name in ("device", "interface", "scanrun", "event")]
+    urls = [
+        reverse(f"admin:inventory_{name}_changelist")
+        for name in ("device", "interface", "scanrun", "event", "activity")
+    ]
     urls += [
         reverse("admin:inventory_device_change", args=[interface.device.pk]),
         reverse("admin:inventory_interface_change", args=[interface.pk]),
         reverse("admin:inventory_scanrun_change", args=[scan.pk]),
         reverse("admin:inventory_event_change", args=[event.pk]),
+        reverse("admin:inventory_activity_change", args=[activity.pk]),
         reverse("admin:inventory_device_changelist") + "?q=192.0.2.20",
     ]
     for url in urls:
         assert client.get(url).status_code == 200, url
-    assert "02:00:5e:00:00:14" in client.get(urls[4]).content.decode()
+    assert "02:00:5e:00:00:14" in client.get(urls[5]).content.decode()
 
 
 def test_device_is_host_and_online_tracks_heartbeat(settings: Settings) -> None:
