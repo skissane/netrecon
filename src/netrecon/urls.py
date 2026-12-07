@@ -12,6 +12,7 @@ from netrecon.inventory.views import (
     device_detail_page,
     events_page,
     now_page,
+    request_device_scan,
 )
 
 urlpatterns = [
@@ -32,6 +33,7 @@ urlpatterns = [
         name="events_acknowledge_all",
     ),
     path("admin/devices/<int:device_id>/", admin.site.admin_view(device_detail_page), name="device_detail"),
+    path("admin/devices/<int:device_id>/scan/", admin.site.admin_view(request_device_scan), name="device_scan"),
     path("admin/health/", admin.site.admin_view(health_page), name="health"),
     path("admin/health/run-all/", admin.site.admin_view(run_all_sources_now), name="health_run_all"),
     path("admin/health/run/<str:source>/", admin.site.admin_view(run_source_now), name="health_run_source"),

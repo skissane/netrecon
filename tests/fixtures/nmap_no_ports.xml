@@ -1,0 +1,14 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE nmaprun>
+<nmaprun scanner="nmap" version="7.94">
+  <host>
+    <status state="up" reason="arp-response"/>
+    <address addr="192.0.2.40" addrtype="ipv4"/>
+    <address addr="02:00:5e:00:00:40" addrtype="mac"/>
+    <ports>
+      <port protocol="tcp" portid="80">
+        <state state="filtered" reason="no-response"/>
+      </port>
+    </ports>
+  </host>
+</nmaprun>

@@ -36,6 +36,13 @@ def _forbid(*_args: object, **_kwargs: object) -> NoReturn:
     raise _XmlSecurityError("DTD or entity declaration")
 
 
+def _allow_empty_doctype(
+    _doctype_name: str, system_id: str | None, public_id: str | None, has_internal_subset: bool
+) -> None:
+    if system_id is not None or public_id is not None or has_internal_subset:
+        raise _XmlSecurityError("DTD or entity declaration")
+
+
 def local_name(tag: str) -> str:
     """Strip any ``{namespace}`` prefix from an ElementTree tag."""
     return tag.rsplit("}", 1)[-1]
@@ -51,9 +58,16 @@ def parse_address(text: str) -> IPAddress | None:
     return None if address.is_unspecified else address
 
 
-def parse_xml(data: str | bytes, *, max_bytes: int = MAX_XML_BYTES) -> ET.Element | None:
+def parse_xml(
+    data: str | bytes, *, max_bytes: int = MAX_XML_BYTES, allow_empty_doctype: bool = False
+) -> ET.Element | None:
     """Parse an untrusted XML document, or None if it is empty, too large,
-    malformed, or declares a DTD or entity."""
+    malformed, or declares a DTD or entity.
+
+    When ``allow_empty_doctype`` is true, an empty ``<!DOCTYPE ...>`` with no
+    external IDs and no internal subset (such as nmap's ``<!DOCTYPE nmaprun>``)
+    is permitted; entities and external DTDs remain forbidden.
+    """
     raw = data if isinstance(data, bytes) else data.encode()
     if not raw.strip():
         return None
@@ -64,7 +78,7 @@ def parse_xml(data: str | bytes, *, max_bytes: int = MAX_XML_BYTES) -> ET.Elemen
     builder = ET.TreeBuilder()
     expat = pyexpat.ParserCreate(namespace_separator="}")
     expat.buffer_text = True
-    expat.StartDoctypeDeclHandler = _forbid
+    expat.StartDoctypeDeclHandler = _allow_empty_doctype if allow_empty_doctype else _forbid
     expat.EntityDeclHandler = _forbid
     expat.UnparsedEntityDeclHandler = _forbid
     expat.ExternalEntityRefHandler = _forbid

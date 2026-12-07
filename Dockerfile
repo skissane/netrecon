@@ -30,7 +30,7 @@ LABEL org.opencontainers.image.source="https://github.com/skissane/netrecon"
 # The network tools the collector runs. arp-scan's own vendor files are kept
 # for the OUI lookup.
 RUN apt-get update \
-    && apt-get install -y --no-install-recommends arp-scan iproute2 iputils-ping \
+    && apt-get install -y --no-install-recommends arp-scan iproute2 iputils-ping nmap \
     && rm -rf /var/lib/apt/lists/*
 
 ARG NETRECON_COMMIT_ID=""

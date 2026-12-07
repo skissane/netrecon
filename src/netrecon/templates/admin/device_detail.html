@@ -4,6 +4,7 @@
 
 {% block extrahead %}
   {{ block.super }}
+  {% if has_active_nmap_scan %}<meta http-equiv="refresh" content="{{ nmap_refresh_seconds }}">{% endif %}
   <script src="{% static 'core/local_times.js' %}" defer></script>
 {% endblock extrahead %}
 {% block extrastyle %}
@@ -34,6 +35,30 @@
           </span>
         </div>
         <div class="dd-actions">
+          {% if can_scan_device %}
+            <form class="dd-scan-form"
+                  method="post"
+                  action="{% url 'device_scan' device.pk %}">
+              {% csrf_token %}
+              {% if nmap_targets|length == 1 %}
+                <input type="hidden" name="target" value="{{ nmap_targets.0.address }}">
+              {% else %}
+                <select name="target" aria-label="Target IP address" class="dd-scan-select">
+                  {% for target in nmap_targets %}
+                    <option value="{{ target.address }}">{{ target.address }} (IPv{{ target.family }}, {{ target.scope_label }})</option>
+                  {% endfor %}
+                </select>
+              {% endif %}
+              <input type="hidden" name="profile" value="{{ nmap_profiles.0.0 }}">
+              <button type="submit" class="button">Scan this device</button>
+            </form>
+          {% elif is_host %}
+            <span class="dd-quiet">Cannot scan this machine</span>
+          {% elif not collector_alive %}
+            <span class="dd-quiet">Collector down</span>
+          {% else %}
+            <span class="dd-quiet">No scannable LAN address</span>
+          {% endif %}
           <a class="button"
              href="{% url 'admin:inventory_device_change' device.pk %}">Edit device</a>
         </div>
@@ -66,6 +91,47 @@
       </dl>
       {% if device.notes %}<p class="dd-notes">{{ device.notes }}</p>{% endif %}
     </section>
+    {% if nmap_requests %}
+      <section class="module dd-section">
+        <h2>On-demand nmap scans</h2>
+        <table class="dd-table">
+          <thead>
+            <tr>
+              <th scope="col">Target</th>
+              <th scope="col">Profile</th>
+              <th scope="col">Status</th>
+              <th scope="col">Requested</th>
+              <th scope="col">Duration</th>
+              <th scope="col">Result</th>
+              <th scope="col">Raw output</th>
+            </tr>
+          </thead>
+          <tbody>
+            {% for req in nmap_requests %}
+              <tr>
+                <td class="dd-mono">{{ req.target }}</td>
+                <td>{{ req.profile_label }}</td>
+                <td>
+                  <span class="dd-badge dd-status-{{ req.status }}">{{ req.status_label }}</span>
+                </td>
+                <td>
+                  <time data-lt-local datetime="{{ req.created_iso }}">{{ req.created|utc|date:"Y-m-d H:i" }} UTC</time>
+                </td>
+                <td>{{ req.duration_label }}</td>
+                <td>{{ req.result_summary|default:"—" }}</td>
+                <td>
+                  {% if req.scan_run_id %}
+                    <a href="{% url 'admin:inventory_scanrun_change' req.scan_run_id %}">Scan run #{{ req.scan_run_id }}</a>
+                  {% else %}
+                    —
+                  {% endif %}
+                </td>
+              </tr>
+            {% endfor %}
+          </tbody>
+        </table>
+      </section>
+    {% endif %}
     <section class="module dd-section">
       <h2>Interfaces ({{ interfaces|length }})</h2>
       {% if interfaces %}

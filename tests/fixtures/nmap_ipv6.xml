@@ -1,0 +1,14 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE nmaprun>
+<nmaprun scanner="nmap" args="nmap --privileged -sS -sV -O --top-ports 100 -6 -oX - 2001:db8:0:1::30" version="7.94">
+  <host starttime="1767268800" endtime="1767268808">
+    <status state="up" reason="nd-response"/>
+    <address addr="2001:db8:0:1::30" addrtype="ipv6"/>
+    <ports>
+      <port protocol="tcp" portid="8080">
+        <state state="open" reason="syn-ack"/>
+        <service name="http" product="MediaServer" version="2.1" hostname="player.local" devicetype="media device"/>
+      </port>
+    </ports>
+  </host>
+</nmaprun>

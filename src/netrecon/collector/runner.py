@@ -31,6 +31,7 @@ from netrecon.collector.sources import (
     mld,
     neigh,
     netbios,
+    nmap,
     passive,
     rdns,
     ssdp,
@@ -531,9 +532,124 @@ def passive_job(stop: threading.Event) -> Job:
     )
 
 
+def process_one_nmap_request(timeout: float) -> bool:
+    """Process the oldest pending on-demand nmap ``ScanRequest``, if any.
+
+    Returns ``True`` even when an individual target scan fails so the polling
+    job does not enter exponential backoff because one device was unreachable.
+    """
+    req = (
+        ScanRequest.objects.select_related("interface")
+        .filter(source=nmap.SOURCE, status=ScanRequest.Status.PENDING)
+        .exclude(target="")
+        .order_by("created", "pk")
+        .first()
+    )
+    if req is None:
+        return True
+
+    now = timezone.now()
+    req.status = ScanRequest.Status.RUNNING
+    req.started = now
+    req.handled = now
+    req.outcome = ScanRequest.Outcome.TRIGGERED
+    req.save(update_fields=["status", "started", "handled", "outcome"])
+
+    try:
+        target = nmap.validate_target(
+            req.target,
+            settings.NETRECON_LAN_SUBNETS,
+            host_ips=settings.NETRECON_HOST_IPS,
+        )
+    except ValueError as e:
+        req.status = ScanRequest.Status.FAILED
+        req.finished = timezone.now()
+        req.result_summary = str(e)
+        req.save(update_fields=["status", "finished", "result_summary"])
+        return True
+
+    interface = find_lan_interface()
+    if interface is None:
+        req.status = ScanRequest.Status.FAILED
+        req.finished = timezone.now()
+        req.result_summary = "Could not find the LAN interface"
+        req.save(update_fields=["status", "finished", "result_summary"])
+        return True
+
+    scan_run = ScanRun.objects.create(source=nmap.SOURCE, started=now)
+    profile = req.profile or nmap.PROFILE_STANDARD
+    fallback_mac = req.interface.mac if req.interface is not None else None
+    try:
+        raw = nmap.run(interface.name, target, profile=profile, timeout=timeout)
+        scan_run.set_raw_output(raw)
+        parsed = nmap.parse(
+            raw,
+            scan_run.started,
+            fallback_mac=fallback_mac,
+            known_macs=ingest.recent_macs(online_since(scan_run.started)),
+        )
+        self_macs = set(settings.NETRECON_HOST_MACS)
+        if interface.mac:
+            self_macs.add(interface.mac)
+        result = ingest.ingest(
+            parsed.observations,
+            gap=settings.NETRECON_ONLINE_WINDOW,
+            self_macs=self_macs,
+        )
+    except Exception as e:
+        logger.exception("On-demand nmap scan for %s failed", req.target)
+        error_text = str(e) or type(e).__name__
+        scan_run.status = ScanRun.Status.FAILED
+        scan_run.error = error_text
+        scan_run.finished = timezone.now()
+        scan_run.save()
+        req.status = ScanRequest.Status.FAILED
+        req.finished = scan_run.finished
+        req.scan_run = scan_run
+        req.result_summary = error_text
+        req.save(update_fields=["status", "finished", "scan_run", "result_summary"])
+        return True
+
+    scan_run.status = ScanRun.Status.OK
+    scan_run.observation_count = result.observations
+    scan_run.new_interface_count = result.new_interfaces
+    if result.interface_ids:
+        scan_run.interfaces.set(result.interface_ids)
+    scan_run.finished = timezone.now()
+    scan_run.save()
+    logger.info(
+        "On-demand nmap scan for %s: %d observations, %d new interfaces (%s)",
+        req.target,
+        result.observations,
+        result.new_interfaces,
+        parsed.summary,
+    )
+    req.status = ScanRequest.Status.OK
+    req.finished = scan_run.finished
+    req.scan_run = scan_run
+    req.result_summary = parsed.summary
+    req.save(update_fields=["status", "finished", "scan_run", "result_summary"])
+    return True
+
+
+def nmap_job() -> Job:
+    """Poll for user-requested on-demand nmap scans and run them one at a time."""
+    interval = settings.NETRECON_NMAP_POLL_INTERVAL
+    timeout = float(settings.NETRECON_NMAP_TIMEOUT)
+    return Job(
+        name=nmap.SOURCE,
+        interval=interval.total_seconds(),
+        timeout=timeout,
+        run=process_one_nmap_request,
+        jitter=0.0,
+        on_demand=True,
+    )
+
+
 def jobs(stop: threading.Event | None = None) -> list[Job]:
     """The jobs to run. Each new source adds a job here, with its interval
-    from settings. Continuous jobs are included only when ``stop`` is given."""
+    from settings. Continuous and on-demand polling jobs are included only when
+    ``stop`` is given."""
     if not settings.NETRECON_LAN_SUBNETS:
         logger.warning("Neither NETRECON_LAN_SUBNET nor NETRECON_LAN_SUBNET6 is set, so there's nothing to discover")
         return []
@@ -553,8 +669,10 @@ def jobs(stop: threading.Event | None = None) -> list[Job]:
         cast_job(),
         fingerbank_job(),
     ]
-    if stop is not None and settings.NETRECON_PASSIVE_ENABLED:
-        result.append(passive_job(stop))
+    if stop is not None:
+        if settings.NETRECON_PASSIVE_ENABLED:
+            result.append(passive_job(stop))
+        result.append(nmap_job())
     return result
 
 
@@ -573,12 +691,20 @@ def report_timeout(job: Job) -> None:
 
 
 def mark_unfinished_runs() -> None:
-    """Close the ScanRuns a previous collector left running when it stopped."""
+    """Close the ScanRuns and running ScanRequests a previous collector left unfinished."""
+    now = timezone.now()
     count = ScanRun.objects.filter(status=ScanRun.Status.RUNNING).update(
-        status=ScanRun.Status.FAILED, error="The collector stopped before the run finished", finished=timezone.now()
+        status=ScanRun.Status.FAILED, error="The collector stopped before the run finished", finished=now
     )
     if count:
         logger.warning("Marked %d unfinished scan runs as failed", count)
+    req_count = ScanRequest.objects.filter(status=ScanRequest.Status.RUNNING).update(
+        status=ScanRequest.Status.FAILED,
+        result_summary="The collector stopped before the scan finished",
+        finished=now,
+    )
+    if req_count:
+        logger.warning("Marked %d unfinished scan requests as failed", req_count)
 
 
 def record_start() -> None:
@@ -659,7 +785,7 @@ def run(stop: threading.Event, scheduler: Scheduler | None = None) -> None:
     drop_stale_scan_requests()
     if scheduler is None:
         scheduled_jobs = jobs(stop)
-        SourceSchedule.objects.exclude(source__in=[job.name for job in scheduled_jobs]).delete()
+        SourceSchedule.objects.exclude(source__in=[job.name for job in scheduled_jobs if not job.on_demand]).delete()
         last_beat = time.monotonic()
 
         def on_tick() -> None:

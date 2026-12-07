@@ -248,6 +248,11 @@ NETRECON_TUYA_INTERVAL = timedelta(seconds=_env_positive_int("NETRECON_TUYA_INTE
 NETRECON_CAST_INTERVAL = timedelta(seconds=_env_positive_int("NETRECON_CAST_INTERVAL_SECONDS", 60))
 NETRECON_FINGERBANK_INTERVAL = timedelta(seconds=_env_positive_int("NETRECON_FINGERBANK_INTERVAL_SECONDS", 900))
 
+# On-demand nmap scans: how often the collector polls for pending ScanRequest rows
+# and how long a single nmap scan may take.
+NETRECON_NMAP_POLL_INTERVAL = timedelta(seconds=_env_positive_int("NETRECON_NMAP_POLL_INTERVAL_SECONDS", 5))
+NETRECON_NMAP_TIMEOUT = _env_positive_int("NETRECON_NMAP_TIMEOUT_SECONDS", 180)
+
 # Optional Fingerbank API key file (settable from the Settings page) and hourly
 # lookup cap (free account limit is 600/hour; 500 leaves headroom).
 NETRECON_FINGERBANK_API_KEY_FILE = (

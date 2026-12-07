@@ -1,5 +1,7 @@
 """Custom admin views for the inventory: "Now", Device detail and Events (PLAN.md §7)."""
 
+import contextlib
+import ipaddress
 from collections import defaultdict
 from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass
@@ -18,8 +20,9 @@ from django.utils import timezone
 from django.views.decorators.http import require_POST
 
 from netrecon.collector import health
+from netrecon.collector.sources import nmap
 from netrecon.core.durations import format_duration
-from netrecon.inventory.addresses import address_sort_key
+from netrecon.inventory.addresses import Scope, address_scope, address_sort_key
 from netrecon.inventory.models import (
     AddressSighting,
     CastStatus,
@@ -28,7 +31,9 @@ from netrecon.inventory.models import (
     Event,
     Fact,
     Interface,
+    ScanRequest,
     ScanRun,
+    heartbeat_is_fresh,
     online_devices_q,
     online_since,
 )
@@ -546,6 +551,130 @@ class ScanRunRow:
     new_interface_count: int
 
 
+@dataclass(frozen=True)
+class NmapTarget:
+    address: str
+    interface_id: int
+    interface_mac: str
+    family: int
+    scope_label: str
+    last_seen: datetime
+
+
+@dataclass(frozen=True)
+class NmapRequestRow:
+    id: int
+    target: str
+    profile: str
+    profile_label: str
+    status: str
+    status_label: str
+    requested_by: str
+    created: datetime
+    created_iso: str
+    started: datetime | None
+    started_iso: str
+    finished: datetime | None
+    finished_iso: str
+    duration_label: str
+    result_summary: str
+    scan_run_id: int | None
+
+
+_NMAP_SCOPE_PRIORITY: dict[Scope, int] = {
+    Scope.GLOBAL: 1,
+    Scope.ULA: 2,
+    Scope.LINK_LOCAL: 3,
+}
+_VALID_NMAP_PROFILES = frozenset(choice.value for choice in ScanRequest.Profile)
+NMAP_REQUEST_HISTORY_LIMIT = 10
+
+
+def _scannable_targets(device: Device, *, sightings: Sequence[AddressSighting] | None = None) -> list[NmapTarget]:
+    """Return scannable LAN IP addresses for ``device``, best target first."""
+    if sightings is None:
+        sightings = list(
+            AddressSighting.objects.filter(interface__device=device, interface__is_self=False)
+            .select_related("interface")
+            .order_by("-last_seen", "-pk")
+        )
+    allowed_networks = settings.NETRECON_LAN_SUBNETS
+    host_ips = settings.NETRECON_HOST_IPS
+    by_ip: dict[ipaddress.IPv4Address | ipaddress.IPv6Address, NmapTarget] = {}
+    for sighting in sightings:
+        if sighting.interface.is_self:
+            continue
+        with contextlib.suppress(ValueError):
+            ip = nmap.validate_target(sighting.address, allowed_networks, host_ips=host_ips)
+            if ip in by_ip:
+                continue
+            by_ip[ip] = NmapTarget(
+                address=str(ip),
+                interface_id=sighting.interface_id,
+                interface_mac=sighting.interface.mac,
+                family=ip.version,
+                scope_label=str(sighting.get_scope_display()),
+                last_seen=sighting.last_seen,
+            )
+
+    def sort_key(item: tuple[ipaddress.IPv4Address | ipaddress.IPv6Address, NmapTarget]) -> tuple[int, float, str]:
+        ip, target = item
+        priority = 0 if ip.version == 4 else _NMAP_SCOPE_PRIORITY.get(address_scope(ip), 4)
+        return (priority, -target.last_seen.timestamp(), target.address)
+
+    return [target for _ip, target in sorted(by_ip.items(), key=sort_key)]
+
+
+@require_POST
+def request_device_scan(request: HttpRequest, device_id: int) -> HttpResponse:
+    """Queue an on-demand nmap scan for one of ``device``'s LAN addresses."""
+    device = get_object_or_404(Device, pk=device_id)
+    if device.is_host():
+        messages.warning(request, "Cannot scan this machine: the collector cannot reach the host over macvlan.")
+        return redirect(device.get_absolute_url())
+    if not heartbeat_is_fresh():
+        messages.warning(request, "Collector is down.")
+        return redirect(device.get_absolute_url())
+
+    targets = _scannable_targets(device)
+    targets_by_address = {t.address: t for t in targets}
+    raw_target = request.POST.get("target", "").strip()
+    if not raw_target and len(targets) == 1:
+        chosen = targets[0]
+    else:
+        chosen_opt = targets_by_address.get(raw_target)
+        if chosen_opt is None:
+            messages.warning(request, "Selected address is not a scannable LAN address for this device.")
+            return redirect(device.get_absolute_url())
+        chosen = chosen_opt
+
+    profile = request.POST.get("profile", "").strip() or ScanRequest.Profile.STANDARD
+    if profile not in _VALID_NMAP_PROFILES:
+        messages.warning(request, f"Unknown scan profile: {profile}.")
+        return redirect(device.get_absolute_url())
+
+    if ScanRequest.objects.filter(
+        source=nmap.SOURCE,
+        target=chosen.address,
+        status__in=(ScanRequest.Status.PENDING, ScanRequest.Status.RUNNING),
+    ).exists():
+        messages.info(request, f"An nmap scan for {chosen.address} is already queued or running.")
+        return redirect(device.get_absolute_url())
+
+    ScanRequest.objects.create(
+        source=nmap.SOURCE,
+        target=chosen.address,
+        profile=profile,
+        device=device,
+        interface_id=chosen.interface_id,
+        status=ScanRequest.Status.PENDING,
+        requested_by=request.user.get_username(),
+        created=timezone.now(),
+    )
+    messages.success(request, f"Queued nmap scan for {chosen.address}.")
+    return redirect(device.get_absolute_url())
+
+
 def _segment(first_seen: datetime, last_seen: datetime, span_start: datetime, total_seconds: float) -> TimelineSegment:
     if total_seconds <= 0:
         return TimelineSegment(left_pct=0.0, width_pct=100.0)
@@ -696,6 +825,40 @@ def device_detail_page(request: HttpRequest, device_id: int) -> HttpResponse:
         for run in runs
     )
 
+    collector_alive = heartbeat_is_fresh(now)
+    nmap_targets = [] if is_host else _scannable_targets(device, sightings=None if truncated else raw_sightings)
+    nmap_profiles = [(choice.value, str(choice.label)) for choice in ScanRequest.Profile]
+    recent_nmap = list(
+        ScanRequest.objects.filter(device=device, source=nmap.SOURCE)
+        .select_related("scan_run")
+        .order_by("-created", "-pk")[:NMAP_REQUEST_HISTORY_LIMIT]
+    )
+    nmap_requests = tuple(
+        NmapRequestRow(
+            id=req.pk,
+            target=req.target,
+            profile=req.profile,
+            profile_label=str(req.get_profile_display()) if req.profile else str(ScanRequest.Profile.STANDARD.label),
+            status=req.status,
+            status_label=str(req.get_status_display()),
+            requested_by=req.requested_by,
+            created=req.created,
+            created_iso=format_utc_iso(req.created),
+            started=req.started,
+            started_iso=format_utc_iso(req.started) if req.started is not None else "",
+            finished=req.finished,
+            finished_iso=format_utc_iso(req.finished) if req.finished is not None else "",
+            duration_label=req.duration_label(now),
+            result_summary=req.result_summary,
+            scan_run_id=req.scan_run_id,
+        )
+        for req in recent_nmap
+    )
+    has_active_nmap_scan = any(
+        req.status in (ScanRequest.Status.PENDING, ScanRequest.Status.RUNNING) for req in recent_nmap
+    )
+    can_scan_device = not is_host and bool(nmap_targets) and collector_alive
+
     friendly = device.friendly_name.strip()
     if friendly:
         display_name = friendly
@@ -713,7 +876,7 @@ def device_detail_page(request: HttpRequest, device_id: int) -> HttpResponse:
         "display_name": display_name,
         "is_unnamed": is_unnamed,
         "is_host": is_host,
-        "is_online": device.is_online(now),
+        "is_online": device.is_online(now, heartbeat_fresh=collector_alive),
         "first_seen_iso": format_utc_iso(device.first_seen),
         "last_seen_iso": format_utc_iso(device.last_seen),
         "interfaces": interface_rows,
@@ -724,5 +887,12 @@ def device_detail_page(request: HttpRequest, device_id: int) -> HttpResponse:
         "timeline_limit": TIMELINE_LIMIT,
         "fact_groups": fact_groups,
         "scan_runs": scan_runs,
+        "collector_alive": collector_alive,
+        "nmap_targets": nmap_targets,
+        "nmap_profiles": nmap_profiles,
+        "nmap_requests": nmap_requests,
+        "has_active_nmap_scan": has_active_nmap_scan,
+        "nmap_refresh_seconds": max(1, round(settings.NETRECON_NMAP_POLL_INTERVAL.total_seconds())),
+        "can_scan_device": can_scan_device,
     }
     return TemplateResponse(request, "admin/device_detail.html", context)

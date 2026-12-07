@@ -24,6 +24,7 @@ from netrecon.collector.sources import (
     mld,
     neigh,
     netbios,
+    nmap,
     passive,
     rdns,
     ssdp,
@@ -109,6 +110,7 @@ def test_run_schedules_the_jobs(monkeypatch: pytest.MonkeyPatch, settings: Setti
         "cast",
         "fingerbank",
         "passive",
+        "nmap",
     ]
 
 
@@ -1519,3 +1521,160 @@ def test_drop_stale_scan_requests_ignores_only_pending_whole_source_requests() -
     targeted.refresh_from_db()
     assert stale.handled is not None and stale.outcome == ScanRequest.Outcome.IGNORED
     assert targeted.handled is None
+
+
+@pytest.mark.django_db
+@pytest.mark.usefixtures("lan_found")
+def test_nmap_job_idle_makes_no_scan_run(monkeypatch: pytest.MonkeyPatch) -> None:
+    called = False
+
+    def should_not_run(*_args: object, **_kwargs: object) -> str:
+        nonlocal called
+        called = True
+        return ""
+
+    monkeypatch.setattr(nmap, "run", should_not_run)
+    job = runner.nmap_job()
+    assert job.on_demand is True
+    assert job.run(30) is True
+    assert called is False
+    assert not ScanRun.objects.exists()
+
+
+@pytest.mark.django_db
+@pytest.mark.usefixtures("lan_found")
+def test_nmap_job_runs_pending_request_and_ingests_facts(monkeypatch: pytest.MonkeyPatch) -> None:
+    now = timezone.now()
+    ingest.ingest(
+        [
+            ingest.Observation(
+                mac="02:00:5e:00:00:14",
+                source="arp-scan",
+                seen=now - timedelta(minutes=1),
+                address=ipaddress.ip_address("192.0.2.20"),
+            )
+        ],
+        gap=timedelta(minutes=5),
+    )
+    iface = Interface.objects.get(mac="02:00:5e:00:00:14")
+    req = ScanRequest.objects.create(
+        source=nmap.SOURCE,
+        target="192.0.2.20",
+        profile=ScanRequest.Profile.STANDARD,
+        device=iface.device,
+        interface=iface,
+        requested_by="netadmin",
+        created=now,
+    )
+
+    raw = read_fixture("nmap_ipv4.xml")
+    calls: list[tuple[str, IPAddress, str, float]] = []
+
+    def fake_run(interface: str, target: IPAddress, *, profile: str, timeout: float) -> str:
+        calls.append((interface, target, profile, timeout))
+        return raw
+
+    monkeypatch.setattr(nmap, "run", fake_run)
+    assert runner.nmap_job().run(120) is True
+    assert calls == [("eth1", ipaddress.IPv4Address("192.0.2.20"), "standard", 120)]
+
+    req.refresh_from_db()
+    assert req.status == ScanRequest.Status.OK
+    assert req.outcome == ScanRequest.Outcome.TRIGGERED
+    assert req.started is not None
+    assert req.finished is not None
+    assert req.handled is not None
+    assert req.result_summary == "3 open ports (22/tcp, 80/tcp, 443/tcp); OS: Linux 5.4 - 5.15 (96%)"
+    assert req.scan_run is not None
+
+    scan = req.scan_run
+    assert (scan.source, scan.status, scan.observation_count, scan.new_interface_count) == ("nmap", "ok", 1, 0)
+    assert scan.get_raw_output() == raw
+    assert list(scan.interfaces.values_list("mac", flat=True)) == ["02:00:5e:00:00:14"]
+    assert set(Fact.objects.filter(interface=iface, source="nmap").values_list("key", "value")) == {
+        ("device_type", "general purpose"),
+        ("hostname", "server.example.lan"),
+        ("os", "Linux 4.15 - 5.19 (92%)"),
+        ("os", "Linux 5.4 - 5.15 (96%)"),
+        ("service", "22/tcp ssh (OpenSSH 9.6p1 Ubuntu Linux)"),
+        ("service", "443/tcp https"),
+        ("service", "80/tcp http (nginx 1.24.0)"),
+    }
+
+
+@pytest.mark.django_db
+@pytest.mark.usefixtures("lan_found")
+def test_nmap_job_records_tool_failure_without_backoff(monkeypatch: pytest.MonkeyPatch) -> None:
+    req = ScanRequest.objects.create(
+        source=nmap.SOURCE,
+        target="192.0.2.20",
+        profile=ScanRequest.Profile.STANDARD,
+        created=timezone.now(),
+    )
+
+    def fail(interface: str, target: IPAddress, *, profile: str, timeout: float) -> str:
+        raise ToolError("nmap timed out after 120s")
+
+    monkeypatch.setattr(nmap, "run", fail)
+    # Returns True so the polling job does not back off.
+    assert runner.nmap_job().run(120) is True
+
+    req.refresh_from_db()
+    assert req.status == ScanRequest.Status.FAILED
+    assert req.finished is not None
+    assert req.result_summary == "nmap timed out after 120s"
+    assert req.scan_run is not None
+    assert req.scan_run.status == ScanRun.Status.FAILED
+    assert req.scan_run.error == "nmap timed out after 120s"
+
+
+@pytest.mark.django_db
+@pytest.mark.usefixtures("lan_found")
+def test_nmap_job_rejects_invalid_target_without_scan_run() -> None:
+    req = ScanRequest.objects.create(
+        source=nmap.SOURCE,
+        target="198.51.100.50",
+        profile=ScanRequest.Profile.STANDARD,
+        created=timezone.now(),
+    )
+    assert runner.nmap_job().run(120) is True
+    req.refresh_from_db()
+    assert req.status == ScanRequest.Status.FAILED
+    assert req.scan_run is None
+    assert "outside configured LAN subnets" in req.result_summary
+    assert not ScanRun.objects.exists()
+
+
+@pytest.mark.django_db
+def test_mark_unfinished_runs_fails_running_scan_requests_only() -> None:
+    now = timezone.now()
+    running_req = ScanRequest.objects.create(
+        source=nmap.SOURCE, target="192.0.2.20", status=ScanRequest.Status.RUNNING, started=now, created=now
+    )
+    pending_req = ScanRequest.objects.create(
+        source=nmap.SOURCE, target="192.0.2.21", status=ScanRequest.Status.PENDING, created=now
+    )
+    runner.mark_unfinished_runs()
+    running_req.refresh_from_db()
+    pending_req.refresh_from_db()
+    assert running_req.status == ScanRequest.Status.FAILED
+    assert running_req.finished is not None
+    assert "stopped before the scan finished" in running_req.result_summary
+    assert pending_req.status == ScanRequest.Status.PENDING
+    assert pending_req.finished is None
+
+
+@pytest.mark.django_db
+def test_on_demand_job_excluded_from_snapshots_and_trigger_now() -> None:
+    sched = Scheduler(
+        [
+            Job("neigh", interval=60, timeout=10, run=lambda timeout: True, jitter=0.0),
+            Job("nmap", interval=5, timeout=180, run=lambda timeout: True, jitter=0.0, on_demand=True),
+        ],
+        clock=FakeClock(),
+        spawn=spawn_inline,
+        random_fraction=lambda: 0.0,
+    )
+    assert [snap.name for snap in sched.snapshots()] == ["neigh"]
+    assert sched.trigger_now("nmap") is False
+    assert sched.running_since("nmap") is None

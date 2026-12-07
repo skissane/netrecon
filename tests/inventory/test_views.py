@@ -11,7 +11,15 @@ from pytest_django import DjangoAssertNumQueries
 from pytest_django.fixtures import Settings
 
 from netrecon.inventory import views as inventory_views
-from netrecon.inventory.models import HEARTBEAT_MAX_AGE, CastStatus, CollectorHeartbeat, Device, Event, ScanRun
+from netrecon.inventory.models import (
+    HEARTBEAT_MAX_AGE,
+    CastStatus,
+    CollectorHeartbeat,
+    Device,
+    Event,
+    ScanRequest,
+    ScanRun,
+)
 from netrecon.inventory.views import (
     MIN_BAR_WIDTH_PCT,
     DeviceRow,
@@ -656,8 +664,9 @@ def test_device_detail_bounded_queries(admin_client: Client, django_assert_num_q
         run = ScanRun.objects.create(source="neigh", started=now, finished=now, status=ScanRun.Status.OK)
         run.interfaces.add(iface)
 
-    # Constant query count: session/user (2) + device + interfaces + sightings + facts + scan runs.
-    with django_assert_num_queries(7):
+    # Constant query count: session/user (2) + device + interfaces + sightings
+    # + facts + scan runs + heartbeat + nmap requests.
+    with django_assert_num_queries(9):
         response = admin_client.get(reverse("device_detail", args=[device.pk]))
     assert response.status_code == 200
 
@@ -885,3 +894,125 @@ def test_device_detail_shows_scan_run_durations(admin_client: Client) -> None:
     content = response.content.decode()
     assert "4.5s" in content
     assert "(running)" in content
+
+
+def test_device_scan_button_and_post_queues_request(admin_client: Client, settings: Settings) -> None:
+    settings.NETRECON_LAN_SUBNETS = [
+        ipaddress.ip_network("192.0.2.0/24"),
+        ipaddress.ip_network("2001:db8:0:1::/64"),
+    ]
+    now = timezone.now()
+    CollectorHeartbeat.objects.create(pk=1, last_alive=now)
+    iface = make_interface("02:00:5e:00:00:14", first_seen=now, last_seen=now)
+    make_sighting(iface, "192.0.2.20", first_seen=now)
+    make_sighting(iface, "2001:db8:0:1::20", first_seen=now)
+
+    detail_url = reverse("device_detail", args=[iface.device.pk])
+    scan_url = reverse("device_scan", args=[iface.device.pk])
+
+    response = admin_client.get(detail_url)
+    assert response.status_code == 200
+    assert response.context["can_scan_device"] is True
+    assert [t.address for t in response.context["nmap_targets"]] == ["192.0.2.20", "2001:db8:0:1::20"]
+    assert response.context["has_active_nmap_scan"] is False
+    content = response.content.decode()
+    assert "Scan this device" in content
+    assert '<select name="target"' in content
+    assert 'http-equiv="refresh"' not in content
+
+    # GET is not allowed on the scan endpoint.
+    assert admin_client.get(scan_url).status_code == 405
+
+    # POST queues a ScanRequest and redirects to device detail.
+    post_resp = admin_client.post(scan_url, {"target": "192.0.2.20", "profile": "standard"})
+    assert post_resp.status_code == 302
+    assert post_resp["Location"] == detail_url
+
+    req = ScanRequest.objects.get()
+    assert (req.source, req.target, req.profile, req.status) == ("nmap", "192.0.2.20", "standard", "pending")
+    assert req.device_id == iface.device.pk
+    assert req.interface_id == iface.pk
+    assert req.requested_by == "admin"
+
+    # Repeat POST for the same target is deduplicated.
+    dup_resp = admin_client.post(scan_url, {"target": "192.0.2.20", "profile": "standard"})
+    assert dup_resp.status_code == 302
+    assert ScanRequest.objects.count() == 1
+
+    # Detail page now shows auto-refresh and the pending request row.
+    active_resp = admin_client.get(detail_url)
+    assert active_resp.context["has_active_nmap_scan"] is True
+    active_html = active_resp.content.decode()
+    assert 'http-equiv="refresh" content="5"' in active_html
+    assert "On-demand nmap scans" in active_html
+    assert "Pending" in active_html
+
+    # Once finished with a ScanRun, auto-refresh stops and the result + ScanRun link are shown.
+    run = ScanRun.objects.create(
+        source="nmap",
+        started=now,
+        finished=now + timedelta(seconds=8),
+        status=ScanRun.Status.OK,
+        observation_count=1,
+    )
+    req.status = ScanRequest.Status.OK
+    req.started = now
+    req.finished = now + timedelta(seconds=8)
+    req.scan_run = run
+    req.result_summary = "1 open port (22/tcp); OS: Linux 5.4 (96%)"
+    req.save()
+
+    done_resp = admin_client.get(detail_url)
+    assert done_resp.context["has_active_nmap_scan"] is False
+    done_html = done_resp.content.decode()
+    assert 'http-equiv="refresh"' not in done_html
+    assert "1 open port (22/tcp); OS: Linux 5.4 (96%)" in done_html
+    assert reverse("admin:inventory_scanrun_change", args=[run.pk]) in done_html
+
+
+def test_device_scan_rejects_invalid_target_host_and_down_collector(admin_client: Client, settings: Settings) -> None:
+    settings.NETRECON_LAN_SUBNETS = [ipaddress.ip_network("192.0.2.0/24")]
+    settings.NETRECON_HOST_MACS = frozenset({"02:00:5e:00:00:01"})
+    now = timezone.now()
+
+    host_iface = make_interface("02:00:5e:00:00:01", is_self=True, first_seen=now, last_seen=now)
+    make_sighting(host_iface, "192.0.2.10", first_seen=now)
+
+    lan_iface = make_interface("02:00:5e:00:00:14", first_seen=now, last_seen=now)
+    make_sighting(lan_iface, "192.0.2.20", first_seen=now)
+
+    scan_url = reverse("device_scan", args=[lan_iface.device.pk])
+
+    # Unauthenticated POST redirects to admin login.
+    anon_resp = Client().post(scan_url, {"target": "192.0.2.20"})
+    assert anon_resp.status_code == 302
+    assert "/admin/login/" in anon_resp["Location"]
+
+    # Collector down -> rejected.
+    down_resp = admin_client.post(scan_url, {"target": "192.0.2.20"})
+    assert down_resp.status_code == 302
+    assert not ScanRequest.objects.exists()
+
+    CollectorHeartbeat.objects.create(pk=1, last_alive=now)
+
+    # Host device -> rejected.
+    host_resp = admin_client.post(reverse("device_scan", args=[host_iface.device.pk]), {"target": "192.0.2.10"})
+    assert host_resp.status_code == 302
+    assert not ScanRequest.objects.exists()
+
+    # Address not belonging to this device -> rejected.
+    other_resp = admin_client.post(scan_url, {"target": "192.0.2.99"})
+    assert other_resp.status_code == 302
+    assert not ScanRequest.objects.exists()
+
+    # Unknown profile -> rejected.
+    bad_profile_resp = admin_client.post(scan_url, {"target": "192.0.2.20", "profile": "bogus"})
+    assert bad_profile_resp.status_code == 302
+    assert not ScanRequest.objects.exists()
+
+    # Single-target device can omit target field and uses hidden input on detail page.
+    detail_html = admin_client.get(reverse("device_detail", args=[lan_iface.device.pk])).content.decode()
+    assert '<input type="hidden" name="target" value="192.0.2.20">' in detail_html
+    ok_resp = admin_client.post(scan_url, {})
+    assert ok_resp.status_code == 302
+    assert ScanRequest.objects.filter(source="nmap", target="192.0.2.20").count() == 1

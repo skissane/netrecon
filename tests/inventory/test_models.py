@@ -55,6 +55,31 @@ def test_str(interface: Interface) -> None:
         str(ScanRequest(source="nmap", target="192.0.2.10", outcome=ScanRequest.Outcome.TRIGGERED, created=T0))
         == "nmap (192.0.2.10): triggered"
     )
+    assert (
+        str(ScanRequest(source="nmap", target="192.0.2.10", status=ScanRequest.Status.OK, created=T0))
+        == "nmap (192.0.2.10): ok"
+    )
+
+
+def test_scan_request_duration() -> None:
+    pending = ScanRequest(source="nmap", target="192.0.2.20", created=T0)
+    assert pending.duration(T0 + timedelta(seconds=5)) is None
+    assert pending.duration_label(T0 + timedelta(seconds=5)) == "—"
+
+    running = ScanRequest(source="nmap", target="192.0.2.20", status=ScanRequest.Status.RUNNING, started=T0, created=T0)
+    assert running.duration(T0 + timedelta(seconds=12)) == timedelta(seconds=12)
+    assert running.duration_label(T0 + timedelta(seconds=12)) == "12s (running)"
+
+    finished = ScanRequest(
+        source="nmap",
+        target="192.0.2.20",
+        status=ScanRequest.Status.OK,
+        started=T0,
+        finished=T0 + timedelta(seconds=4.5),
+        created=T0,
+    )
+    assert finished.duration(T0 + timedelta(minutes=5)) == timedelta(seconds=4.5)
+    assert finished.duration_label(T0 + timedelta(minutes=5)) == "4.5s"
 
 
 def test_scan_run_duration() -> None:
@@ -97,19 +122,26 @@ def test_admin_pages(client: Client, interface: Interface) -> None:
         interface=interface, source="mdns", key="hostname", value="printer", first_seen=T0, last_seen=T0
     )
     scan = ScanRun.objects.create(source="neigh", started=T0)
+    scan_request = ScanRequest.objects.create(
+        source="nmap", target="192.0.2.20", device=interface.device, interface=interface, created=T0
+    )
     event = Event.objects.create(kind=Event.Kind.COLLECTOR_ERROR, created=T0)
     client.force_login(User.objects.create_superuser(username="admin", password="x"))
-    urls = [reverse(f"admin:inventory_{name}_changelist") for name in ("device", "interface", "scanrun", "event")]
+    urls = [
+        reverse(f"admin:inventory_{name}_changelist")
+        for name in ("device", "interface", "scanrun", "scanrequest", "event")
+    ]
     urls += [
         reverse("admin:inventory_device_change", args=[interface.device.pk]),
         reverse("admin:inventory_interface_change", args=[interface.pk]),
         reverse("admin:inventory_scanrun_change", args=[scan.pk]),
+        reverse("admin:inventory_scanrequest_change", args=[scan_request.pk]),
         reverse("admin:inventory_event_change", args=[event.pk]),
         reverse("admin:inventory_device_changelist") + "?q=192.0.2.20",
     ]
     for url in urls:
         assert client.get(url).status_code == 200, url
-    assert "02:00:5e:00:00:14" in client.get(urls[4]).content.decode()
+    assert "02:00:5e:00:00:14" in client.get(urls[5]).content.decode()
 
 
 def test_device_is_host_and_online_tracks_heartbeat(settings: Settings) -> None:
