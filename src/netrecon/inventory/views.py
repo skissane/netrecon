@@ -231,7 +231,6 @@ def htmx_admin_view[**P](
             login_url = f"{reverse('admin:login')}?{urlencode({'next': request.get_full_path()}, safe='/')}"
             response = HttpResponse(status=204, headers={"HX-Redirect": login_url})
             add_never_cache_headers(response)
-            patch_vary_headers(response, ("HX-Request",))
             return response
         return admin_wrapped(request, *args, **kwargs)
 

@@ -21,7 +21,9 @@
   <div id="content-main">
     <div id="now-live"
          hx-get="{% url 'now' %}?group={{ group_by }}"
-         hx-trigger="every {{ refresh_seconds }}s"
-         hx-swap="innerHTML">{% include "admin/_now_body.html" %}</div>
+         hx-trigger="every {{ refresh_seconds }}s [!window.getSelection().toString()]"
+         hx-swap="innerHTML"
+         hx-on::send-error="if (navigator.onLine) location.reload()"
+         hx-on::response-error="location.reload()">{% include "admin/_now_body.html" %}</div>
   </div>
 {% endblock content %}

@@ -109,7 +109,6 @@ def test_now_page_htmx_requires_login_redirects_full_window(client: Client) -> N
     response = client.get("/admin/now/", {"group": "category"}, headers={"HX-Request": "true"})
     assert response.status_code == 204
     assert response["HX-Redirect"] == "/admin/login/?next=/admin/now/%3Fgroup%3Dcategory"
-    assert "HX-Request" in response["Vary"]
 
 
 def test_now_link_in_admin_top_bar(admin_client: Client) -> None:
@@ -127,8 +126,10 @@ def test_now_page_empty_state_and_chrome(admin_client: Client) -> None:
     assert "unpkg.com" not in content
     assert "jsdelivr.net" not in content
     assert 'hx-get="/admin/now/?group=owner"' in content
-    assert 'hx-trigger="every 60s"' in content
+    assert 'hx-trigger="every 60s [!window.getSelection().toString()]"' in content
     assert 'hx-swap="innerHTML"' in content
+    assert 'hx-on::send-error="if (navigator.onLine) location.reload()"' in content
+    assert 'hx-on::response-error="location.reload()"' in content
     assert "core/local_times.js" in content
     assert "data-lt-local-only" in content
     assert "data-lt-time-zone" in content
@@ -247,7 +248,7 @@ def test_now_page_refreshes_as_often_as_the_neighbour_table(admin_client: Client
     settings.NETRECON_NEIGH_INTERVAL = timedelta(seconds=30)
     content = admin_client.get("/admin/now/").content.decode()
     assert '<meta http-equiv="refresh"' not in content
-    assert 'hx-trigger="every 30s"' in content
+    assert 'hx-trigger="every 30s [' in content
 
 
 def test_now_page_htmx_partial_response(admin_client: Client) -> None:
