@@ -24,6 +24,29 @@ SUGGESTED_CATEGORIES = ("phone", "tablet", "computer", "TV", "speaker", "IoT", "
 HEARTBEAT_MAX_AGE = timedelta(minutes=2)
 
 
+def format_duration(delta: timedelta, *, whole_seconds: bool = False) -> str:
+    """Format a duration compactly: ``0.3s``, ``14s``, ``2m 5s``, ``1h 3m``, ``2d 4h``.
+
+    With ``whole_seconds``, durations under 10s are rounded down to a whole second."""
+    total_seconds = max(0.0, delta.total_seconds())
+    if whole_seconds:
+        total_seconds = float(int(total_seconds))
+    tenths = round(total_seconds, 1)
+    if tenths < 10.0:
+        return f"{tenths:.0f}s" if tenths.is_integer() else f"{tenths:.1f}s"
+    rounded = round(total_seconds)
+    if rounded < 60:
+        return f"{rounded}s"
+    minutes, seconds = divmod(rounded, 60)
+    if minutes < 60:
+        return f"{minutes}m {seconds}s" if seconds else f"{minutes}m"
+    hours, rem_minutes = divmod(minutes, 60)
+    if hours < 24:
+        return f"{hours}h {rem_minutes}m" if rem_minutes else f"{hours}h"
+    days, rem_hours = divmod(hours, 24)
+    return f"{days}d {rem_hours}h" if rem_hours else f"{days}d"
+
+
 def online_since(now: datetime | None = None) -> datetime:
     """The earliest ``last_seen`` that still counts as online at ``now``."""
     return (now or timezone.now()) - settings.NETRECON_ONLINE_WINDOW
@@ -179,6 +202,67 @@ class ScanRun(models.Model):
 
     def get_raw_output(self) -> str:
         return zlib.decompress(bytes(self.raw_output)).decode() if self.raw_output else ""
+
+    def duration(self, now: datetime | None = None) -> timedelta | None:
+        """How long the run took, or elapsed time while running; None if unfinished and not running."""
+        if self.finished is not None:
+            return max(timedelta(0), self.finished - self.started)
+        if self.status == self.Status.RUNNING:
+            return max(timedelta(0), (now or timezone.now()) - self.started)
+        return None
+
+    def duration_label(self, now: datetime | None = None) -> str:
+        """The duration for display, marked while the run is still going."""
+        delta = self.duration(now)
+        if delta is None:
+            return "—"
+        if self.finished is None and self.status == self.Status.RUNNING:
+            return f"{format_duration(delta)} (running)"
+        return format_duration(delta)
+
+
+class SourceSchedule(models.Model):
+    """The collector's current schedule state for one discovery source."""
+
+    source = models.CharField(max_length=50, unique=True)
+    interval = models.DurationField()
+    continuous = models.BooleanField(default=False)
+    running = models.BooleanField(default=False)
+    started_at = models.DateTimeField(null=True, blank=True)
+    next_due = models.DateTimeField(null=True, blank=True)
+    consecutive_failures = models.PositiveIntegerField(default=0)
+    backoff_seconds = models.FloatField(default=0.0)
+    last_run = models.ForeignKey(ScanRun, on_delete=models.SET_NULL, null=True, blank=True, related_name="+")
+    updated_at = models.DateTimeField()
+
+    @override
+    def __str__(self) -> str:
+        state = "running" if self.running else "idle"
+        return f"{self.source} ({state})"
+
+
+class ScanRequest(models.Model):
+    """A request from the web UI for the collector to run a source (or targeted scan) now."""
+
+    class Outcome(models.TextChoices):
+        TRIGGERED = "triggered", "Triggered"
+        IGNORED = "ignored", "Ignored"
+
+    source = models.CharField(max_length=50, db_index=True)
+    target = models.CharField(max_length=200, blank=True, default="")
+    requested_by = models.CharField(max_length=150, blank=True, default="")
+    created = models.DateTimeField(db_index=True)
+    handled = models.DateTimeField(null=True, blank=True, db_index=True)
+    outcome = models.CharField(max_length=20, choices=Outcome, blank=True, default="")
+
+    class Meta:
+        indexes = [models.Index(fields=["handled", "source"])]
+
+    @override
+    def __str__(self) -> str:
+        status = self.outcome or "pending"
+        target = f" ({self.target})" if self.target else ""
+        return f"{self.source}{target}: {status}"
 
 
 class Event(models.Model):

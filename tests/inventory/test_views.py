@@ -192,7 +192,7 @@ def test_now_page_events_and_heartbeat_banners(admin_client: Client) -> None:
     events_url = reverse("events")
     assert f'href="{events_url}"' in content
     assert "now-banner-failed" in content
-    assert "Collector: last heartbeat 4 min ago." in content
+    assert "Collector: last heartbeat 4m ago." in content
 
 
 def test_now_page_refreshes_as_often_as_the_neighbour_table(admin_client: Client, settings: Settings) -> None:
@@ -856,3 +856,32 @@ def test_cast_page_ordering_rendering_fallback_and_ignored(
     assert "Hidden Song" not in content
     # Active sorts before quiet, which sorts before unreachable.
     assert content.index("Living Room TV") < content.index("Kitchen Display") < content.index("02:00:5e:00:00:53")
+
+
+def test_device_detail_shows_scan_run_durations(admin_client: Client) -> None:
+    now = timezone.now()
+    iface = make_interface("02:00:5e:00:00:77", first_seen=now, last_seen=now)
+    finished_run = ScanRun.objects.create(
+        source="arp-scan",
+        started=now - timedelta(minutes=2),
+        finished=now - timedelta(minutes=2) + timedelta(seconds=4.5),
+        status=ScanRun.Status.OK,
+        observation_count=3,
+    )
+    finished_run.interfaces.add(iface)
+    running_run = ScanRun.objects.create(
+        source="mdns",
+        started=now - timedelta(seconds=20),
+        finished=None,
+        status=ScanRun.Status.RUNNING,
+    )
+    running_run.interfaces.add(iface)
+
+    response = admin_client.get(reverse("device_detail", args=[iface.device.pk]))
+    assert response.status_code == 200
+    rows = {row.source: row for row in response.context["scan_runs"]}
+    assert rows["arp-scan"].duration_label == "4.5s"
+    assert rows["mdns"].duration_label.endswith("(running)")
+    content = response.content.decode()
+    assert "4.5s" in content
+    assert "(running)" in content

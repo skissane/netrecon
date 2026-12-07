@@ -28,6 +28,7 @@ from netrecon.inventory.models import (
     Fact,
     Interface,
     ScanRun,
+    format_duration,
     online_devices_q,
     online_since,
 )
@@ -301,7 +302,7 @@ def cast_rows(now: datetime) -> tuple[list[CastRow], int]:
                 subtitle=status.subtitle,
                 polled_at=status.polled_at,
                 polled_at_iso=format_utc_iso(status.polled_at),
-                freshness_label=f"{_format_duration(now - status.polled_at)} ago",
+                freshness_label=f"{format_duration(now - status.polled_at, whole_seconds=True)} ago",
                 last_reachable_at=status.last_reachable_at,
                 last_reachable_at_iso=format_utc_iso(status.last_reachable_at) if status.last_reachable_at else "",
                 last_error=status.last_error,
@@ -538,24 +539,11 @@ class ScanRunRow:
     started_iso: str
     finished: datetime | None
     finished_iso: str
+    duration_label: str
     status: str
     status_label: str
     observation_count: int
     new_interface_count: int
-
-
-def _format_duration(delta: timedelta) -> str:
-    seconds = max(0, int(delta.total_seconds()))
-    if seconds < 60:
-        return f"{seconds}s"
-    minutes, _ = divmod(seconds, 60)
-    if minutes < 60:
-        return f"{minutes}m"
-    hours, rem_minutes = divmod(minutes, 60)
-    if hours < 24:
-        return f"{hours}h {rem_minutes}m" if rem_minutes else f"{hours}h"
-    days, rem_hours = divmod(hours, 24)
-    return f"{days}d {rem_hours}h" if rem_hours else f"{days}d"
 
 
 def _segment(first_seen: datetime, last_seen: datetime, span_start: datetime, total_seconds: float) -> TimelineSegment:
@@ -612,7 +600,7 @@ def build_address_timeline(sightings: Sequence[AddressSighting], *, truncated: b
                 first_seen_iso=format_utc_iso(first_seen),
                 last_seen=last_seen,
                 last_seen_iso=format_utc_iso(last_seen),
-                duration_label=_format_duration(seen_for),
+                duration_label=format_duration(seen_for, whole_seconds=True),
                 sighting_count=len(group),
                 segments=tuple(_segment(s.first_seen, s.last_seen, span_start, total_seconds) for s in group),
             )
@@ -699,6 +687,7 @@ def device_detail_page(request: HttpRequest, device_id: int) -> HttpResponse:
             started_iso=format_utc_iso(run.started),
             finished=run.finished,
             finished_iso=format_utc_iso(run.finished) if run.finished is not None else "",
+            duration_label=run.duration_label(now),
             status=run.status,
             status_label=str(run.get_status_display()),
             observation_count=run.observation_count,

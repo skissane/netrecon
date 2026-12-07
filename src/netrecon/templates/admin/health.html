@@ -1,11 +1,20 @@
 {% extends "admin/base_site.html" %}
 
-{% load static %}
+{% load static tz %}
 
 {% comment %}
-  The health checks (collector/health.py). The host's own checks, such as the
-  containers and the web port, are in install.py --check.
+  The health checks (collector/health.py) and per-source schedule controls.
+  The host's own checks, such as the containers and the web port, are in
+  install.py --check.
 {% endcomment %}
+{% block extrahead %}
+  {{ block.super }}
+  <script src="{% static 'core/local_times.js' %}" defer></script>
+{% endblock extrahead %}
+{% block extrastyle %}
+  {{ block.super }}
+  <link rel="stylesheet" href="{% static 'inventory/now.css' %}">
+{% endblock extrastyle %}
 {% block breadcrumbs %}
   <div class="breadcrumbs">
     <a href="{% url 'admin:index' %}">Home</a>
@@ -24,6 +33,96 @@
       {% endif %}
       Host checks (containers, web port): <code>sudo ./install/install.py --check</code>
     </p>
+    {% if source_rows %}
+      <div class="now-toolbar">
+        <div>
+          <h2>Sources</h2>
+          <div class="now-meta" data-lt-local-only hidden>
+            Times in <span data-lt-time-zone></span>.
+          </div>
+        </div>
+        {% if can_run_any %}
+          <form method="post"
+                action="{% url 'health_run_all' %}"
+                class="events-inline-form">
+            {% csrf_token %}
+            <button type="submit" class="button">Run all</button>
+          </form>
+        {% endif %}
+      </div>
+      <div class="module">
+        <table class="now-table">
+          <thead>
+            <tr>
+              <th scope="col">Source</th>
+              <th scope="col">Status</th>
+              <th scope="col">Last run</th>
+              <th scope="col">Duration</th>
+              <th scope="col">Next run</th>
+              <th scope="col">Action</th>
+            </tr>
+          </thead>
+          <tbody>
+            {% for row in source_rows %}
+              <tr>
+                <td>
+                  <a href="{% url 'admin:inventory_scanrun_changelist' %}?source={{ row.source|urlencode }}">{{ row.source }}</a>
+                </td>
+                <td>
+                  {% if row.state == "running" %}
+                    <span class="cast-badge cast-badge-active">{{ row.state_label }}</span>
+                  {% elif row.state == "queued" %}
+                    <span class="cast-badge cast-badge-active">{{ row.state_label }}</span>
+                  {% elif row.state == "backing_off" or row.state == "stopped" %}
+                    <span class="cast-badge cast-badge-unreachable">{{ row.state_label }}</span>
+                    {% if row.backoff_label %}<div class="now-meta">backoff {{ row.backoff_label }}</div>{% endif %}
+                  {% else %}
+                    <span class="cast-badge cast-badge-quiet">{{ row.state_label }}</span>
+                  {% endif %}
+                </td>
+                <td>
+                  {% if row.last_run_id %}
+                    <a href="{% url 'admin:inventory_scanrun_change' row.last_run_id %}"{% if row.last_run_error %} title="{{ row.last_run_error }}"{% endif %}>{{ row.last_run_status_label }}</a>
+                    · {{ row.last_run_ago }}
+                    {% if row.last_run_time %}
+                      <div class="now-meta">
+                        <time data-lt-local
+                              datetime="{{ row.last_run_time_iso }}">{{ row.last_run_time|utc|date:"Y-m-d H:i" }} UTC</time>
+                      </div>
+                    {% endif %}
+                  {% else %}
+                    —
+                  {% endif %}
+                </td>
+                <td>{{ row.duration_label }}</td>
+                <td>
+                  {{ row.next_run_label }}
+                  {% if row.next_run %}
+                    <div class="now-meta">
+                      <time data-lt-local
+                            datetime="{{ row.next_run_iso }}">{{ row.next_run|utc|date:"Y-m-d H:i" }} UTC</time>
+                    </div>
+                  {% endif %}
+                </td>
+                <td>
+                  {% if row.can_run_now %}
+                    <form method="post"
+                          action="{% url 'health_run_source' row.source %}"
+                          class="events-inline-form">
+                      {% csrf_token %}
+                      <button type="submit" class="button">Run now</button>
+                    </form>
+                  {% else %}
+                    —
+                  {% endif %}
+                </td>
+              </tr>
+            {% endfor %}
+          </tbody>
+        </table>
+      </div>
+    {% endif %}
+    <h2>Health checks</h2>
     <table>
       <thead>
         <tr>

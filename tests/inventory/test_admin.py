@@ -11,7 +11,15 @@ from django.utils import timezone
 from pytest_django.fixtures import Settings
 
 from netrecon.inventory.admin import DatalistTextInput
-from netrecon.inventory.models import CollectorHeartbeat, Device, Event, Interface, ScanRun
+from netrecon.inventory.models import (
+    CollectorHeartbeat,
+    Device,
+    Event,
+    Interface,
+    ScanRequest,
+    ScanRun,
+    SourceSchedule,
+)
 from tests.inventory.factories import T0, make_fact, make_interface, make_sighting
 
 pytestmark = pytest.mark.django_db
@@ -423,3 +431,60 @@ def test_host_device_in_device_list_and_online_filter(admin_client: Client, sett
     assert [d.pk for d in online_resp.context["cl"].result_list] == [other_iface.device.pk]
     offline_resp = admin_client.get(changelist, {"online": "no"})
     assert [d.pk for d in offline_resp.context["cl"].result_list] == [host_iface.device.pk]
+
+
+def test_scan_run_admin_duration_and_sorting(admin_client: Client) -> None:
+    now = timezone.now()
+    fast = ScanRun.objects.create(
+        source="neigh",
+        started=now - timedelta(minutes=10),
+        finished=now - timedelta(minutes=10) + timedelta(seconds=2),
+        status=ScanRun.Status.OK,
+    )
+    slow = ScanRun.objects.create(
+        source="arp-scan",
+        started=now - timedelta(minutes=5),
+        finished=now - timedelta(minutes=5) + timedelta(seconds=45),
+        status=ScanRun.Status.OK,
+    )
+    running = ScanRun.objects.create(
+        source="mdns", started=now - timedelta(seconds=15), finished=None, status=ScanRun.Status.RUNNING
+    )
+    legacy = ScanRun.objects.create(
+        source="ssdp", started=now - timedelta(minutes=2), finished=None, status=ScanRun.Status.FAILED
+    )
+
+    changelist = reverse("admin:inventory_scanrun_changelist")
+    content = admin_client.get(changelist).content.decode()
+    assert ">2s<" in content
+    assert "45s" in content
+    assert "(running)" in content
+
+    # Duration is the 4th column in list_display (0-indexed with no action checkbox on ReadOnlyAdmin).
+    asc = admin_client.get(changelist, {"o": "3"})
+    assert asc.status_code == 200
+    asc_ids = [run.pk for run in asc.context["cl"].result_list]
+    assert asc_ids.index(fast.pk) < asc_ids.index(running.pk) < asc_ids.index(slow.pk)
+
+    desc = admin_client.get(changelist, {"o": "-3"})
+    assert desc.status_code == 200
+    desc_ids = [run.pk for run in desc.context["cl"].result_list]
+    assert desc_ids.index(slow.pk) < desc_ids.index(running.pk) < desc_ids.index(fast.pk)
+
+    detail = admin_client.get(reverse("admin:inventory_scanrun_change", args=[slow.pk])).content.decode()
+    assert "45s" in detail
+    legacy_detail = admin_client.get(reverse("admin:inventory_scanrun_change", args=[legacy.pk])).content.decode()
+    assert "—" in legacy_detail
+
+
+def test_schedule_and_request_admins_are_read_only(admin_client: Client) -> None:
+    sched = SourceSchedule.objects.create(
+        source="arp-scan", interval=timedelta(minutes=5), updated_at=T0, next_due=T0 + timedelta(minutes=5)
+    )
+    req = ScanRequest.objects.create(source="arp-scan", requested_by="admin", created=T0)
+    for model_name, obj in (("sourceschedule", sched), ("scanrequest", req)):
+        assert admin_client.get(reverse(f"admin:inventory_{model_name}_changelist")).status_code == 200
+        assert admin_client.get(reverse(f"admin:inventory_{model_name}_change", args=[obj.pk])).status_code == 200
+        assert admin_client.get(reverse(f"admin:inventory_{model_name}_add")).status_code == 403
+        assert admin_client.post(reverse(f"admin:inventory_{model_name}_change", args=[obj.pk]), {}).status_code == 403
+        assert admin_client.post(reverse(f"admin:inventory_{model_name}_delete", args=[obj.pk]), {}).status_code == 403

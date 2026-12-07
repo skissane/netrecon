@@ -15,7 +15,10 @@ from netrecon.inventory.models import (
     Event,
     Fact,
     Interface,
+    ScanRequest,
     ScanRun,
+    SourceSchedule,
+    format_duration,
     heartbeat_is_fresh,
     online_devices_q,
 )
@@ -43,6 +46,53 @@ def test_str(interface: Interface) -> None:
     assert str(ScanRun(source="neigh", started=T0)) == "neigh at 2026-01-01 12:00:00"
     assert str(Event(kind=Event.Kind.COLLECTOR_ERROR, created=T0)) == "Collector error at 2026-01-01 12:00:00"
     assert str(CollectorHeartbeat(last_alive=T0)) == "Collector last alive at 2026-01-01 12:00:00"
+    assert str(SourceSchedule(source="neigh", interval=timedelta(minutes=1), updated_at=T0)) == "neigh (idle)"
+    assert (
+        str(SourceSchedule(source="passive", interval=timedelta(minutes=1), running=True, updated_at=T0))
+        == "passive (running)"
+    )
+    assert str(ScanRequest(source="arp-scan", created=T0)) == "arp-scan: pending"
+    assert (
+        str(ScanRequest(source="nmap", target="192.0.2.10", outcome=ScanRequest.Outcome.TRIGGERED, created=T0))
+        == "nmap (192.0.2.10): triggered"
+    )
+
+
+@pytest.mark.parametrize(
+    ("delta", "expected"),
+    [
+        (timedelta(seconds=-3), "0s"),
+        (timedelta(seconds=0), "0s"),
+        (timedelta(seconds=5), "5s"),
+        (timedelta(milliseconds=340), "0.3s"),
+        (timedelta(seconds=4.2), "4.2s"),
+        (timedelta(seconds=9.94), "9.9s"),
+        (timedelta(seconds=9.96), "10s"),
+        (timedelta(seconds=42), "42s"),
+        (timedelta(seconds=60), "1m"),
+        (timedelta(seconds=65), "1m 5s"),
+        (timedelta(hours=1), "1h"),
+        (timedelta(hours=1, minutes=12, seconds=30), "1h 12m"),
+        (timedelta(hours=26), "1d 2h"),
+        (timedelta(days=3), "3d"),
+    ],
+)
+def test_format_duration(delta: timedelta, expected: str) -> None:
+    assert format_duration(delta) == expected
+
+
+def test_scan_run_duration() -> None:
+    finished = ScanRun(source="neigh", started=T0, finished=T0 + timedelta(seconds=3.5), status=ScanRun.Status.OK)
+    assert finished.duration(T0 + timedelta(minutes=5)) == timedelta(seconds=3.5)
+
+    running = ScanRun(source="neigh", started=T0, finished=None, status=ScanRun.Status.RUNNING)
+    assert running.duration(T0 + timedelta(seconds=12)) == timedelta(seconds=12)
+
+    unfinished_failed = ScanRun(source="neigh", started=T0, finished=None, status=ScanRun.Status.FAILED)
+    assert unfinished_failed.duration(T0 + timedelta(seconds=12)) is None
+
+    skewed = ScanRun(source="neigh", started=T0, finished=T0 - timedelta(seconds=2), status=ScanRun.Status.OK)
+    assert skewed.duration() == timedelta(0)
 
 
 def test_raw_output_round_trip() -> None:

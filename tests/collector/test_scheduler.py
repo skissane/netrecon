@@ -1,12 +1,13 @@
 import math
 import threading
-from collections.abc import Callable
+from collections.abc import Callable, Sequence
+from datetime import UTC, datetime, timedelta
 from typing import override
 
 import pytest
 
 from netrecon.collector import scheduler
-from netrecon.collector.scheduler import Job, Scheduler
+from netrecon.collector.scheduler import Job, JobSnapshot, Scheduler
 
 
 class FakeClock(scheduler.Clock):
@@ -326,3 +327,176 @@ def test_continuous_job_does_not_clamp_sleep_or_timeout() -> None:
     sched.run(threading.Event())
     assert timeouts == []
     assert clock.waits == [scheduler.MAX_SLEEP] * 4
+
+
+def _wall_clock(clock: FakeClock) -> Callable[[], datetime]:
+    origin = datetime(2026, 1, 1, 12, 0, tzinfo=UTC)
+    return lambda: origin + timedelta(seconds=clock.time - 1000.0)
+
+
+def test_on_state_change_fires_only_on_transitions() -> None:
+    clock = FakeClock()
+    alive = [True]
+
+    class Controllable:
+        def is_alive(self) -> bool:
+            return alive[0]
+
+        def join(self, timeout: float | None = None) -> None:
+            pass
+
+    def spawn(name: str, target: Callable[[], None]) -> scheduler.Running:
+        target()
+        return Controllable()
+
+    emitted: list[list[JobSnapshot]] = []
+    sched = Scheduler(
+        [Job("j", interval=60, timeout=30, run=lambda timeout: True, jitter=0.0)],
+        clock=clock,
+        wall_clock=_wall_clock(clock),
+        spawn=spawn,
+        on_state_change=lambda snaps: emitted.append(list(snaps)),
+        random_fraction=lambda: 0.0,
+    )
+    # Step 1: starts job -> emits running=True.
+    sched.step()
+    assert len(emitted) == 1
+    assert emitted[0][0].running is True
+    assert emitted[0][0].next_due is None
+
+    # Several poll ticks while running -> no state change, no extra emissions.
+    for _ in range(5):
+        clock.time += 1.0
+        sched.step()
+    assert len(emitted) == 1
+
+    # Job finishes -> emits running=False with wall-clock next_due.
+    alive[0] = False
+    clock.time += 1.0
+    sched.step()
+    assert len(emitted) == 2
+    assert emitted[1][0].running is False
+    assert emitted[1][0].next_due == _wall_clock(clock)() + timedelta(seconds=60)
+
+    # Idle ticks before next_due -> no extra emissions.
+    for _ in range(5):
+        clock.time += 5.0
+        sched.step()
+    assert len(emitted) == 2
+
+
+def test_trigger_now_runs_idle_and_backing_off_jobs() -> None:
+    clock = FakeClock()
+    rec = Recorder(clock, [False, False, True])
+    sched = Scheduler(
+        [Job("j", interval=60, timeout=10, run=rec, jitter=0.0, max_backoff=240)],
+        clock=clock,
+        wall_clock=_wall_clock(clock),
+        spawn=spawn_inline,
+        random_fraction=lambda: 0.0,
+    )
+    # t=0: first failure -> next_due at t=60.
+    sched.step()
+    assert rec.times == [0]
+    assert sched.state("j").failures == 1
+
+    # Trigger early at t=10 -> second failure -> backing off (120s).
+    clock.time += 10
+    assert sched.trigger_now("j") is True
+    sched.step()
+    assert rec.times == [0, 10]
+    assert sched.state("j").failures == 2
+    assert sched.state("j").backoff_seconds == 120.0
+    assert sched.state("j").next_due == clock.time + 120
+
+    # Trigger while backing off at t=20 -> succeeds -> resets failures and backoff.
+    clock.time += 10
+    assert sched.trigger_now("j") is True
+    sched.step()
+    assert rec.times == [0, 10, 20]
+    assert sched.state("j").failures == 0
+    assert sched.state("j").backoff_seconds == 0.0
+    assert sched.state("j").next_due == clock.time + 60
+
+
+def test_trigger_now_ignores_running_continuous_and_unknown_jobs() -> None:
+    clock = FakeClock()
+    stuck = Stuck()
+    sched = Scheduler(
+        [
+            Job("busy", interval=60, timeout=30, run=lambda timeout: True, jitter=0.0),
+            Job("passive", interval=60, timeout=math.inf, run=lambda timeout: True, jitter=0.0),
+        ],
+        clock=clock,
+        wall_clock=_wall_clock(clock),
+        spawn=lambda name, target: stuck,
+        random_fraction=lambda: 0.0,
+    )
+    # Before first step, continuous job is not yet running, but still rejected.
+    assert sched.trigger_now("passive") is False
+    assert sched.trigger_now("does-not-exist") is False
+
+    # Start both jobs.
+    sched.step()
+    assert sched.trigger_now("busy") is False
+    assert sched.trigger_now("passive") is False
+
+
+def test_request_poll_interval_clamps_idle_sleep() -> None:
+    clock = FakeClock(until=10)
+    sched = Scheduler(
+        [Job("j", interval=600, timeout=10, run=Recorder(clock), jitter=0.0)],
+        clock=clock,
+        wall_clock=_wall_clock(clock),
+        spawn=spawn_inline,
+        random_fraction=lambda: 0.0,
+        request_poll_interval=2.0,
+    )
+    sched.run(threading.Event())
+    assert clock.waits == [2.0] * 5
+
+
+def test_shutdown_clears_running_and_emits_snapshot() -> None:
+    clock = FakeClock(until=5)
+    emitted: list[list[JobSnapshot]] = []
+    sched = Scheduler(
+        [Job("passive", interval=60, timeout=math.inf, run=lambda timeout: True, jitter=0.0)],
+        clock=clock,
+        wall_clock=_wall_clock(clock),
+        spawn=lambda name, target: Stuck(),
+        on_state_change=lambda snaps: emitted.append(list(snaps)),
+        random_fraction=lambda: 0.0,
+    )
+    sched.run(threading.Event())
+    assert emitted[0][0].running is True
+    assert emitted[-1][0].running is False
+
+
+def test_failing_on_state_change_retries_on_next_step(caplog: pytest.LogCaptureFixture) -> None:
+    clock = FakeClock()
+    calls = 0
+
+    def flaky(snaps: Sequence[JobSnapshot]) -> None:
+        nonlocal calls
+        calls += 1
+        if calls == 1:
+            raise RuntimeError("database is locked")
+
+    sched = Scheduler(
+        [Job("j", interval=60, timeout=10, run=Recorder(clock), jitter=0.0)],
+        clock=clock,
+        wall_clock=_wall_clock(clock),
+        spawn=spawn_inline,
+        on_state_change=flaky,
+        random_fraction=lambda: 0.0,
+    )
+    sched.step()
+    assert "Reporting scheduler state change failed" in caplog.text
+    # Next step retries because the first emission did not succeed.
+    clock.time += 1.0
+    sched.step()
+    assert calls == 2
+    # Subsequent step with no further transition does not emit again.
+    clock.time += 1.0
+    sched.step()
+    assert calls == 2

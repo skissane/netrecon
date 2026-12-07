@@ -28,7 +28,7 @@ from django.utils import timezone
 from netrecon.collector import events, ingest, lan, packets
 from netrecon.collector.sources import tuya
 from netrecon.inventory.addresses import IPAddress
-from netrecon.inventory.models import ScanRun
+from netrecon.inventory.models import ScanRun, SourceSchedule
 
 logger = logging.getLogger(__name__)
 
@@ -365,6 +365,7 @@ def run(
         )
         if window_interface_ids:
             scan.interfaces.set(window_interface_ids)
+        SourceSchedule.objects.filter(source=SOURCE).update(last_run=scan)
         logger.info(
             "Source %s: %d observations, %d new interfaces",
             SOURCE,
@@ -403,13 +404,14 @@ def run(
             emit_report()
     except Exception as exc:
         logger.exception("Source %s failed", SOURCE)
-        ScanRun.objects.create(
+        scan = ScanRun.objects.create(
             source=SOURCE,
             started=window_started,
             finished=wall_clock(),
             status=ScanRun.Status.FAILED,
             error=str(exc) or type(exc).__name__,
         )
+        SourceSchedule.objects.filter(source=SOURCE).update(last_run=scan)
         events.check_source_failures(SOURCE)
         return False
     return True

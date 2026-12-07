@@ -8,12 +8,21 @@ import pytest
 from django.contrib.auth.models import User
 from django.core.management import CommandError, call_command
 from django.test import Client
+from django.utils import timezone
 from pytest_django.fixtures import Settings
 
 from netrecon.collector import health, runner
 from netrecon.collector.health import Check, Source, Status
 from netrecon.collector.sources import fingerbank
-from netrecon.inventory.models import CollectorHeartbeat, Event, FingerbankCache, FingerbankState, ScanRun
+from netrecon.inventory.models import (
+    CollectorHeartbeat,
+    Event,
+    FingerbankCache,
+    FingerbankState,
+    ScanRequest,
+    ScanRun,
+    SourceSchedule,
+)
 from tests.collector.test_runner import SUBNETS
 from tests.fixtures import FIXTURES
 from tests.inventory.factories import T0, make_interface, make_sighting
@@ -85,9 +94,7 @@ def test_oui(tmp_path: Path) -> None:
 def test_heartbeat() -> None:
     assert health.check_heartbeat(None, T0).status == Status.PENDING
     beat = heartbeat(alive=timedelta(seconds=-10))
-    assert health.check_heartbeat(beat, T0) == Check(
-        "Collector", Status.OK, "last heartbeat 10s ago; started 30 min ago"
-    )
+    assert health.check_heartbeat(beat, T0) == Check("Collector", Status.OK, "last heartbeat 10s ago; started 30m ago")
     assert health.check_heartbeat(beat, T0 + timedelta(minutes=3)).status == Status.FAILED
 
 
@@ -113,7 +120,7 @@ def test_source_ok() -> None:
     scan_run(timedelta(minutes=-10), ScanRun.Status.FAILED)
     scan_run(timedelta(minutes=-5), observation_count=12)
     check = health.check_source(SOURCE, beat, T0)
-    assert check == Check("Source arp-scan", Status.OK, "last run 4 min ago, 12 observations")
+    assert check == Check("Source arp-scan", Status.OK, "last run 4m 55s ago (5s), 12 observations")
     # A run in progress doesn't count, unless it's stuck.
     scan_run(timedelta(seconds=-10), ScanRun.Status.RUNNING)
     assert health.check_source(SOURCE, beat, T0).status == Status.OK
@@ -125,7 +132,7 @@ def test_source_failed() -> None:
     scan_run(timedelta(minutes=-1), ScanRun.Status.FAILED, error="arp-scan isn't installed")
     check = health.check_source(SOURCE, beat, T0)
     assert check.status == Status.FAILED
-    assert check.detail == "last run failed (60s ago): arp-scan isn't installed"
+    assert check.detail == "last run failed (1m ago, 5s): arp-scan isn't installed"
 
 
 @pytest.mark.django_db
@@ -134,7 +141,7 @@ def test_source_stale() -> None:
     scan_run(timedelta(minutes=-20))
     check = health.check_source(SOURCE, beat, T0)
     assert check.status == Status.FAILED
-    assert check.detail.startswith("last run 19 min ago")
+    assert check.detail == "last run 19m 55s ago (5s); interval 5m"
 
 
 @pytest.mark.django_db
@@ -142,7 +149,7 @@ def test_source_stuck() -> None:
     beat = heartbeat()
     scan_run(timedelta(minutes=-10), ScanRun.Status.RUNNING)
     check = health.check_source(SOURCE, beat, T0)
-    assert check == Check("Source arp-scan", Status.FAILED, "run stuck since 10 min ago")
+    assert check == Check("Source arp-scan", Status.FAILED, "run stuck for 10m")
 
 
 @pytest.mark.django_db
@@ -155,7 +162,7 @@ def test_source_after_a_restart() -> None:
     later = T0 + timedelta(minutes=3, seconds=30)
     check = health.check_source(SOURCE, beat, later)
     assert check.status == Status.FAILED
-    assert check.detail == "no run since the collector started 3 min ago"
+    assert check.detail == "no run since the collector started 3m 50s ago"
 
 
 @pytest.mark.django_db
@@ -344,3 +351,202 @@ def test_record_start() -> None:
     runner.record_start()
     beat = CollectorHeartbeat.objects.get()
     assert beat.started == beat.last_alive
+
+
+@pytest.mark.django_db
+def test_source_schedule_rows_and_health_page(client: Client) -> None:
+    idle_run = ScanRun.objects.create(
+        source="arp-scan",
+        started=T0 - timedelta(minutes=2),
+        finished=T0 - timedelta(minutes=2) + timedelta(seconds=3.4),
+        status=ScanRun.Status.OK,
+        observation_count=5,
+    )
+    passive_run = ScanRun.objects.create(
+        source="passive",
+        started=T0 - timedelta(minutes=5),
+        finished=T0,
+        status=ScanRun.Status.OK,
+        observation_count=20,
+    )
+    SourceSchedule.objects.create(
+        source="arp-scan",
+        interval=timedelta(minutes=5),
+        running=False,
+        next_due=T0 + timedelta(minutes=3),
+        last_run=idle_run,
+        updated_at=T0,
+    )
+    SourceSchedule.objects.create(
+        source="mdns",
+        interval=timedelta(minutes=10),
+        running=True,
+        started_at=T0 - timedelta(seconds=12),
+        next_due=None,
+        updated_at=T0,
+    )
+    SourceSchedule.objects.create(
+        source="ssdp",
+        interval=timedelta(minutes=10),
+        running=False,
+        next_due=T0 + timedelta(minutes=20),
+        consecutive_failures=3,
+        backoff_seconds=2400.0,
+        updated_at=T0,
+    )
+    SourceSchedule.objects.create(
+        source="wsd",
+        interval=timedelta(minutes=10),
+        running=False,
+        next_due=T0 + timedelta(minutes=5),
+        updated_at=T0,
+    )
+    ScanRequest.objects.create(source="wsd", requested_by="netadmin", created=T0)
+    SourceSchedule.objects.create(
+        source="passive",
+        interval=timedelta(minutes=1),
+        continuous=True,
+        running=True,
+        started_at=T0 - timedelta(hours=1),
+        next_due=None,
+        last_run=passive_run,
+        updated_at=T0,
+    )
+
+    rows = {row.source: row for row in health.source_schedule_rows(T0)}
+    assert (
+        rows["arp-scan"].state,
+        rows["arp-scan"].duration_label,
+        rows["arp-scan"].next_run_label,
+        rows["arp-scan"].can_run_now,
+    ) == (
+        "idle",
+        "3.4s",
+        "in 3m",
+        True,
+    )
+    assert (rows["mdns"].state, rows["mdns"].duration_label, rows["mdns"].next_run_label, rows["mdns"].can_run_now) == (
+        "running",
+        "12s (running)",
+        "—",
+        False,
+    )
+    assert (rows["ssdp"].state, rows["ssdp"].backoff_label, rows["ssdp"].can_run_now) == (
+        "backing_off",
+        "40m",
+        True,
+    )
+    assert (rows["wsd"].state, rows["wsd"].can_run_now) == ("queued", False)
+    assert (
+        rows["passive"].state,
+        rows["passive"].duration_label,
+        rows["passive"].next_run_label,
+        rows["passive"].can_run_now,
+    ) == (
+        "running",
+        "5m",
+        "—",
+        False,
+    )
+
+    client.force_login(User.objects.create_superuser(username="netadmin", password="x"))
+    CollectorHeartbeat.objects.create(pk=1, last_alive=timezone.now(), started=timezone.now())
+    content = client.get("/admin/health/").content.decode()
+    assert "Sources" in content
+    assert "Run all" in content
+    assert "/admin/health/run/arp-scan/" in content
+    assert "/admin/health/run/passive/" not in content
+    assert "3.4s" in content
+    assert "Backing off (3 failures)" in content
+
+    # With the collector down, the stored state is stale: nothing is running, queued or due.
+    CollectorHeartbeat.objects.filter(pk=1).update(last_alive=timezone.now() - timedelta(minutes=10))
+    content = client.get("/admin/health/").content.decode()
+    assert "Collector down" in content
+    assert "Run now" not in content
+    assert "Run all" not in content
+    down = {row.source: row for row in health.source_schedule_rows(T0, collector_alive=False)}
+    assert {row.state for row in down.values()} == {"stopped"}
+    assert {row.next_run_label for row in down.values()} == {"—"}
+    assert not any(row.can_run_now or row.backoff_label for row in down.values())
+
+
+@pytest.mark.django_db
+def test_health_page_skips_schedule_queries_on_unapplied_migrations(
+    client: Client, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(health, "run_checks", lambda: [Check("Database", Status.FAILED, "unapplied migrations")])
+
+    def fail_if_called(*args: object, **kwargs: object) -> list[health.SourceStatusRow]:
+        raise AssertionError("source_schedule_rows should not be called when migrations are unapplied")
+
+    monkeypatch.setattr(health, "source_schedule_rows", fail_if_called)
+    client.force_login(User.objects.create_superuser(username="netadmin", password="x"))
+    response = client.get("/admin/health/")
+    assert response.status_code == 200
+    assert "unapplied migrations" in response.content.decode()
+
+
+@pytest.mark.django_db
+def test_run_source_now_and_run_all_endpoints(client: Client) -> None:
+    SourceSchedule.objects.create(
+        source="arp-scan", interval=timedelta(minutes=5), running=False, next_due=T0, updated_at=T0
+    )
+    SourceSchedule.objects.create(
+        source="neigh", interval=timedelta(minutes=1), running=False, next_due=T0, updated_at=T0
+    )
+    SourceSchedule.objects.create(
+        source="mdns", interval=timedelta(minutes=10), running=True, next_due=None, updated_at=T0
+    )
+    SourceSchedule.objects.create(
+        source="passive", interval=timedelta(minutes=1), continuous=True, running=True, next_due=None, updated_at=T0
+    )
+
+    # Unauthenticated requests redirect to login.
+    assert client.post("/admin/health/run/arp-scan/").status_code == 302
+    assert "/admin/login/" in client.post("/admin/health/run/arp-scan/")["Location"]
+    assert client.post("/admin/health/run-all/").status_code == 302
+    assert not ScanRequest.objects.exists()
+
+    client.force_login(User.objects.create_superuser(username="netadmin", password="x"))
+
+    # Nothing is queued while the collector is down.
+    beat = CollectorHeartbeat.objects.create(pk=1, last_alive=timezone.now() - timedelta(minutes=10))
+    assert "Collector down" in client.post("/admin/health/run/arp-scan/", follow=True).content.decode()
+    assert "Collector down" in client.post("/admin/health/run-all/", follow=True).content.decode()
+    assert not ScanRequest.objects.exists()
+    beat.last_alive = timezone.now()
+    beat.save()
+
+    # GET is rejected with 405.
+    assert client.get("/admin/health/run/arp-scan/").status_code == 405
+    assert client.get("/admin/health/run-all/").status_code == 405
+
+    # Unknown, continuous, and running sources do not create ScanRequests.
+    resp = client.post("/admin/health/run/unknown/", follow=True)
+    assert "Unknown source: unknown" in resp.content.decode()
+    resp = client.post("/admin/health/run/passive/", follow=True)
+    assert "Continuous source: passive" in resp.content.decode()
+    resp = client.post("/admin/health/run/mdns/", follow=True)
+    assert "Already running: mdns" in resp.content.decode()
+    assert not ScanRequest.objects.exists()
+
+    # Idle source creates one ScanRequest with requested_by; repeat POST deduplicates.
+    resp = client.post("/admin/health/run/arp-scan/", follow=True)
+    assert "Queued arp-scan" in resp.content.decode()
+    req = ScanRequest.objects.get()
+    assert (req.source, req.target, req.requested_by, req.handled) == ("arp-scan", "", "netadmin", None)
+
+    resp = client.post("/admin/health/run/arp-scan/", follow=True)
+    assert "Already queued: arp-scan" in resp.content.decode()
+    assert ScanRequest.objects.count() == 1
+
+    # Run all queues only neigh (arp-scan already queued; mdns running; passive continuous).
+    resp = client.post("/admin/health/run-all/", follow=True)
+    assert "Queued 1 source" in resp.content.decode()
+    assert set(ScanRequest.objects.values_list("source", flat=True)) == {"arp-scan", "neigh"}
+
+    # Second run all sees nothing left to queue.
+    resp = client.post("/admin/health/run-all/", follow=True)
+    assert "Nothing to queue" in resp.content.decode()
+    assert ScanRequest.objects.count() == 2

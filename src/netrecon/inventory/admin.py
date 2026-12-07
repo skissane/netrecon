@@ -13,7 +13,7 @@ from django.conf import settings
 from django.contrib import admin, messages
 from django.core.exceptions import PermissionDenied
 from django.db import transaction
-from django.db.models import Count, F, Model, Prefetch, QuerySet, Value
+from django.db.models import Case, Count, DurationField, ExpressionWrapper, F, Model, Prefetch, QuerySet, Value, When
 from django.forms.renderers import BaseRenderer
 from django.forms.widgets import TextInput
 from django.http import HttpRequest, HttpResponse, HttpResponseRedirect
@@ -41,7 +41,9 @@ from netrecon.inventory.models import (
     Event,
     Fact,
     Interface,
+    ScanRequest,
     ScanRun,
+    SourceSchedule,
     heartbeat_is_fresh,
     online_devices_q,
 )
@@ -566,16 +568,69 @@ class FactAdmin(ReadOnlyAdmin[Fact]):
 
 @admin.register(ScanRun)
 class ScanRunAdmin(ReadOnlyAdmin[ScanRun]):
-    list_display = ("source", "started", "finished", "status", "observation_count", "new_interface_count")
+    list_display = (
+        "source",
+        "started",
+        "finished",
+        "duration_display",
+        "status",
+        "observation_count",
+        "new_interface_count",
+    )
     list_filter = ("source", "status")
     date_hierarchy = "started"
     exclude = ("raw_output", "interfaces")
-    readonly_fields = ("raw_output_display",)
+    readonly_fields = ("duration_display", "raw_output_display")
+
+    @override
+    def get_queryset(self, request: HttpRequest) -> QuerySet[ScanRun]:
+        now = timezone.now()
+        duration_expr = Case(
+            When(
+                finished__isnull=False,
+                then=ExpressionWrapper(F("finished") - F("started"), output_field=DurationField()),
+            ),
+            When(
+                status=ScanRun.Status.RUNNING,
+                then=ExpressionWrapper(Value(now) - F("started"), output_field=DurationField()),
+            ),
+            default=Value(None),
+            output_field=DurationField(),
+        )
+        return super().get_queryset(request).annotate(_duration=duration_expr)
+
+    @admin.display(description="duration", ordering="_duration")
+    def duration_display(self, run: ScanRun) -> str:
+        return run.duration_label()
 
     @admin.display(description="raw output")
     def raw_output_display(self, run: ScanRun) -> SafeString:
         text = run.get_raw_output()
         return format_html("<pre>{}</pre>", text) if text else format_html("{}", "Not kept.")
+
+
+@admin.register(SourceSchedule)
+class SourceScheduleAdmin(ReadOnlyAdmin[SourceSchedule]):
+    list_display = (
+        "source",
+        "interval",
+        "continuous",
+        "running",
+        "next_due",
+        "consecutive_failures",
+        "backoff_seconds",
+        "last_run",
+        "updated_at",
+    )
+    list_filter = ("continuous", "running")
+    list_select_related = ("last_run",)
+
+
+@admin.register(ScanRequest)
+class ScanRequestAdmin(ReadOnlyAdmin[ScanRequest]):
+    list_display = ("source", "target", "requested_by", "created", "handled", "outcome")
+    list_filter = ("source", "outcome")
+    date_hierarchy = "created"
 
 
 @admin.register(Event)
