@@ -12,8 +12,9 @@ OS user, with a port of its own. It:
   watchers in one binary; the stock watchers don't work on GNOME Wayland),
   checked against its sha256;
 - installs the "Focused Window D-Bus" GNOME Shell extension system-wide,
-  pinned by commit and sha256, and enables and locks it through the dconf
-  system database (GNOME Shell loads it at the next login);
+  pinned by commit and sha256, and adds it to the user's own enabled
+  extensions (GNOME Shell loads it at the next login); nothing is locked;
+  netrecon's Health page notices if window titles stop coming through;
 - writes aw-server-rust's config for the user (port and a random
   ``[auth] api_key``, which awatcher reads too), enables a systemd user unit
   that runs awatcher on that port, and prints the API key for netrecon.
@@ -103,16 +104,8 @@ RestartSec=5
 WantedBy=graphical-session.target
 """
 
-DCONF_KEYFILE = f"""{MANAGED}
-[org/gnome/shell]
-enabled-extensions=['{EXTENSION_UUID}']
-disabled-extensions=@as []
-"""
-DCONF_LOCKS = f"""{MANAGED}
-/org/gnome/shell/enabled-extensions
-/org/gnome/shell/disabled-extensions
-"""
-DCONF_PROFILE_LINES = ("user-db:user", "system-db:local")
+ENABLED_KEY = "/org/gnome/shell/enabled-extensions"
+DISABLED_KEY = "/org/gnome/shell/disabled-extensions"
 
 MAX_DOWNLOAD = 64 * 1024 * 1024
 KEY_RE = re.compile(r"^(ssh-ed25519|ecdsa-sha2-nistp(?:256|384|521)|ssh-rsa) ([A-Za-z0-9+/]+={0,2})(?: (\S+))?$")
@@ -138,25 +131,12 @@ class Paths:
     def unit(self) -> Path:
         return self.at(f"/etc/systemd/user/{UNIT_NAME}")
 
+    def session_bus(self, uid: int) -> Path:
+        return self.at(f"/run/user/{uid}/bus")
+
     @property
     def extension_dir(self) -> Path:
         return self.at(f"/usr/share/gnome-shell/extensions/{EXTENSION_UUID}")
-
-    @property
-    def dconf_profile(self) -> Path:
-        return self.at("/etc/dconf/profile/user")
-
-    @property
-    def dconf_keyfile(self) -> Path:
-        return self.at("/etc/dconf/db/local.d/50-netrecon-aw")
-
-    @property
-    def dconf_locks(self) -> Path:
-        return self.at("/etc/dconf/db/local.d/locks/50-netrecon-aw")
-
-    @property
-    def dconf_db(self) -> Path:
-        return self.at("/etc/dconf/db/local")
 
 
 # --- Pure helpers ---------------------------------------------------------------
@@ -485,23 +465,44 @@ def ensure_extension(system: System, paths: Paths) -> str:
     return f"{'installed' if changed else 'present'} (GNOME Shell {major})"
 
 
-def ensure_dconf(system: System, paths: Paths) -> str:
-    try:
-        profile = paths.dconf_profile.read_text()
-    except FileNotFoundError:
-        profile = ""
-    lines = profile.splitlines()
-    missing = [line for line in DCONF_PROFILE_LINES if line not in (entry.strip() for entry in lines)]
-    changed = False
-    if missing:
-        new = lines + missing if lines else list(DCONF_PROFILE_LINES)
-        changed |= write_root_file(paths.dconf_profile, "\n".join(new) + "\n")
-    changed |= write_root_file(paths.dconf_keyfile, DCONF_KEYFILE)
-    changed |= write_root_file(paths.dconf_locks, DCONF_LOCKS)
-    if changed or not paths.dconf_db.exists():
-        system.run(["dconf", "update"])
-        return "updated"
-    return "unchanged"
+def parse_string_list(text: str) -> list[str]:
+    """``dconf read`` output for an ``as`` key: ``['a', 'b']``, ``@as []`` or nothing."""
+    return re.findall(r"'([^'\\]*)'", text)
+
+
+def format_string_list(items: Sequence[str]) -> str:
+    return "[" + ", ".join(f"'{item}'" for item in items) + "]"
+
+
+def dconf_command(bus: Path, *args: str) -> list[str]:
+    """``dconf`` on the user's session bus if they're logged in (so a running session sees the change
+    and won't later write over it), else on a private one."""
+    if bus.is_socket():
+        return ["env", f"DBUS_SESSION_BUS_ADDRESS=unix:path={bus}", "dconf", *args]
+    return ["dbus-run-session", "--", "dconf", *args]
+
+
+def enable_extension(system: System, bus: Path) -> str:
+    """As the user: add the extension to their enabled list and take it off their disabled list."""
+    enabled = parse_string_list(system.run(dconf_command(bus, "read", ENABLED_KEY)))
+    disabled = parse_string_list(system.run(dconf_command(bus, "read", DISABLED_KEY)))
+    if EXTENSION_UUID in enabled and EXTENSION_UUID not in disabled:
+        return "enabled"
+    if EXTENSION_UUID not in enabled:
+        system.run(dconf_command(bus, "write", ENABLED_KEY, format_string_list([*enabled, EXTENSION_UUID])))
+    if EXTENSION_UUID in disabled:
+        remaining = [item for item in disabled if item != EXTENSION_UUID]
+        system.run(dconf_command(bus, "write", DISABLED_KEY, format_string_list(remaining)))
+    return "enabled now"
+
+
+def extension_state(system: System, bus: Path) -> str:
+    """As the user: whether the extension is in their enabled list and not their disabled list."""
+    enabled = parse_string_list(system.run(dconf_command(bus, "read", ENABLED_KEY)))
+    disabled = parse_string_list(system.run(dconf_command(bus, "read", DISABLED_KEY)))
+    if EXTENSION_UUID in disabled:
+        return "disabled"
+    return "enabled" if EXTENSION_UUID in enabled else "not enabled"
 
 
 def user_unit_link(home: Path, port: int) -> Path:
@@ -566,7 +567,8 @@ def setup(args: argparse.Namespace, system: System, paths: Paths) -> None:
     say(f"authorized_keys: {ensure_authorized_keys(paths, args.ssh_user, key, args.port, sources)}")
     say(f"awatcher: {ensure_awatcher(system)}")
     say(f"extension: {ensure_extension(system, paths)}")
-    say(f"dconf: {ensure_dconf(system, paths)}")
+    bus = paths.session_bus(user.pw_uid)
+    say(f"{args.user}: extension {system.as_user(user, lambda: enable_extension(system, bus))}")
     write_root_file(paths.unit, UNIT)
     unit = paths.unit
     api_key = system.as_user(user, lambda: setup_user_files(Path(user.pw_dir), args.port, unit))
@@ -658,26 +660,6 @@ def check_packages(system: System, paths: Paths) -> list[CheckResult]:
                 bad.append(f"{name} missing")
         detail = "; ".join(bad) or f"{EXTENSION_UUID} (GNOME Shell {major})"
         results.append(CheckResult("extension", FAILED if bad else OK, detail))
-    problems = []
-    try:
-        profile = paths.dconf_profile.read_text().split()
-    except FileNotFoundError:
-        profile = []
-    problems += [f"profile lacks {line}" for line in DCONF_PROFILE_LINES if line not in profile]
-    for path, text in ((paths.dconf_keyfile, DCONF_KEYFILE), (paths.dconf_locks, DCONF_LOCKS)):
-        try:
-            if path.read_text() != text:
-                problems.append(f"{path} differs")
-        except FileNotFoundError:
-            problems.append(f"{path} missing")
-    try:
-        compiled = paths.dconf_db.stat().st_mtime
-    except FileNotFoundError:
-        problems.append("dconf update not run")
-    else:
-        if any(p.exists() and p.stat().st_mtime > compiled for p in (paths.dconf_keyfile, paths.dconf_locks)):
-            problems.append("dconf update not run since change")
-    results.append(CheckResult("dconf", FAILED if problems else OK, "; ".join(problems) or "extension enabled, locked"))
     return results
 
 
@@ -704,6 +686,13 @@ def check_watcher(system: System, paths: Paths, user: pwd.struct_passwd, port: i
     results.append(
         CheckResult("unit", OK if state["enabled"] else FAILED, "enabled" if state["enabled"] else "not enabled")
     )
+    try:
+        bus = paths.session_bus(user.pw_uid)
+        extension = system.as_user(user, lambda: extension_state(system, bus))
+    except SetupError as error:
+        results.append(CheckResult("extension for user", FAILED, str(error)))
+    else:
+        results.append(CheckResult("extension for user", OK if extension == "enabled" else FAILED, extension))
     base = f"http://127.0.0.1:{port}/api/0"
     try:
         status, _body = system.http_get(f"{base}/info", {})

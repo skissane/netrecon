@@ -4,6 +4,7 @@ import hashlib
 import json
 import os
 import pwd
+import socket
 from collections.abc import Callable, Sequence
 from datetime import UTC, datetime
 from pathlib import Path
@@ -64,6 +65,7 @@ class FakeSystem(aw_setup.System):
         self.http: dict[str, tuple[int, bytes]] = {}
         self.said: list[str] = []
         self.root = True
+        self.dconf: dict[str, str] = {}
 
     @override
     def run(self, args: Sequence[str], *, timeout: float = 600) -> str:
@@ -87,9 +89,10 @@ class FakeSystem(aw_setup.System):
                 return self.shell_version
             case ["sshd", "-T", *_]:
                 return self.sshd_t
-            case ["dconf", "update"]:
-                db = self.tmp_path / "root/etc/dconf/db/local"
-                db.write_text("compiled")
+            case [*_, "dconf", "read", key]:
+                return self.dconf.get(key, "")
+            case [*_, "dconf", "write", key, value]:
+                self.dconf[key] = value
                 return ""
             case _:
                 return ""
@@ -107,6 +110,9 @@ class FakeSystem(aw_setup.System):
                 return self.user_manager
             case _:
                 return False
+
+    def commands_with(self, word: str) -> list[list[str]]:
+        return [command for command in self.commands if word in command]
 
     @override
     def is_root(self) -> bool:
@@ -264,7 +270,7 @@ def test_setup(system: FakeSystem, paths: aw_setup.Paths, tmp_path: Path) -> Non
         "authorized_keys: updated",
         f"awatcher: {aw_setup.AWATCHER_VERSION} installed",
         "extension: installed (GNOME Shell 46)",
-        "dconf: updated",
+        "alice: extension enabled now",
     ]
     assert said[6] == "alice: awatcher on 127.0.0.1:5601, started"
     api_key = said[7].removeprefix("api key: ")
@@ -279,9 +285,9 @@ def test_setup(system: FakeSystem, paths: aw_setup.Paths, tmp_path: Path) -> Non
     assert ["usermod", "--password", "*", "netrecon-aw"] in system.commands
     for name, data in EXTENSION.items():
         assert (paths.extension_dir / name).read_bytes() == data
-    assert paths.dconf_profile.read_text() == "user-db:user\nsystem-db:local\n"
-    assert paths.dconf_keyfile.read_text() == aw_setup.DCONF_KEYFILE
-    assert paths.dconf_locks.read_text() == aw_setup.DCONF_LOCKS
+    assert system.dconf == {aw_setup.ENABLED_KEY: "['focused-window-dbus@flexagoon.com']"}
+    # Not logged in: dconf runs on a private session bus.
+    assert system.commands_with("dconf")[0][:3] == ["dbus-run-session", "--", "dconf"]
     assert "--port %i" in paths.unit.read_text()
 
     home = tmp_path / "home/alice"
@@ -301,10 +307,10 @@ def test_setup(system: FakeSystem, paths: aw_setup.Paths, tmp_path: Path) -> Non
         "authorized_keys: unchanged",
         f"awatcher: {aw_setup.AWATCHER_VERSION} present",
         "extension: present (GNOME Shell 46)",
-        "dconf: unchanged",
+        "alice: extension enabled",
     ]
     assert system.said[7] == f"api key: {api_key}"
-    assert not any(command[:2] == ["dconf", "update"] for command in system.commands)
+    assert not any("write" in command for command in system.commands_with("dconf"))
 
 
 def test_setup_second_user_adds_a_port(system: FakeSystem, paths: aw_setup.Paths) -> None:
@@ -317,11 +323,36 @@ def test_setup_second_user_adds_a_port(system: FakeSystem, paths: aw_setup.Paths
     assert "bob: awatcher on 127.0.0.1:5602, starts at next login" in system.said
 
 
-def test_setup_keeps_other_dconf_profile_lines(system: FakeSystem, paths: aw_setup.Paths) -> None:
-    paths.dconf_profile.parent.mkdir(parents=True)
-    paths.dconf_profile.write_text("user-db:user\nsystem-db:site\n")
-    assert run_setup(system, paths) == 0
-    assert paths.dconf_profile.read_text() == "user-db:user\nsystem-db:site\nsystem-db:local\n"
+def test_enable_extension_keeps_the_users_own(system: FakeSystem, paths: aw_setup.Paths) -> None:
+    uuid = aw_setup.EXTENSION_UUID
+    system.dconf = {
+        aw_setup.ENABLED_KEY: "['mine@example.com']",
+        aw_setup.DISABLED_KEY: f"['{uuid}', 'old@example.com']",
+    }
+    bus = paths.session_bus(1000)
+    assert aw_setup.extension_state(system, bus) == "disabled"
+    assert aw_setup.enable_extension(system, bus) == "enabled now"
+    assert system.dconf == {
+        aw_setup.ENABLED_KEY: f"['mine@example.com', '{uuid}']",
+        aw_setup.DISABLED_KEY: "['old@example.com']",
+    }
+    assert aw_setup.extension_state(system, bus) == "enabled"
+    system.dconf = {aw_setup.ENABLED_KEY: "@as []"}
+    assert aw_setup.extension_state(system, bus) == "not enabled"
+
+
+def test_dconf_command_uses_a_running_session(tmp_path: Path) -> None:
+    bus = tmp_path / "bus"
+    assert aw_setup.dconf_command(bus, "read", "/k") == ["dbus-run-session", "--", "dconf", "read", "/k"]
+    with socket.socket(socket.AF_UNIX) as listener:
+        listener.bind(str(bus))
+        assert aw_setup.dconf_command(bus, "read", "/k") == [
+            "env",
+            f"DBUS_SESSION_BUS_ADDRESS=unix:path={bus}",
+            "dconf",
+            "read",
+            "/k",
+        ]
 
 
 def test_setup_errors(
@@ -411,9 +442,9 @@ def test_check_passes_after_setup(system: FakeSystem, paths: aw_setup.Paths) -> 
         "OK       sshd service: active",
         f"OK       awatcher: {aw_setup.AWATCHER_VERSION}",
         "OK       extension: focused-window-dbus@flexagoon.com (GNOME Shell 46)",
-        "OK       dconf: extension enabled, locked",
         "OK       aw-server config: port 5601, api_key set",
         "OK       unit: enabled",
+        "OK       extension for user: enabled",
         "OK       server: listening, api key enforced",
         "OK       window watcher: last event 30s ago",
         "All 11 checks passed",
@@ -435,9 +466,7 @@ def test_check_failures(system: FakeSystem, paths: aw_setup.Paths, capsys: pytes
     serve(system, api_key, titled("  "))
     system.sshd_t = SSHD_T.replace("allowtcpforwarding yes", "allowtcpforwarding no")
     system.active = set()
-    paths.dconf_keyfile.write_text("changed")
-    compiled = paths.dconf_db.stat().st_mtime
-    os.utime(paths.dconf_keyfile, (compiled - 10, compiled - 10))
+    system.dconf[aw_setup.DISABLED_KEY] = f"['{aw_setup.EXTENSION_UUID}']"
     (paths.extension_dir / "extension.js").write_text("changed")
     system.said.clear()
     other_key = KEY.replace("ICGM", "ICGN")
@@ -448,7 +477,7 @@ def test_check_failures(system: FakeSystem, paths: aw_setup.Paths, capsys: pytes
         "FAILED   sshd: allowtcpforwarding no",
         "FAILED   sshd service: not active",
         "FAILED   extension: extension.js differs",
-        f"FAILED   dconf: {paths.dconf_keyfile} differs",
+        "FAILED   extension for user: disabled",
         "FAILED   window watcher: last event 30s ago has no title; extension loaded?",
     ]
 
@@ -476,15 +505,3 @@ def test_check_server_problems(system: FakeSystem, paths: aw_setup.Paths) -> Non
     results = aw_setup.check_watcher(system, paths, user, 5602)
     assert results[0].detail == "no api_key or port 5602"
     assert results[1].detail == "not enabled"
-
-
-def test_check_dconf_not_compiled(system: FakeSystem, paths: aw_setup.Paths) -> None:
-    assert run_setup(system, paths) == 0
-    compiled = paths.dconf_db.stat().st_mtime
-    os.utime(paths.dconf_locks, (compiled + 10, compiled + 10))
-    dconf = next(r for r in aw_setup.check_packages(system, paths) if r.name == "dconf")
-    assert dconf.detail == "dconf update not run since change"
-    paths.dconf_db.unlink()
-    paths.dconf_profile.unlink()
-    dconf = next(r for r in aw_setup.check_packages(system, paths) if r.name == "dconf")
-    assert dconf.detail == "profile lacks user-db:user; profile lacks system-db:local; dconf update not run"

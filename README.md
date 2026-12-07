@@ -97,7 +97,7 @@ This targets Ubuntu GNOME on Wayland (GNOME Shell 45 to 51, amd64).
 4. Have the user log out and in again, so GNOME Shell loads the extension.
 
 `sudo python3 aw_setup.py --user USER --check` checks the desktop's side, and the **Health** page shows each target's last pull and whether its window titles are coming through.
-The script locks the list of enabled GNOME Shell extensions for every user on the desktop.
+The script adds the GNOME Shell extension to that user's enabled extensions without locking anything, so if it gets turned off, the Health page reports empty window titles.
 
 ## Development
 
