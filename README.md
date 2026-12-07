@@ -85,6 +85,20 @@ sudo ./install/install.py --uninstall
 This stops and removes the service, `/opt/netrecon` and `/usr/local/sbin/netrecon-upgrade`, but keeps the settings, the database and the images.
 `--uninstall --purge` deletes the settings and the database (`/etc/opt/netrecon` and `/var/opt/netrecon`) too, after asking.
 
+## Desktop activity (ActivityWatch)
+
+netrecon can pull a Linux desktop's focused windows and AFK status from ActivityWatch over SSH, as a forward-only user that can reach nothing but ActivityWatch's port on the desktop's loopback address.
+This targets Ubuntu GNOME on Wayland (GNOME Shell 45 to 51, amd64).
+
+1. Let the SSH source see the desktop's host key: install `openssh-server` on it and wait for its `hostkey_*` facts to appear on its device page (netrecon pins that key, and never trusts one on first use).
+2. Copy `install/aw_setup.py` to the desktop and run the command the **Settings** page shows under **SSH client key**, with the OS user in place of `USER` (and `--port 5602` and so on for a second user).
+   It prints an API key.
+3. Add an **ActivityWatch target** in the admin with the device, OS user, port and API key.
+4. Have the user log out and in again, so GNOME Shell loads the extension.
+
+`sudo python3 aw_setup.py --user USER --check` checks the desktop's side, and the **Health** page shows each target's last pull and whether its window titles are coming through.
+The script adds the GNOME Shell extension to that user's enabled extensions without locking anything, so if it gets turned off, the Health page reports empty window titles.
+
 ## Development
 
 You need [uv](https://docs.astral.sh/uv/) and [just](https://just.systems/); Docker for the image recipes.

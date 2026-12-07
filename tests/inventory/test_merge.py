@@ -6,7 +6,7 @@ from pytest_django.fixtures import Settings
 
 from netrecon.collector.ingest import Observation, ingest
 from netrecon.inventory.merge import can_split, merge_devices, order_devices_for_merge, split_interface, suggest_merges
-from netrecon.inventory.models import Device, Event, Interface, ScanRequest
+from netrecon.inventory.models import ActivityWatchTarget, Device, Event, Interface, ScanRequest
 from tests.inventory.factories import T0, make_activity, make_fact, make_interface, make_sighting
 
 pytestmark = pytest.mark.django_db
@@ -448,3 +448,12 @@ def test_merge_and_split_preserve_scan_requests() -> None:
     req.refresh_from_db()
     assert req.device_id == split_result.new_device.pk
     assert req.interface_id == source_iface.pk
+
+
+def test_merge_moves_activitywatch_targets() -> None:
+    target = make_interface("02:00:5e:00:00:01").device
+    source = make_interface("02:00:5e:00:00:02").device
+    aw_target = ActivityWatchTarget.objects.create(device=source, os_user="alice", api_key="k")
+    merge_devices(target, [source])
+    aw_target.refresh_from_db()
+    assert aw_target.device_id == target.pk

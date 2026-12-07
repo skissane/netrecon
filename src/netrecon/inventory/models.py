@@ -11,6 +11,7 @@ from datetime import datetime, timedelta
 from typing import override
 
 from django.conf import settings
+from django.core.validators import MaxValueValidator, MinValueValidator
 from django.db import models
 from django.urls import reverse
 from django.utils import timezone
@@ -484,3 +485,34 @@ class Activity(models.Model):
     def __str__(self) -> str:
         subject = f" {self.subject}" if self.subject else ""
         return f"{self.device} [{self.source}]{subject} at {self.start:%Y-%m-%d %H:%M:%S}"
+
+
+class ActivityWatchTarget(models.Model):
+    """An ActivityWatch server on a desktop, pulled over SSH (``sources/activitywatch.py``).
+
+    One per OS user: ActivityWatch bucket ids carry the hostname but no user, so
+    each user's server has a port of its own. The collector writes the ``last_*``
+    fields after each pull.
+    """
+
+    device = models.ForeignKey(Device, on_delete=models.CASCADE, related_name="activitywatch_targets")
+    os_user = models.CharField("OS user", max_length=100)
+    port = models.PositiveIntegerField(
+        default=5601, validators=[MinValueValidator(1), MaxValueValidator(65535)], help_text="On 127.0.0.1."
+    )
+    ssh_user = models.CharField("SSH user", max_length=32, default="netrecon-aw")
+    api_key = models.CharField("API key", max_length=200, help_text="Printed by aw_setup.py.")
+    enabled = models.BooleanField(default=True)
+    last_attempt_at = models.DateTimeField(null=True, blank=True)
+    last_success_at = models.DateTimeField(null=True, blank=True)
+    last_error = models.CharField(max_length=300, blank=True, default="")
+    # Ends of the newest window event, and of the newest one with a title.
+    last_window_at = models.DateTimeField(null=True, blank=True)
+    last_titled_window_at = models.DateTimeField(null=True, blank=True)
+
+    class Meta:
+        verbose_name = "ActivityWatch target"
+
+    @override
+    def __str__(self) -> str:
+        return f"{self.os_user}@{self.device} (port {self.port})"

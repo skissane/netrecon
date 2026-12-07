@@ -43,3 +43,4 @@ Not failures: clients behind a mesh point are untested ([#41](https://github.com
 ## Phase 4
 
 - [ ] On a real LAN device's detail page, click **Scan this device** and confirm the collector runs `nmap --privileged` under `NET_RAW` with a read-only root filesystem, marks the request OK, and records open ports/services and OS facts under **Facts → `nmap`**.
+- [ ] On an ActivityWatch desktop, after `aw_setup.py`, an admin target and a fresh login, `sudo python3 aw_setup.py --user USER --check` passes and the **Health** page's target check is OK.

@@ -6,6 +6,7 @@ import socket
 import threading
 from datetime import timedelta
 from io import StringIO
+from pathlib import Path
 from typing import override
 
 import pytest
@@ -13,9 +14,10 @@ from django.core.management import call_command
 from django.utils import timezone
 from pytest_django.fixtures import Settings
 
-from netrecon.collector import events, ingest, lan, runner
+from netrecon.collector import events, ingest, lan, runner, sshkey
 from netrecon.collector.scheduler import Job, JobSnapshot, Scheduler
 from netrecon.collector.sources import (
+    activitywatch,
     arp_scan,
     cast,
     ipv6_sweep,
@@ -109,6 +111,7 @@ def test_run_schedules_the_jobs(monkeypatch: pytest.MonkeyPatch, settings: Setti
         "tuya",
         "cast",
         "fingerbank",
+        "activitywatch",
         "passive",
         "nmap",
     ]
@@ -1698,3 +1701,34 @@ def test_on_demand_job_excluded_from_snapshots_and_trigger_now() -> None:
     assert [snap.name for snap in sched.snapshots()] == ["neigh"]
     assert sched.trigger_now("nmap") is False
     assert sched.running_since("nmap") is None
+
+
+@pytest.mark.django_db
+def test_activitywatch_job(monkeypatch: pytest.MonkeyPatch, settings: Settings) -> None:
+    settings.NETRECON_AW_INTERVAL = timedelta(seconds=120)
+    calls: list[float] = []
+
+    def fake_run(*, timeout: float, puller: activitywatch.Puller) -> bool:
+        calls.append(timeout)
+        return True
+
+    monkeypatch.setattr(activitywatch, "run", fake_run)
+    job = runner.activitywatch_job()
+    assert (job.name, job.interval, job.timeout) == ("activitywatch", 120, runner.AW_TIMEOUT)
+    assert job.run(20)
+    assert calls == [20]
+
+
+@pytest.mark.django_db
+def test_run_creates_ssh_client_key(settings: Settings) -> None:
+    stop = threading.Event()
+    stop.set()
+    runner.run(stop, Scheduler([]))
+    assert sshkey.read_public_key(settings.NETRECON_SSH_CLIENT_KEY_FILE) is not None
+
+
+@pytest.mark.django_db
+def test_ensure_ssh_client_key_reports_errors(settings: Settings, tmp_path: Path) -> None:
+    settings.NETRECON_SSH_CLIENT_KEY_FILE = tmp_path / "missing" / "ssh_client_key"
+    runner.ensure_ssh_client_key()
+    assert "Could not create SSH client key" in Event.objects.get().detail

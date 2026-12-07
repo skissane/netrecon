@@ -210,6 +210,9 @@ def _env_ip_addresses(name: str) -> frozenset[IPAddress]:
 # address in one of them, and does no discovery if neither is set.
 NETRECON_LAN_SUBNET = _env_network("NETRECON_LAN_SUBNET")
 NETRECON_LAN_SUBNET6 = _env_ipv6_network("NETRECON_LAN_SUBNET6")
+# The collector's IPv4 range on the LAN (Compose's ip_range); the Settings page
+# puts it in the command that sets an ActivityWatch desktop up.
+NETRECON_LAN_IP_RANGE = _env_network("NETRECON_LAN_IP_RANGE")
 NETRECON_LAN_SUBNETS: list[ipaddress.IPv4Network | ipaddress.IPv6Network] = [
     subnet for subnet in (NETRECON_LAN_SUBNET, NETRECON_LAN_SUBNET6) if subnet
 ]
@@ -247,6 +250,11 @@ NETRECON_SSH_INTERVAL = timedelta(seconds=_env_positive_int("NETRECON_SSH_INTERV
 NETRECON_TUYA_INTERVAL = timedelta(seconds=_env_positive_int("NETRECON_TUYA_INTERVAL_SECONDS", 1800))
 NETRECON_CAST_INTERVAL = timedelta(seconds=_env_positive_int("NETRECON_CAST_INTERVAL_SECONDS", 60))
 NETRECON_FINGERBANK_INTERVAL = timedelta(seconds=_env_positive_int("NETRECON_FINGERBANK_INTERVAL_SECONDS", 900))
+NETRECON_AW_INTERVAL = timedelta(seconds=_env_positive_int("NETRECON_AW_INTERVAL_SECONDS", 300))
+
+# netrecon's SSH client key (created by the collector; the public key is beside
+# it with ".pub" added), for pulling ActivityWatch data from desktops.
+NETRECON_SSH_CLIENT_KEY_FILE = _env_path("NETRECON_SSH_CLIENT_KEY_FILE") or NETRECON_DATA_DIR / "ssh_client_key"
 
 # On-demand nmap scans: how often the collector polls for pending ScanRequest rows
 # and how long a single nmap scan may take.

@@ -4,7 +4,8 @@
 
 {% comment %}
   The current session (including any Cloudflare Access JWT), the settings this
-  install runs with (core/views.py), and the optional Fingerbank API key.
+  install runs with (core/views.py), the optional Fingerbank API key, and the
+  SSH client key with the ActivityWatch desktop setup command.
 {% endcomment %}
 {% block extrahead %}
   {{ block.super }}
@@ -184,6 +185,21 @@
             {% endif %}
           </p>
         </form>
+      {% endif %}
+    </section>
+    <section class="module">
+      <h2>SSH client key</h2>
+      <p>For ActivityWatch targets. Created by the collector.</p>
+      {% if ssh_key_error %}
+        <p>
+          <strong>Unreadable</strong> (<code>{{ ssh_key_error }}</code>)
+        </p>
+      {% elif ssh_public_key %}
+        <pre><code>{{ ssh_public_key }}</code></pre>
+        <p>Desktop setup:</p>
+        <pre><code>{{ aw_setup_command }}</code></pre>
+      {% else %}
+        <p>Not created yet.</p>
       {% endif %}
     </section>
   </div>

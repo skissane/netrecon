@@ -1,0 +1,9 @@
+[
+  {"id": 103, "timestamp": "2026-01-01T11:50:00+00:00", "duration": 120.5, "data": {"app": "firefox", "title": "Example Domain - Mozilla Firefox"}},
+  {"id": 102, "timestamp": "2026-01-01T11:40:00.250000+00:00", "duration": 600, "data": {"app": "org.gnome.Nautilus", "title": ""}},
+  {"id": 101, "timestamp": "2026-01-01T11:30:00Z", "duration": 0, "data": {"app": "code", "title": "notes.txt - Visual Studio Code", "nested": {"dropped": true}}},
+  {"id": "104", "timestamp": "2026-01-01T11:55:00+00:00", "duration": 1, "data": {}},
+  {"id": 105, "timestamp": "not a time", "duration": 1, "data": {}},
+  {"id": 106, "timestamp": "2026-01-01T11:56:00", "duration": 1, "data": {}},
+  {"id": 107, "timestamp": "2026-01-01T11:57:00+00:00", "duration": -5, "data": {"app": "x", "title": "y"}}
+]
