@@ -43,6 +43,7 @@ from netrecon.collector.sources import (
     wsd,
 )
 from netrecon.core import cf_access
+from netrecon.core.durations import format_duration
 from netrecon.core.management.commands.ensure_superuser import DEFAULT_USERNAME
 from netrecon.inventory.models import (
     AddressSighting,
@@ -55,7 +56,6 @@ from netrecon.inventory.models import (
     ScanRequest,
     ScanRun,
     SourceSchedule,
-    format_duration,
 )
 
 # Slack for slow starts and slow runs, on top of each source's interval and timeout.

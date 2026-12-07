@@ -417,13 +417,13 @@ def test_inspect_token_verified(
 @pytest.mark.parametrize(
     ("kwargs", "expected_reason"),
     [
-        ({"aud": "wrong-aud"}, "Audience (aud) mismatch"),
-        ({"iss": "https://other.cloudflareaccess.com"}, "Issuer (iss) mismatch"),
-        ({"exp_offset": -120}, "Expired"),
-        ({"include_exp": False}, "Missing required claim: exp"),
-        ({"email": None}, "Missing required claim: email"),
-        ({"email": "   "}, "Missing email claim"),
-        ({"extra_claims": {"nbf": int(time.time()) + 3600}}, "Not yet valid (nbf)"),
+        ({"aud": "wrong-aud"}, "aud mismatch"),
+        ({"iss": "https://other.cloudflareaccess.com"}, "iss mismatch"),
+        ({"exp_offset": -120}, "expired"),
+        ({"include_exp": False}, "missing claim: exp"),
+        ({"email": None}, "missing claim: email"),
+        ({"email": "   "}, "empty email"),
+        ({"extra_claims": {"nbf": int(time.time()) + 3600}}, "not yet valid (nbf)"),
     ],
 )
 def test_inspect_token_claim_failures_still_decode(
@@ -454,7 +454,7 @@ def test_inspect_token_expired_shows_relative_past(
     token = _sign_jwt(key1, extra_claims={"exp": now_ts - 125})
     info = cf_access.inspect_token(token, now=now)
     assert info.status is cf_access.TokenStatus.INVALID
-    assert info.reason == "Expired"
+    assert info.reason == "expired"
     assert info.timestamps[0].relative == "expired 2m 5s ago"
 
 
@@ -469,7 +469,7 @@ def test_inspect_token_signature_kid_jwks_alg_and_malformed(
     forged = _sign_jwt(key2, kid="kid-1")
     forged_info = cf_access.inspect_token(forged)
     assert forged_info.status is cf_access.TokenStatus.INVALID
-    assert forged_info.reason == "Invalid signature"
+    assert forged_info.reason == "bad signature"
     assert forged_info.claims_json is not None
 
     # Disallowed algorithm.
@@ -481,7 +481,7 @@ def test_inspect_token_signature_kid_jwks_alg_and_malformed(
     )
     hs_info = cf_access.inspect_token(hs_token)
     assert hs_info.status is cf_access.TokenStatus.INVALID
-    assert hs_info.reason == "Disallowed algorithm"
+    assert hs_info.reason == "disallowed alg"
     assert hs_info.alg == "HS256"
     assert hs_info.claims_json is not None
 
@@ -489,7 +489,7 @@ def test_inspect_token_signature_kid_jwks_alg_and_malformed(
     unknown_kid = _sign_jwt(key1, kid="kid-missing")
     kid_info = cf_access.inspect_token(unknown_kid)
     assert kid_info.status is cf_access.TokenStatus.INVALID
-    assert kid_info.reason == "Unknown kid"
+    assert kid_info.reason == "unknown kid"
     assert kid_info.kid == "kid-missing"
     assert kid_info.claims_json is not None
 
@@ -504,7 +504,7 @@ def test_inspect_token_signature_kid_jwks_alg_and_malformed(
     # Malformed token.
     malformed_info = cf_access.inspect_token("not-a-jwt")
     assert malformed_info.status is cf_access.TokenStatus.INVALID
-    assert malformed_info.reason.startswith("Malformed token:")
+    assert malformed_info.reason.startswith("malformed:")
     assert malformed_info.alg is None
     assert malformed_info.kid is None
     assert malformed_info.claims_json is None
@@ -538,7 +538,7 @@ def test_inspect_token_feature_disabled_never_fetches_jwks(
     token = _sign_jwt(key1)
     info = cf_access.inspect_token(token)
     assert info.status is cf_access.TokenStatus.UNVERIFIED
-    assert "disabled" in info.reason
+    assert info.reason == "Access login off"
     assert info.alg == "RS256"
     assert info.kid == "kid-1"
     assert info.claims_json is not None

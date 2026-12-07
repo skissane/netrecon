@@ -217,6 +217,20 @@ def test_settings_session_password_without_access_header(settings: Settings) -> 
 
 
 @pytest.mark.django_db
+def test_settings_identity_link_needs_access_token(settings: Settings) -> None:
+    settings.NETRECON_CF_ACCESS_TEAM_DOMAIN = "https://example.cloudflareaccess.com"
+    settings.NETRECON_CF_ACCESS_AUD = "0123456789abcdef"
+    User.objects.create_superuser(username="netadmin", email="admin@example.com", password="secret")
+
+    client = Client()
+    assert client.login(username="netadmin", password="secret")
+    html = client.get("/admin/settings/").content.decode()
+    assert "No Access token" in html
+    assert cf_access.jwks_url("https://example.cloudflareaccess.com") in html
+    assert cf_access.IDENTITY_URL not in html
+
+
+@pytest.mark.django_db
 def test_settings_session_cf_access_valid_token(
     settings: Settings,
     monkeypatch: pytest.MonkeyPatch,
@@ -293,7 +307,7 @@ def test_settings_session_invalid_token_with_password_session(
     assert resp.status_code == 200
     html = resp.content.decode()
     assert "<td>Password</td>" in html
-    assert "<strong>Invalid</strong> — Audience (aud) mismatch" in html
+    assert "<strong>Invalid</strong> — aud mismatch" in html
     assert "<code>RS256</code>" in html
     assert "<code>kid-1</code>" in html
     assert "wrong-aud-value" in html
@@ -333,7 +347,7 @@ def test_settings_session_feature_off_with_header_and_xss_escaped(
     resp = client.get("/admin/settings/", headers={cf_access.HEADER_NAME: token})
     assert resp.status_code == 200
     html = resp.content.decode()
-    assert "<strong>Not verified</strong> — Cloudflare Access login is disabled" in html
+    assert "<strong>Not verified</strong> — Access login off" in html
     assert "<code>RS256</code>" in html
     assert "<code>kid-1</code>" in html
     assert "&lt;script&gt;alert(1)&lt;/script&gt;" in html

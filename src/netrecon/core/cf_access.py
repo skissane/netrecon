@@ -26,7 +26,7 @@ from django.contrib.auth.models import User
 from django.http import HttpRequest, HttpResponseBase
 from django.utils import timezone
 
-from netrecon.inventory.models import format_duration
+from netrecon.core.durations import format_duration
 
 logger = logging.getLogger(__name__)
 
@@ -109,23 +109,23 @@ def _verification_error_reason(error: jwt.PyJWTError) -> str:
     if isinstance(error, jwt.PyJWKClientConnectionError):
         return "JWKS unreachable"
     if isinstance(error, jwt.PyJWKClientError):
-        return "Unknown kid"
+        return "unknown kid"
     if isinstance(error, jwt.InvalidSignatureError):
-        return "Invalid signature"
+        return "bad signature"
     if isinstance(error, jwt.InvalidAlgorithmError):
-        return "Disallowed algorithm"
+        return "disallowed alg"
     if isinstance(error, jwt.ExpiredSignatureError):
-        return "Expired"
+        return "expired"
     if isinstance(error, jwt.ImmatureSignatureError):
-        return "Not yet valid (nbf)"
+        return "not yet valid (nbf)"
     if isinstance(error, jwt.InvalidAudienceError):
-        return "Audience (aud) mismatch"
+        return "aud mismatch"
     if isinstance(error, jwt.InvalidIssuerError):
-        return "Issuer (iss) mismatch"
+        return "iss mismatch"
     if isinstance(error, jwt.MissingRequiredClaimError):
-        return f"Missing required claim: {error.claim}"
+        return f"missing claim: {error.claim}"
     if isinstance(error, jwt.InvalidIssuedAtError):
-        return "Invalid iat claim"
+        return "bad iat"
     return str(error)
 
 
@@ -137,7 +137,7 @@ def _verify_jwt(token: str, *, log: bool = False) -> tuple[dict[str, Any] | None
     team_domain = settings.NETRECON_CF_ACCESS_TEAM_DOMAIN
     aud = settings.NETRECON_CF_ACCESS_AUD
     if not (team_domain and aud):
-        return None, "Cloudflare Access login is disabled"
+        return None, "Access login off"
     url = jwks_url(team_domain)
     try:
         signing_key = _get_jwk_client(url).get_signing_key_from_jwt(token)
@@ -162,7 +162,7 @@ def _verify_jwt(token: str, *, log: bool = False) -> tuple[dict[str, Any] | None
     if not isinstance(email, str) or not email.strip():
         if log:
             logger.info("cf-access: missing email")
-        return None, "Missing email claim"
+        return None, "empty email"
     return payload, None
 
 
@@ -220,7 +220,7 @@ def inspect_token(token: str, *, now: datetime | None = None) -> TokenInspection
     except jwt.PyJWTError as error:
         return TokenInspection(
             status=TokenStatus.INVALID,
-            reason=f"Malformed token: {error}",
+            reason=f"malformed: {error}",
             alg=None,
             kid=None,
             claims_json=None,
@@ -230,7 +230,7 @@ def inspect_token(token: str, *, now: datetime | None = None) -> TokenInspection
     if not isinstance(claims, dict):
         return TokenInspection(
             status=TokenStatus.INVALID,
-            reason="Malformed token: payload is not a JSON object",
+            reason="malformed: payload not an object",
             alg=None,
             kid=None,
             claims_json=None,
@@ -247,7 +247,7 @@ def inspect_token(token: str, *, now: datetime | None = None) -> TokenInspection
     if not is_enabled():
         return TokenInspection(
             status=TokenStatus.UNVERIFIED,
-            reason="Cloudflare Access login is disabled",
+            reason="Access login off",
             alg=alg,
             kid=kid,
             claims_json=claims_json,
@@ -266,7 +266,7 @@ def inspect_token(token: str, *, now: datetime | None = None) -> TokenInspection
         )
     return TokenInspection(
         status=TokenStatus.INVALID,
-        reason=reason or "Verification failed",
+        reason=reason or "verification failed",
         alg=alg,
         kid=kid,
         claims_json=claims_json,

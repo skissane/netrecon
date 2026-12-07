@@ -113,11 +113,10 @@ def settings_page(request: HttpRequest) -> HttpResponse:
 
     raw_token = request.headers.get(cf_access.HEADER_NAME, "").strip()
     token_info = cf_access.inspect_token(raw_token) if raw_token else None
-    cf_access_enabled = cf_access.is_enabled()
     cf_jwks_url = (
         cf_access.jwks_url(settings.NETRECON_CF_ACCESS_TEAM_DOMAIN) if settings.NETRECON_CF_ACCESS_TEAM_DOMAIN else ""
     )
-    cf_identity_url = cf_access.IDENTITY_URL if (token_info is not None or cf_access_enabled) else ""
+    cf_identity_url = cf_access.IDENTITY_URL if token_info is not None else ""
 
     context = {
         **admin.site.each_context(request),

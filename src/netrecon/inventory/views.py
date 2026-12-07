@@ -18,6 +18,7 @@ from django.utils import timezone
 from django.views.decorators.http import require_POST
 
 from netrecon.collector import health
+from netrecon.core.durations import format_duration
 from netrecon.inventory.addresses import address_sort_key
 from netrecon.inventory.models import (
     AddressSighting,
@@ -28,7 +29,6 @@ from netrecon.inventory.models import (
     Fact,
     Interface,
     ScanRun,
-    format_duration,
     online_devices_q,
     online_since,
 )
