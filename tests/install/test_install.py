@@ -800,6 +800,8 @@ def test_build_env_knows_every_key() -> None:
             reconfigure=False,
             ip_range=None,
             public_hosts=None,
+            cf_access_team=None,
+            cf_access_aud=None,
             yes=True,
             dry_run=True,
             image="netrecon:test",

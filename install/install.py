@@ -764,14 +764,9 @@ def parse_cf_access_team(text: str) -> str:
     value = text.strip()
     if not value:
         return ""
-    if "://" in value:
-        scheme, _, rest = value.partition("://")
-        if scheme.lower() != "https":
-            raise InstallError(f"--cf-access-team: {value}: not a Cloudflare Access team domain")
-        host = rest.removesuffix("/")
-    else:
-        host = value.removesuffix("/")
-    if not HOSTNAME.fullmatch(host):
+    scheme, sep, rest = value.partition("://")
+    host = (rest if sep else value).removesuffix("/")
+    if (sep and scheme.lower() != "https") or not HOSTNAME.fullmatch(host):
         raise InstallError(f"--cf-access-team: {value}: not a Cloudflare Access team domain")
     return f"https://{host.lower()}"
 
@@ -799,8 +794,8 @@ def build_env(
     reconfigure: bool,
     ip_range: str | None,
     public_hosts: str | None,
-    cf_access_team: str | None = None,
-    cf_access_aud: str | None = None,
+    cf_access_team: str | None,
+    cf_access_aud: str | None,
     yes: bool,
     dry_run: bool,
     image: str,

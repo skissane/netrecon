@@ -125,11 +125,11 @@ def test_valid_token_logs_in_on_get_and_head(
 @pytest.mark.parametrize(
     ("kwargs", "expected_log"),
     [
-        ({"aud": "wrong-aud"}, "cf-access: aud mismatch"),
-        ({"iss": "https://other.cloudflareaccess.com"}, "cf-access: iss mismatch"),
-        ({"exp_offset": -60}, "cf-access: token expired"),
-        ({"include_exp": False}, "cf-access: missing claim"),
-        ({"email": None}, "cf-access: missing claim"),
+        ({"aud": "wrong-aud"}, "cf-access: Audience doesn't match"),
+        ({"iss": "https://other.cloudflareaccess.com"}, "cf-access: Invalid issuer"),
+        ({"exp_offset": -60}, "cf-access: Signature has expired"),
+        ({"include_exp": False}, 'cf-access: Token is missing the "exp" claim'),
+        ({"email": None}, 'cf-access: Token is missing the "email" claim'),
         ({"email": "   "}, "cf-access: missing email"),
     ],
 )
@@ -171,7 +171,7 @@ def test_forged_signature_fails_closed(
         response = client.get("/admin/", headers={cf_access.HEADER_NAME: token})
     assert response.status_code == 302
     assert "/admin/login/" in response["Location"]
-    assert "cf-access: invalid signature" in caplog.text
+    assert "cf-access: Signature verification failed" in caplog.text
 
 
 @pytest.mark.django_db
@@ -187,7 +187,7 @@ def test_wrong_algorithm_and_malformed_token_fail_closed(
     with caplog.at_level(logging.INFO, logger="netrecon.core.cf_access"):
         response = client.get("/admin/", headers={cf_access.HEADER_NAME: "not-a-jwt"})
     assert response.status_code == 302
-    assert "cf-access: invalid token" in caplog.text
+    assert "cf-access: Not enough segments" in caplog.text
 
     # HS256 token claiming kid-1 (algorithm confusion).
     caplog.clear()
@@ -200,7 +200,7 @@ def test_wrong_algorithm_and_malformed_token_fail_closed(
     with caplog.at_level(logging.INFO, logger="netrecon.core.cf_access"):
         response = client.get("/admin/", headers={cf_access.HEADER_NAME: hs_token})
     assert response.status_code == 302
-    assert "cf-access: invalid algorithm" in caplog.text
+    assert "cf-access: The specified alg value is not allowed" in caplog.text
 
 
 @pytest.mark.django_db
@@ -226,7 +226,7 @@ def test_unknown_and_retired_kid(
     with caplog.at_level(logging.INFO, logger="netrecon.core.cf_access"):
         response = Client().get("/admin/", headers={cf_access.HEADER_NAME: _sign_jwt(key1, kid="kid-1")})
     assert response.status_code == 302
-    assert "cf-access: unknown kid" in caplog.text
+    assert "cf-access: Unable to find a signing key" in caplog.text
 
     # Completely unknown kid also fails closed.
     caplog.clear()
@@ -234,7 +234,7 @@ def test_unknown_and_retired_kid(
     with caplog.at_level(logging.INFO, logger="netrecon.core.cf_access"):
         response = Client().get("/admin/", headers={cf_access.HEADER_NAME: _sign_jwt(key2, kid="kid-never-existed")})
     assert response.status_code == 302
-    assert "cf-access: unknown kid" in caplog.text
+    assert "cf-access: Unable to find a signing key" in caplog.text
 
 
 @pytest.mark.django_db

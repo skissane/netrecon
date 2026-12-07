@@ -122,17 +122,9 @@ def _env_cf_access_team_domain(name: str) -> str:
     value = os.environ.get(name, "").strip()
     if not value:
         return ""
-    if "://" in value:
-        scheme, _, rest = value.partition("://")
-        if scheme.lower() != "https":
-            raise ImproperlyConfigured(
-                f"{name} must be a Cloudflare Access team domain such as https://example.cloudflareaccess.com,"
-                f" not {value!r}."
-            )
-        host = rest.removesuffix("/")
-    else:
-        host = value.removesuffix("/")
-    if not _HOSTNAME.fullmatch(host):
+    scheme, sep, rest = value.partition("://")
+    host = (rest if sep else value).removesuffix("/")
+    if (sep and scheme.lower() != "https") or not _HOSTNAME.fullmatch(host):
         raise ImproperlyConfigured(
             f"{name} must be a Cloudflare Access team domain such as https://example.cloudflareaccess.com,"
             f" not {value!r}."

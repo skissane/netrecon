@@ -79,17 +79,6 @@ def verify_token(token: str) -> str | None:
     url = jwks_url(team_domain)
     try:
         signing_key = _get_jwk_client(url).get_signing_key_from_jwt(token)
-    except jwt.PyJWKClientConnectionError as error:
-        logger.warning("cf-access: JWKS unreachable: %s", error)
-        return None
-    except jwt.PyJWKClientError:
-        logger.info("cf-access: unknown kid")
-        return None
-    except jwt.PyJWTError:
-        logger.info("cf-access: invalid token")
-        return None
-
-    try:
         payload: dict[str, Any] = jwt.decode(
             token,
             key=signing_key.key,
@@ -98,26 +87,11 @@ def verify_token(token: str) -> str | None:
             issuer=team_domain,
             options={"require": ["exp", "iss", "aud", "email"]},
         )
-    except jwt.ExpiredSignatureError:
-        logger.info("cf-access: token expired")
+    except jwt.PyJWKClientConnectionError as error:
+        logger.warning("cf-access: JWKS unreachable: %s", error)
         return None
-    except jwt.InvalidAudienceError:
-        logger.info("cf-access: aud mismatch")
-        return None
-    except jwt.InvalidIssuerError:
-        logger.info("cf-access: iss mismatch")
-        return None
-    except jwt.InvalidSignatureError:
-        logger.info("cf-access: invalid signature")
-        return None
-    except jwt.InvalidAlgorithmError:
-        logger.info("cf-access: invalid algorithm")
-        return None
-    except jwt.MissingRequiredClaimError:
-        logger.info("cf-access: missing claim")
-        return None
-    except jwt.PyJWTError:
-        logger.info("cf-access: invalid token")
+    except jwt.PyJWTError as error:
+        logger.info("cf-access: %s", error)
         return None
 
     email = payload.get("email")

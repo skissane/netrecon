@@ -288,26 +288,19 @@ def test_check_cf_access_jwks(settings: Settings, monkeypatch: pytest.MonkeyPatc
 
 
 @pytest.mark.django_db
-def test_check_cf_access_users() -> None:
-    assert health.check_cf_access_users() == Check(
-        "Cloudflare Access user", Status.FAILED, "no active user has an email address (set one on netadmin)"
-    )
+def test_check_cf_access_user() -> None:
+    name = "Cloudflare Access user"
+    assert health.check_cf_access_user() == Check(name, Status.FAILED, "user netadmin not found")
 
-    # Inactive user with email does not count.
-    User.objects.create_user(username="inactive", email="inactive@example.com", is_active=False)
-    assert health.check_cf_access_users().status == Status.FAILED
-
-    # Active user with email, while netadmin has no email -> OK with warning.
     netadmin = User.objects.create_superuser(username="netadmin", password="x")
-    User.objects.create_user(username="other", email="other@example.com", is_staff=True)
-    assert health.check_cf_access_users() == Check(
-        "Cloudflare Access user", Status.OK, "1 active user with email (warning: netadmin has no email)"
-    )
+    assert health.check_cf_access_user() == Check(name, Status.FAILED, "user netadmin has no email")
 
-    # Setting netadmin's email clears the warning.
     netadmin.email = "admin@example.com"
     netadmin.save()
-    assert health.check_cf_access_users() == Check("Cloudflare Access user", Status.OK, "2 active users with email")
+    assert health.check_cf_access_user() == Check(name, Status.OK, "admin@example.com: user netadmin")
+
+    User.objects.create_user(username="other", email="Admin@Example.com")
+    assert health.check_cf_access_user() == Check(name, Status.FAILED, "admin@example.com: also on another user")
 
 
 @pytest.mark.django_db
