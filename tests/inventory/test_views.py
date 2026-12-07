@@ -1062,7 +1062,7 @@ def test_device_detail_recent_activity_truncation_and_escaping(
     assert len(response.context["activities"]) == 2
 
     content = response.content.decode()
-    assert "Recent activity (2)" in content
+    assert "Recent activity (2+)" in content
     assert "ActivityWatch" in content
     assert "alice:aw-watcher-window" in content
     assert "Editor: main.py" in content
@@ -1079,3 +1079,31 @@ def test_device_detail_recent_activity_truncation_and_escaping(
     assert "&lt;script&gt;subj&lt;/script&gt;" in content
     assert "&lt;img src=x&gt;" in content
     assert "&lt;b&gt;Sub&lt;/b&gt;" in content
+
+
+def test_cast_page_history_is_per_device(admin_client: Client, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(inventory_views, "CAST_HISTORY_PER_DEVICE", 2)
+    now = datetime(2026, 1, 1, 13, 0, tzinfo=UTC)
+    monkeypatch.setattr(timezone, "now", lambda: now)
+
+    busy = make_interface("02:00:5e:00:00:91", first_seen=now, last_seen=now)
+    quiet = make_interface("02:00:5e:00:00:92", first_seen=now, last_seen=now)
+    for iface in (busy, quiet):
+        CastStatus.objects.create(interface=iface, reachable=True, polled_at=now, last_reachable_at=now)
+    Activity.objects.bulk_create(
+        Activity(
+            device=busy.device,
+            source=Activity.Source.CAST,
+            subject="YouTube",
+            start=now - timedelta(minutes=i + 1),
+            end=now - timedelta(minutes=i),
+        )
+        for i in range(300)
+    )
+    make_activity(quiet.device, subject="Netflix", start=now - timedelta(days=1), end=now - timedelta(hours=23))
+
+    response = admin_client.get("/admin/cast/")
+    assert response.status_code == 200
+    entries = {group.device_id: group.entries for group in response.context["history"]}
+    assert len(entries[busy.device.pk]) == 2
+    assert [entry.app_name for entry in entries[quiet.device.pk]] == ["Netflix"]

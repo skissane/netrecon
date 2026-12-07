@@ -216,7 +216,7 @@
       {% endif %}
     </section>
     <section class="module dd-section">
-      <h2>Recent activity ({{ activities|length }})</h2>
+      <h2>Recent activity ({{ activities|length }}{% if activities_truncated %}+{% endif %})</h2>
       {% if activities %}
         <table class="dd-table">
           <thead>

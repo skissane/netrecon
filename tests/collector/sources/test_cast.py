@@ -610,10 +610,11 @@ def test_run_activity_reassignment_multi_interface_and_ignored(monkeypatch: pyte
             raise ChromecastConnectionError("offline")
         return cast.RawCastResponse(app_id="233637DE", app_name="YouTube", player_state="PLAYING", title="Show")
 
-    # Poll 1: Device A and Device C open intervals; Device C's stale open interval is closed.
+    # Poll 1: Device A and Device C open intervals; Device C's stale open interval is closed
+    # at its own start, since no earlier poll ever reached the device.
     assert cast.run(LAN, timeout=15.0, gap=timedelta(minutes=3), self_macs=set(), prober=fake_prober)
     stale_open.refresh_from_db()
-    assert stale_open.end == t1
+    assert stale_open.end == stale_open.start
     assert Activity.objects.filter(device=dev_c_active.device, end__isnull=True).count() == 1
     assert Activity.objects.filter(device=dev_a_iface.device, end__isnull=True).count() == 1
 
@@ -637,3 +638,64 @@ def test_run_activity_reassignment_multi_interface_and_ignored(monkeypatch: pyte
     assert cast.run(LAN, timeout=15.0, gap=timedelta(minutes=3), self_macs=set(), prober=fake_prober)
     dev_c_open = Activity.objects.filter(device=dev_c_active.device, subject="YouTube").get()
     assert dev_c_open.end == t2
+
+
+@pytest.mark.django_db
+def test_run_closes_intervals_after_collector_downtime(monkeypatch: pytest.MonkeyPatch) -> None:
+    t1 = T0
+    t2 = T0 + timedelta(hours=2)
+    t3 = T0 + timedelta(hours=4)
+    current_time = [t1]
+    monkeypatch.setattr(timezone, "now", lambda: current_time[0])
+
+    tv = make_interface("02:00:5e:00:00:81", first_seen=t1, last_seen=t1)
+    make_sighting(tv, "192.0.2.81", first_seen=t1)
+    make_fact(tv, "mdns", "service", cast.CAST_SERVICE, first_seen=t1)
+    monkeypatch.setattr(neigh, "run", lambda interface, timeout: "[]")
+    response = [cast.RawCastResponse(app_id="233637DE", app_name="YouTube", player_state="PLAYING", title="Show")]
+
+    def fake_prober(address: IPAddress, *, port: int, timeout: float) -> cast.RawCastResponse:
+        return response[0]
+
+    assert cast.run(LAN, timeout=15.0, gap=timedelta(minutes=3), self_macs=set(), prober=fake_prober)
+
+    # Same title after downtime: the interval ends at the last poll before it, and a new one starts.
+    current_time[0] = t2
+    assert cast.run(LAN, timeout=15.0, gap=timedelta(minutes=3), self_macs=set(), prober=fake_prober)
+    first, second = Activity.objects.filter(device=tv.device).order_by("start")
+    assert (first.start, first.end) == (t1, t1)
+    assert (second.start, second.end) == (t2, None)
+
+    # Idle after downtime: the interval ends at the last poll that saw it playing, not at this poll.
+    current_time[0] = t3
+    response[0] = cast.RawCastResponse(app_id=CastStatus.BACKDROP_APP_ID, app_name="Backdrop", player_state="IDLE")
+    assert cast.run(LAN, timeout=15.0, gap=timedelta(minutes=3), self_macs=set(), prober=fake_prober)
+    second.refresh_from_db()
+    assert second.end == t2
+
+
+@pytest.mark.django_db
+def test_run_closes_intervals_of_devices_no_longer_polled(monkeypatch: pytest.MonkeyPatch) -> None:
+    t1 = T0
+    t2 = T0 + timedelta(minutes=1)
+    current_time = [t2]
+    monkeypatch.setattr(timezone, "now", lambda: current_time[0])
+    monkeypatch.setattr(neigh, "run", lambda interface, timeout: "[]")
+
+    # A device left with an open interval but no Cast interface (e.g. after a split).
+    orphan = make_interface("02:00:5e:00:00:82", first_seen=t1, last_seen=t1)
+    orphan_open = make_activity(orphan.device, subject="YouTube", start=t1, end=None)
+    # A device with no address, so it is not a target, but last reached at t1.
+    unaddressed = make_interface("02:00:5e:00:00:83", first_seen=t1, last_seen=t1)
+    CastStatus.objects.create(interface=unaddressed, reachable=True, polled_at=t1, last_reachable_at=t1)
+    unaddressed_open = make_activity(unaddressed.device, subject="Netflix", start=t1 - timedelta(minutes=5), end=None)
+
+    def fake_prober(address: IPAddress, *, port: int, timeout: float) -> cast.RawCastResponse:
+        raise AssertionError("no targets expected")
+
+    assert cast.candidate_targets() == []
+    assert cast.run(LAN, timeout=15.0, gap=timedelta(minutes=3), self_macs=set(), prober=fake_prober)
+    orphan_open.refresh_from_db()
+    unaddressed_open.refresh_from_db()
+    assert orphan_open.end == t1
+    assert unaddressed_open.end == t1

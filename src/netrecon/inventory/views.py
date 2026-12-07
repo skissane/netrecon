@@ -9,7 +9,8 @@ from urllib.parse import urlencode
 from django.conf import settings
 from django.contrib import admin, messages
 from django.core.paginator import Paginator
-from django.db.models import Count, Max, Prefetch
+from django.db.models import Count, F, Max, Prefetch, Window
+from django.db.models.functions import RowNumber
 from django.http import HttpRequest, HttpResponse
 from django.shortcuts import get_object_or_404, redirect
 from django.template.response import TemplateResponse
@@ -49,7 +50,6 @@ HINT_FACT_KEYS: tuple[str, ...] = ("friendly_name", "hostname", "model")
 
 # Bounds for the Cast history and device detail pages.
 CAST_HISTORY_PER_DEVICE = 10
-CAST_HISTORY_QUERY_LIMIT = 200
 ACTIVITY_LIMIT = 50
 TIMELINE_LIMIT = 200
 MIN_BAR_WIDTH_PCT = 1.0
@@ -367,16 +367,16 @@ def cast_history(rows: Sequence[CastRow], now: datetime) -> list[CastDeviceHisto
     if not devices_in_order:
         return []
 
-    activities = Activity.objects.filter(
-        source=Activity.Source.CAST,
-        device_id__in=seen_devices,
-    ).order_by("-start", "-pk")[:CAST_HISTORY_QUERY_LIMIT]
+    activities = (
+        Activity.objects.filter(source=Activity.Source.CAST, device_id__in=seen_devices)
+        .annotate(row=Window(RowNumber(), partition_by=[F("device_id")], order_by=[F("start").desc(), F("pk").desc()]))
+        .filter(row__lte=CAST_HISTORY_PER_DEVICE)
+        .order_by("-start", "-pk")
+    )
 
     by_device: dict[int, list[CastHistoryEntry]] = defaultdict(list)
     for activity in activities:
         bucket = by_device[activity.device_id]
-        if len(bucket) >= CAST_HISTORY_PER_DEVICE:
-            continue
         app_name = _str_field(activity.data, "app_name") or activity.subject
         player_state = _str_field(activity.data, "player_state")
         player_state_label = _PLAYER_STATE_LABELS.get(player_state, player_state)
