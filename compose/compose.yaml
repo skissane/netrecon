@@ -81,6 +81,9 @@ services:
       # Hostnames (comma-separated) an HTTPS proxy, such as Cloudflare Tunnel,
       # also serves the UI at.
       NETRECON_PUBLIC_HOSTS: ${NETRECON_PUBLIC_HOSTS:-}
+      # Optional Cloudflare Access automatic login (both must be set to enable).
+      NETRECON_CF_ACCESS_TEAM_DOMAIN: ${NETRECON_CF_ACCESS_TEAM_DOMAIN:-}
+      NETRECON_CF_ACCESS_AUD: ${NETRECON_CF_ACCESS_AUD:-}
     healthcheck:
       test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/healthz/')"]
       interval: 60s

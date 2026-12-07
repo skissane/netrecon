@@ -16,6 +16,7 @@ from enum import StrEnum
 from pathlib import Path
 from typing import Any
 
+import jwt
 from django.conf import settings
 from django.contrib.auth import get_user_model
 from django.db import DatabaseError, connection
@@ -41,6 +42,7 @@ from netrecon.collector.sources import (
     tuya,
     wsd,
 )
+from netrecon.core import cf_access
 from netrecon.core.management.commands.ensure_superuser import DEFAULT_USERNAME
 from netrecon.inventory.models import (
     AddressSighting,
@@ -314,6 +316,35 @@ def check_sightings(pending: bool) -> Check:
     return Check(name, Status.PENDING if pending else Status.FAILED, detail)
 
 
+def check_cf_access_jwks() -> Check:
+    """When Cloudflare Access login is enabled, the team's JWKS is reachable and has keys."""
+    name = "Cloudflare Access JWKS"
+    url = cf_access.jwks_url(settings.NETRECON_CF_ACCESS_TEAM_DOMAIN)
+    try:
+        count = cf_access.fetch_jwks_key_count()
+    except jwt.PyJWTError as error:
+        return Check(name, Status.FAILED, f"{url}: {error}")
+    if not count:
+        return Check(name, Status.FAILED, f"{url}: no signing keys")
+    noun = "key" if count == 1 else "keys"
+    return Check(name, Status.OK, f"{url}: {count} signing {noun}")
+
+
+def check_cf_access_users() -> Check:
+    """When Cloudflare Access login is enabled, at least one active user has an email address."""
+    name = "Cloudflare Access user"
+    users = get_user_model().objects
+    with_email = users.filter(is_active=True).exclude(email="").count()
+    if not with_email:
+        return Check(name, Status.FAILED, f"no active user has an email address (set one on {DEFAULT_USERNAME})")
+    noun = "user" if with_email == 1 else "users"
+    detail = f"{with_email} active {noun} with email"
+    admin = users.filter(username=DEFAULT_USERNAME).first()
+    if admin is not None and not admin.email:
+        detail = f"{detail} (warning: {DEFAULT_USERNAME} has no email)"
+    return Check(name, Status.OK, detail)
+
+
 def run_checks(now: datetime | None = None) -> list[Check]:
     """Every check, in the order to show them."""
     now = now or timezone.now()
@@ -334,6 +365,9 @@ def run_checks(now: datetime | None = None) -> list[Check]:
     checks.append(check_fingerbank(settings.NETRECON_FINGERBANK_API_KEY_FILE, now))
     checks.append(check_errors(now))
     checks.append(check_sightings(pending=any(check.status == Status.PENDING for check in source_checks)))
+    if cf_access.is_enabled():
+        checks.append(check_cf_access_jwks())
+        checks.append(check_cf_access_users())
     return checks
 
 

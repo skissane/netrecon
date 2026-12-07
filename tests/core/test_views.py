@@ -14,6 +14,8 @@ from netrecon.core import views
 
 def test_settings_rows(settings: Settings) -> None:
     settings.NETRECON_PUBLIC_HOSTS = ["netrecon.example.com"]
+    settings.NETRECON_CF_ACCESS_TEAM_DOMAIN = "https://example.cloudflareaccess.com"
+    settings.NETRECON_CF_ACCESS_AUD = "0123456789abcdef"
     settings.ALLOWED_HOSTS = ["localhost", "netrecon.example.com"]
     settings.SECURE_PROXY_SSL_HEADER = ("HTTP_X_FORWARDED_PROTO", "https")
     settings.NETRECON_LAN_SUBNETS = [ip_network("192.0.2.0/24"), ip_network("2001:db8:0:1::/64")]
@@ -43,6 +45,8 @@ def test_settings_rows(settings: Settings) -> None:
     settings.DEBUG = False
     rows = dict(views.settings_rows())
     assert rows["NETRECON_PUBLIC_HOSTS"] == "netrecon.example.com"
+    assert rows["NETRECON_CF_ACCESS_TEAM_DOMAIN"] == "https://example.cloudflareaccess.com"
+    assert rows["NETRECON_CF_ACCESS_AUD"] == "0123456789abcdef"
     assert rows["ALLOWED_HOSTS"] == "localhost, netrecon.example.com"
     assert rows["SECURE_PROXY_SSL_HEADER"] == "HTTP_X_FORWARDED_PROTO, https"
     assert rows["NETRECON_LAN_SUBNET, NETRECON_LAN_SUBNET6"] == "192.0.2.0/24, 2001:db8:0:1::/64"

@@ -618,6 +618,55 @@ def test_dry_run_public_hosts() -> None:
     assert "--public-hosts: https://a.example.com: not a hostname" in stderr
 
 
+def test_dry_run_cf_access() -> None:
+    aud = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
+    status, stdout, stderr = dry_run(
+        FakeSystem(env_file=existing_env()),
+        "--cf-access-team=Example.CloudflareAccess.com/",
+        f"--cf-access-aud= {aud} ",
+    )
+    assert status == 0, stderr
+    values = env_values(stdout)
+    assert values["NETRECON_CF_ACCESS_TEAM_DOMAIN"] == "https://example.cloudflareaccess.com"
+    assert values["NETRECON_CF_ACCESS_AUD"] == aud
+    assert list(values)[-3:] == [
+        "NETRECON_CF_ACCESS_TEAM_DOMAIN",
+        "NETRECON_CF_ACCESS_AUD",
+        "NETRECON_NEIGH_INTERVAL_SECONDS",
+    ]
+
+    # Kept on upgrades and with --reconfigure.
+    env = existing_env() + (
+        f"NETRECON_CF_ACCESS_TEAM_DOMAIN=https://example.cloudflareaccess.com\nNETRECON_CF_ACCESS_AUD={aud}\n"
+    )
+    for args in ([], ["--reconfigure", "--yes", "--ip-range=192.0.2.200/29"]):
+        status, stdout, stderr = dry_run(FakeSystem(env_file=env), *args)
+        assert status == 0, stderr
+        kept = env_values(stdout)
+        assert kept["NETRECON_CF_ACCESS_TEAM_DOMAIN"] == "https://example.cloudflareaccess.com"
+        assert kept["NETRECON_CF_ACCESS_AUD"] == aud
+
+    # Given empty, removed.
+    status, stdout, stderr = dry_run(FakeSystem(env_file=env), "--cf-access-team=", "--cf-access-aud=")
+    assert status == 0, stderr
+    cleared = env_values(stdout)
+    assert "NETRECON_CF_ACCESS_TEAM_DOMAIN" not in cleared
+    assert "NETRECON_CF_ACCESS_AUD" not in cleared
+
+    # Invalid values rejected.
+    status, _, stderr = dry_run(FakeSystem(env_file=env), "--cf-access-team=http://example.cloudflareaccess.com")
+    assert status == 1
+    assert "--cf-access-team:" in stderr
+
+    status, _, stderr = dry_run(FakeSystem(env_file=env), "--cf-access-team=https://example.cloudflareaccess.com/path")
+    assert status == 1
+    assert "--cf-access-team:" in stderr
+
+    status, _, stderr = dry_run(FakeSystem(env_file=env), "--cf-access-aud=bad aud")
+    assert status == 1
+    assert "--cf-access-aud:" in stderr
+
+
 def test_dry_run_without_root_skips_the_arp_check() -> None:
     system = FakeSystem(arp_error=PermissionError())
     status, stdout, stderr = dry_run(system, "--yes", "--ip-range=192.0.2.200/29")

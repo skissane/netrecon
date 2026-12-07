@@ -26,6 +26,7 @@ Then open <http://localhost:8000>.
 
 To also reach it through an HTTPS reverse proxy such as Cloudflare Tunnel, point the proxy at `http://127.0.0.1:8000` and give its hostnames to install.py with `--public-hosts=netrecon.example.com` (comma-separated for more than one).
 The proxy should set `X-Forwarded-Proto: https`, as Cloudflare Tunnel does.
+To log in automatically through Cloudflare Access, also pass `--cf-access-team=https://example.cloudflareaccess.com` and `--cf-access-aud=<AUD>` to install.py and set your email address on the `netadmin` user.
 The admin's **Settings** page shows the settings in effect, and the URL the current request reached Django as.
 
 ## Installing

@@ -2,9 +2,12 @@ from typing import Any, override
 
 from django.conf import settings
 from django.contrib import admin
-from django.http import HttpRequest
+from django.http import HttpRequest, HttpResponse
+from django.shortcuts import redirect
 from django.utils.html import format_html
 from django.utils.safestring import SafeString
+
+from netrecon.core import cf_access
 
 # Git's default abbreviated object name length, also what GitHub displays.
 _SHORT_COMMIT_ID_LENGTH = 7
@@ -54,3 +57,10 @@ class NetreconAdminSite(admin.AdminSite):
             link_commit=request.user.is_authenticated,
         )
         return context
+
+    @override
+    def logout(self, request: HttpRequest, extra_context: dict[str, Any] | None = None) -> HttpResponse:  # type: ignore[override]
+        response = super().logout(request, extra_context=extra_context)
+        if request.method == "POST" and cf_access.is_enabled() and request.headers.get(cf_access.HEADER_NAME):
+            return redirect(cf_access.LOGOUT_URL)
+        return response

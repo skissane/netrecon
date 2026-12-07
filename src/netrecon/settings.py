@@ -117,6 +117,42 @@ def _env_hostnames(name: str) -> list[str]:
 
 NETRECON_PUBLIC_HOSTS = _env_hostnames("NETRECON_PUBLIC_HOSTS")
 
+
+def _env_cf_access_team_domain(name: str) -> str:
+    value = os.environ.get(name, "").strip()
+    if not value:
+        return ""
+    if "://" in value:
+        scheme, _, rest = value.partition("://")
+        if scheme.lower() != "https":
+            raise ImproperlyConfigured(
+                f"{name} must be a Cloudflare Access team domain such as https://example.cloudflareaccess.com,"
+                f" not {value!r}."
+            )
+        host = rest.removesuffix("/")
+    else:
+        host = value.removesuffix("/")
+    if not _HOSTNAME.fullmatch(host):
+        raise ImproperlyConfigured(
+            f"{name} must be a Cloudflare Access team domain such as https://example.cloudflareaccess.com,"
+            f" not {value!r}."
+        )
+    return f"https://{host.lower()}"
+
+
+def _env_cf_access_aud(name: str) -> str:
+    value = os.environ.get(name, "").strip()
+    if not value:
+        return ""
+    if any(char.isspace() for char in value):
+        raise ImproperlyConfigured(f"{name} must not contain whitespace, not {value!r}.")
+    return value
+
+
+# Optional Cloudflare Access automatic login: both must be set to enable.
+NETRECON_CF_ACCESS_TEAM_DOMAIN = _env_cf_access_team_domain("NETRECON_CF_ACCESS_TEAM_DOMAIN")
+NETRECON_CF_ACCESS_AUD = _env_cf_access_aud("NETRECON_CF_ACCESS_AUD")
+
 # The UI is published on the host's loopback address only, so it's reached
 # there (directly or through an SSH tunnel) or through the proxy.
 ALLOWED_HOSTS = ["localhost", "127.0.0.1", "[::1]", *NETRECON_PUBLIC_HOSTS]
@@ -287,8 +323,14 @@ MIDDLEWARE = [
     "django.middleware.common.CommonMiddleware",
     "django.middleware.csrf.CsrfViewMiddleware",
     "django.contrib.auth.middleware.AuthenticationMiddleware",
+    "netrecon.core.cf_access.CloudflareAccessMiddleware",
     "django.contrib.messages.middleware.MessageMiddleware",
     "django.middleware.clickjacking.XFrameOptionsMiddleware",
+]
+
+AUTHENTICATION_BACKENDS = [
+    "netrecon.core.cf_access.CloudflareAccessBackend",
+    "django.contrib.auth.backends.ModelBackend",
 ]
 
 ROOT_URLCONF = "netrecon.urls"
