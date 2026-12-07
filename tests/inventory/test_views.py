@@ -1,9 +1,11 @@
 import ipaddress
 from datetime import UTC, datetime, timedelta
+from pathlib import Path
 from unittest.mock import patch
 
 import pytest
 from django.contrib.auth.models import User
+from django.contrib.staticfiles import finders
 from django.test import Client
 from django.urls import reverse
 from django.utils import timezone
@@ -95,6 +97,13 @@ def test_now_page_requires_login(client: Client) -> None:
     assert response["Location"] == "/admin/login/?next=/admin/now/"
 
 
+def test_now_page_htmx_requires_login_redirects_full_window(client: Client) -> None:
+    response = client.get("/admin/now/", {"group": "category"}, headers={"HX-Request": "true"})
+    assert response.status_code == 204
+    assert response["HX-Redirect"] == "/admin/login/?next=/admin/now/%3Fgroup%3Dcategory"
+    assert "HX-Request" in response["Vary"]
+
+
 def test_now_link_in_admin_top_bar(admin_client: Client) -> None:
     assert 'href="/admin/now/"' in admin_client.get("/admin/").content.decode()
     assert 'href="/admin/now/"' in admin_client.get("/admin/now/").content.decode()
@@ -103,8 +112,15 @@ def test_now_link_in_admin_top_bar(admin_client: Client) -> None:
 def test_now_page_empty_state_and_chrome(admin_client: Client) -> None:
     response = admin_client.get("/admin/now/")
     assert response.status_code == 200
+    assert "HX-Request" in response["Vary"]
     content = response.content.decode()
-    assert '<meta http-equiv="refresh" content="60">' in content
+    assert '<meta http-equiv="refresh"' not in content
+    assert "core/vendor/htmx.min.js" in content
+    assert "unpkg.com" not in content
+    assert "jsdelivr.net" not in content
+    assert 'hx-get="/admin/now/?group=owner"' in content
+    assert 'hx-trigger="every 60s"' in content
+    assert 'hx-swap="innerHTML"' in content
     assert "core/local_times.js" in content
     assert "data-lt-local-only" in content
     assert "data-lt-time-zone" in content
@@ -112,6 +128,14 @@ def test_now_page_empty_state_and_chrome(admin_client: Client) -> None:
     assert "No devices online" in content
     assert "Collector: not started yet." in content
     assert "unacknowledged event" not in content
+
+
+def test_vendored_htmx_static_file_exists() -> None:
+    found = finders.find("core/vendor/htmx.min.js")
+    assert isinstance(found, str)
+    path = Path(found)
+    assert path.is_file()
+    assert path.stat().st_size > 0
 
 
 def test_now_page_filters_online_ignored_and_old_sightings(admin_client: Client) -> None:
@@ -162,12 +186,28 @@ def test_now_page_grouping_modes_and_fallback(admin_client: Client) -> None:
 
     # Group by category.
     cat_content = admin_client.get("/admin/now/", {"group": "category"}).content.decode()
+    assert 'hx-get="/admin/now/?group=category"' in cat_content
     assert cat_content.index("Unnamed (1)") < cat_content.index("computer (1)") < cat_content.index("Uncategorised (1)")
 
-    # Invalid group falls back to owner.
+    # htmx partial preserves category grouping.
+    cat_partial = admin_client.get("/admin/now/", {"group": "category"}, headers={"HX-Request": "true"})
+    assert cat_partial.status_code == 200
+    cat_partial_content = cat_partial.content.decode()
+    assert (
+        cat_partial_content.index("Unnamed (1)")
+        < cat_partial_content.index("computer (1)")
+        < cat_partial_content.index("Uncategorised (1)")
+    )
+
+    # Invalid group falls back to owner for full and partial responses.
     fallback_response = admin_client.get("/admin/now/", {"group": "bogus"})
     assert fallback_response.status_code == 200
     assert fallback_response.context["group_by"] == "owner"
+    assert 'hx-get="/admin/now/?group=owner"' in fallback_response.content.decode()
+
+    fallback_partial = admin_client.get("/admin/now/", {"group": "bogus"}, headers={"HX-Request": "true"})
+    assert fallback_partial.status_code == 200
+    assert fallback_partial.context["group_by"] == "owner"
 
 
 def test_now_page_events_and_heartbeat_banners(admin_client: Client) -> None:
@@ -197,7 +237,31 @@ def test_now_page_events_and_heartbeat_banners(admin_client: Client) -> None:
 
 def test_now_page_refreshes_as_often_as_the_neighbour_table(admin_client: Client, settings: Settings) -> None:
     settings.NETRECON_NEIGH_INTERVAL = timedelta(seconds=30)
-    assert '<meta http-equiv="refresh" content="30">' in admin_client.get("/admin/now/").content.decode()
+    content = admin_client.get("/admin/now/").content.decode()
+    assert '<meta http-equiv="refresh"' not in content
+    assert 'hx-trigger="every 30s"' in content
+
+
+def test_now_page_htmx_partial_response(admin_client: Client) -> None:
+    now = timezone.now()
+    CollectorHeartbeat.objects.create(pk=1, last_alive=now - timedelta(seconds=10))
+    Event.objects.create(kind=Event.Kind.NEW_INTERFACE, created=now, acknowledged=False)
+    iface = make_interface("02:00:5e:00:00:01", first_seen=now, last_seen=now)
+    Device.objects.filter(pk=iface.device.pk).update(friendly_name="Printer", owner="Alice")
+
+    response = admin_client.get("/admin/now/", headers={"HX-Request": "true"})
+    assert response.status_code == 200
+    assert "HX-Request" in response["Vary"]
+    content = response.content.decode()
+    assert "<!DOCTYPE" not in content
+    assert "<html" not in content
+    assert "breadcrumbs" not in content
+    assert "htmx.min.js" not in content
+    assert "1 unacknowledged event" in content
+    assert "Collector: last heartbeat 10s ago." in content
+    assert "1 device online" in content
+    assert "Printer" in content
+    assert "data-lt-local" in content
 
 
 def test_now_page_fallback_times_are_utc(admin_client: Client, settings: Settings) -> None:
@@ -216,11 +280,12 @@ def test_now_page_escapes_untrusted_text(admin_client: Client) -> None:
     Device.objects.filter(pk=iface.device.pk).update(friendly_name="<script>bad</script>", owner="<b>Owner</b>")
     make_fact(iface, "mdns", "hostname", "<img src=x>.local", first_seen=now)
 
-    content = admin_client.get("/admin/now/").content.decode()
-    assert "<script>bad</script>" not in content
-    assert "&lt;script&gt;bad&lt;/script&gt;" in content
-    assert "&lt;b&gt;Owner&lt;/b&gt;" in content
-    assert "&lt;img src=x&gt;.local" in content
+    for headers in ({}, {"HX-Request": "true"}):
+        content = admin_client.get("/admin/now/", headers=headers).content.decode()
+        assert "<script>bad</script>" not in content
+        assert "&lt;script&gt;bad&lt;/script&gt;" in content
+        assert "&lt;b&gt;Owner&lt;/b&gt;" in content
+        assert "&lt;img src=x&gt;.local" in content
 
 
 def test_now_page_bounded_queries(admin_client: Client, django_assert_num_queries: DjangoAssertNumQueries) -> None:
@@ -237,6 +302,10 @@ def test_now_page_bounded_queries(admin_client: Client, django_assert_num_querie
     with django_assert_num_queries(9):
         response = admin_client.get("/admin/now/")
     assert response.status_code == 200
+
+    with django_assert_num_queries(9):
+        partial = admin_client.get("/admin/now/", headers={"HX-Request": "true"})
+    assert partial.status_code == 200
 
 
 def test_events_page_requires_login(client: Client) -> None:

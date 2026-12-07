@@ -34,25 +34,34 @@
     );
   }
 
-  function show() {
+  function show(root) {
+    var scope = root || document;
     var zone = Intl.DateTimeFormat().resolvedOptions().timeZone || "local time";
-    document.querySelectorAll("time[data-lt-local]").forEach(function (element) {
+    scope.querySelectorAll("time[data-lt-local]").forEach(function (element) {
       var date = new Date(element.dateTime);
       if (!Number.isNaN(date.getTime())) {
         element.textContent = format(date, element.dataset.ltLocal);
       }
     });
-    document.querySelectorAll("[data-lt-time-zone]").forEach(function (element) {
+    scope.querySelectorAll("[data-lt-time-zone]").forEach(function (element) {
       element.textContent = zone;
     });
-    document.querySelectorAll("[data-lt-local-only]").forEach(function (element) {
+    scope.querySelectorAll("[data-lt-local-only]").forEach(function (element) {
       element.hidden = false;
     });
   }
 
   if (document.readyState === "loading") {
-    document.addEventListener("DOMContentLoaded", show);
+    document.addEventListener("DOMContentLoaded", function () {
+      show();
+    });
   } else {
     show();
   }
+
+  document.addEventListener("htmx:afterSwap", function (event) {
+    if (event.detail && event.detail.target) {
+      show(event.detail.target);
+    }
+  });
 })();

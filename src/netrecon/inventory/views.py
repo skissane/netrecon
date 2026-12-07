@@ -1,9 +1,11 @@
 """Custom admin views for the inventory: "Now", Device detail and Events (PLAN.md §7)."""
 
 from collections import defaultdict
-from collections.abc import Iterable, Mapping, Sequence
+from collections.abc import Callable, Iterable, Mapping, Sequence
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
+from functools import wraps
+from typing import Concatenate
 from urllib.parse import urlencode
 
 from django.conf import settings
@@ -15,6 +17,7 @@ from django.shortcuts import get_object_or_404, redirect
 from django.template.response import TemplateResponse
 from django.urls import reverse
 from django.utils import timezone
+from django.utils.cache import add_never_cache_headers, patch_vary_headers
 from django.views.decorators.http import require_POST
 
 from netrecon.collector import health
@@ -210,8 +213,28 @@ def get_events_banner() -> EventsBanner:
     return EventsBanner(total=sum(count for _, count in by_kind), by_kind=tuple(by_kind))
 
 
+def htmx_admin_view[**P](
+    view: Callable[Concatenate[HttpRequest, P], HttpResponse],
+) -> Callable[Concatenate[HttpRequest, P], HttpResponse]:
+    """Wrap an admin view so unauthenticated htmx polls get ``HX-Redirect``."""
+    admin_wrapped = admin.site.admin_view(view)
+
+    @wraps(view)
+    def inner(request: HttpRequest, /, *args: P.args, **kwargs: P.kwargs) -> HttpResponse:
+        if request.headers.get("HX-Request") == "true" and not admin.site.has_permission(request):
+            login_url = f"{reverse('admin:login')}?{urlencode({'next': request.get_full_path()}, safe='/')}"
+            response = HttpResponse(status=204, headers={"HX-Redirect": login_url})
+            add_never_cache_headers(response)
+            patch_vary_headers(response, ("HX-Request",))
+            return response
+        return admin_wrapped(request, *args, **kwargs)
+
+    return inner
+
+
 def now_page(request: HttpRequest) -> HttpResponse:
     now = timezone.now()
+    is_htmx = request.headers.get("HX-Request") == "true"
     group_by = GROUP_BY_CATEGORY if request.GET.get("group") == GROUP_BY_CATEGORY else GROUP_BY_OWNER
     heartbeat_row = CollectorHeartbeat.objects.filter(pk=1).first()
     heartbeat_fresh = heartbeat_row is not None and heartbeat_row.is_fresh(now)
@@ -220,22 +243,31 @@ def now_page(request: HttpRequest) -> HttpResponse:
     events_banner = get_events_banner()
     heartbeat = health.check_heartbeat(heartbeat_row, now)
     online_window_minutes = max(1, round(settings.NETRECON_ONLINE_WINDOW.total_seconds() / 60))
-    context = {
-        **admin.site.each_context(request),
-        "title": "Now",
+    context: dict[str, object] = {
         "groups": groups,
         "group_by": group_by,
         "device_count": len(rows),
         "ignored_online_count": ignored_online_count,
         "events_banner": events_banner,
         "heartbeat": heartbeat,
-        # As often as the neighbour table, the most frequent source.
-        "refresh_seconds": round(settings.NETRECON_NEIGH_INTERVAL.total_seconds()),
         "online_window_minutes": online_window_minutes,
         "rendered_at": now,
         "rendered_at_iso": format_utc_iso(now),
     }
-    return TemplateResponse(request, "admin/now.html", context)
+    if is_htmx:
+        template = "admin/_now_body.html"
+    else:
+        template = "admin/now.html"
+        context = {
+            **admin.site.each_context(request),
+            "title": "Now",
+            # As often as the neighbour table, the most frequent source.
+            "refresh_seconds": max(1, round(settings.NETRECON_NEIGH_INTERVAL.total_seconds())),
+            **context,
+        }
+    response = TemplateResponse(request, template, context)
+    patch_vary_headers(response, ("HX-Request",))
+    return response
 
 
 @dataclass(frozen=True)
