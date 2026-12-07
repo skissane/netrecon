@@ -5,7 +5,7 @@ events and the heartbeat are what the collector found, so they're read-only.
 """
 
 from collections.abc import Iterable, Sequence
-from datetime import datetime, timedelta
+from datetime import datetime
 from typing import Any, override
 
 from django import forms
@@ -44,7 +44,6 @@ from netrecon.inventory.models import (
     ScanRequest,
     ScanRun,
     SourceSchedule,
-    format_run_duration,
     heartbeat_is_fresh,
     online_devices_q,
 )
@@ -602,15 +601,7 @@ class ScanRunAdmin(ReadOnlyAdmin[ScanRun]):
 
     @admin.display(description="duration", ordering="_duration")
     def duration_display(self, run: ScanRun) -> str:
-        delta: timedelta | None = getattr(run, "_duration", None)
-        if delta is None:
-            delta = run.duration()
-        if delta is None:
-            return "—"
-        formatted = format_run_duration(delta)
-        if run.finished is None and run.status == ScanRun.Status.RUNNING:
-            return f"{formatted} (running)"
-        return formatted
+        return run.duration_label()
 
     @admin.display(description="raw output")
     def raw_output_display(self, run: ScanRun) -> SafeString:

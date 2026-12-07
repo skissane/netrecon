@@ -456,7 +456,7 @@ def test_scan_run_admin_duration_and_sorting(admin_client: Client) -> None:
 
     changelist = reverse("admin:inventory_scanrun_changelist")
     content = admin_client.get(changelist).content.decode()
-    assert "2.0s" in content
+    assert ">2s<" in content
     assert "45s" in content
     assert "(running)" in content
 

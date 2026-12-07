@@ -53,7 +53,7 @@ from netrecon.inventory.models import (
     ScanRequest,
     ScanRun,
     SourceSchedule,
-    format_run_duration,
+    format_duration,
 )
 
 # Slack for slow starts and slow runs, on top of each source's interval and timeout.
@@ -118,23 +118,13 @@ def sources() -> list[Source]:
 
 
 def _ago(then: datetime, now: datetime) -> str:
-    seconds = max(0, round((now - then).total_seconds()))
-    if seconds < 120:
-        return f"{seconds}s ago"
-    if seconds < 7200:
-        return f"{seconds // 60} min ago"
-    return f"{seconds // 3600} h ago"
+    return f"{format_duration(now - then, whole_seconds=True)} ago"
 
 
 def _in_future(when: datetime, now: datetime) -> str:
-    seconds = round((when - now).total_seconds())
-    if seconds <= 0:
+    if when <= now:
         return "due now"
-    if seconds < 120:
-        return f"in {seconds}s"
-    if seconds < 7200:
-        return f"in {seconds // 60} min"
-    return f"in {seconds // 3600} h"
+    return f"in {format_duration(when - now, whole_seconds=True)}"
 
 
 def _format_utc_iso(value: datetime) -> str:
@@ -236,9 +226,7 @@ def check_source(source: Source, heartbeat: CollectorHeartbeat | None, now: date
     stuck_since = now - source.timeout - timedelta(seconds=OVERRUN_GRACE) - SLACK
     stuck = runs.filter(status=ScanRun.Status.RUNNING, started__lt=stuck_since).order_by("started").first()
     if stuck is not None:
-        elapsed = stuck.duration(now)
-        elapsed_text = f" ({format_run_duration(elapsed)} elapsed)" if elapsed is not None else ""
-        return Check(name, Status.FAILED, f"run stuck since {_ago(stuck.started, now)}{elapsed_text}")
+        return Check(name, Status.FAILED, f"run stuck for {format_duration(now - stuck.started, whole_seconds=True)}")
     latest = runs.exclude(status=ScanRun.Status.RUNNING).order_by("-started").first()
     started = heartbeat.started if heartbeat else None
     if latest is None or (started is not None and latest.started < started):
@@ -247,8 +235,8 @@ def check_source(source: Source, heartbeat: CollectorHeartbeat | None, now: date
             return Check(name, Status.PENDING, "no run yet")
         return Check(name, Status.FAILED, f"no run since the collector started {_ago(started, now)}")
     duration = latest.duration(now)
-    duration_suffix = f", {format_run_duration(duration)}" if duration is not None else ""
-    duration_paren = f" ({format_run_duration(duration)})" if duration is not None else ""
+    duration_suffix = f", {format_duration(duration)}" if duration is not None else ""
+    duration_paren = f" ({format_duration(duration)})" if duration is not None else ""
     if latest.status == ScanRun.Status.FAILED:
         return Check(
             name,
@@ -260,7 +248,7 @@ def check_source(source: Source, heartbeat: CollectorHeartbeat | None, now: date
         return Check(
             name,
             Status.FAILED,
-            f"last run {_ago(finished, now)}{duration_paren}; interval is {source.interval}",
+            f"last run {_ago(finished, now)}{duration_paren}; interval {format_duration(source.interval)}",
         )
     return Check(
         name,
@@ -361,18 +349,14 @@ def overall(checks: list[Check]) -> Status:
 @dataclass(frozen=True)
 class SourceStatusRow:
     source: str
-    continuous: bool
     state: str
     state_label: str
-    consecutive_failures: int
     backoff_label: str
     last_run_id: int | None
-    last_run_status: str
     last_run_status_label: str
     last_run_time: datetime | None
     last_run_time_iso: str
     last_run_ago: str
-    last_run_observations: int | None
     last_run_error: str
     duration_label: str
     next_run: datetime | None
@@ -381,104 +365,64 @@ class SourceStatusRow:
     can_run_now: bool
 
 
-def source_schedule_rows(now: datetime | None = None) -> list[SourceStatusRow]:
-    """Build display rows for every scheduled source from SourceSchedule."""
+def _state(sched: SourceSchedule, queued: bool, collector_alive: bool) -> tuple[str, str]:
+    if not collector_alive:
+        return "stopped", "Collector down"
+    if sched.running:
+        return "running", "Running"
+    if queued:
+        return "queued", "Queued"
+    if sched.consecutive_failures > 1:
+        return "backing_off", f"Backing off ({sched.consecutive_failures} failures)"
+    return "idle", "Idle"
+
+
+def source_schedule_rows(now: datetime | None = None, *, collector_alive: bool = True) -> list[SourceStatusRow]:
+    """Display rows for every scheduled source, from SourceSchedule.
+
+    While the collector is down the stored state is stale, so no source is shown
+    as running, queued or due, and none can be run."""
     now = now or timezone.now()
     schedules = list(SourceSchedule.objects.select_related("last_run").order_by("source"))
     queued_sources = set(ScanRequest.objects.filter(handled__isnull=True, target="").values_list("source", flat=True))
     rows: list[SourceStatusRow] = []
     for sched in schedules:
         queued = sched.source in queued_sources
-        if sched.running:
-            state = "running"
-            state_label = "Running"
-        elif queued:
-            state = "queued"
-            state_label = "Queued"
-        elif sched.consecutive_failures > 1:
-            state = "backing_off"
-            state_label = f"Backing off ({sched.consecutive_failures} failures)"
-        else:
-            state = "idle"
-            state_label = "Idle"
-
-        backoff_label = (
-            format_run_duration(timedelta(seconds=sched.backoff_seconds)) if sched.backoff_seconds > 0 else ""
-        )
-
+        state, state_label = _state(sched, queued, collector_alive)
+        running = state == "running"
         last = sched.last_run
-        if last is not None:
-            last_run_id: int | None = last.pk
-            last_run_status = last.status
-            last_run_status_label = str(last.get_status_display())
-            last_run_at = last.finished or last.started
-            last_run_time: datetime | None = last_run_at
-            last_run_time_iso = _format_utc_iso(last_run_at)
-            last_run_ago = _ago(last_run_at, now)
-            last_run_observations: int | None = last.observation_count
-            last_run_error = last.error
-        else:
-            last_run_id = None
-            last_run_status = ""
-            last_run_status_label = ""
-            last_run_time = None
-            last_run_time_iso = ""
-            last_run_ago = ""
-            last_run_observations = None
-            last_run_error = ""
 
-        if sched.running and not sched.continuous:
-            if last is not None and last.status == ScanRun.Status.RUNNING and last.finished is None:
-                elapsed = last.duration(now)
-            elif sched.started_at is not None:
-                elapsed = max(timedelta(0), now - sched.started_at)
-            else:
-                elapsed = None
-            duration_label = f"{format_run_duration(elapsed)} (running)" if elapsed is not None else "—"
+        if running and not sched.continuous and (last is None or last.status != ScanRun.Status.RUNNING):
+            # The job has started but hasn't written its ScanRun yet.
+            elapsed = now - sched.started_at if sched.started_at is not None else None
+            duration_label = f"{format_duration(elapsed)} (running)" if elapsed is not None else "—"
         elif last is not None:
-            delta = last.duration(now)
-            if delta is None:
-                duration_label = "—"
-            else:
-                formatted = format_run_duration(delta)
-                duration_label = (
-                    f"{formatted} (running)"
-                    if last.finished is None and last.status == ScanRun.Status.RUNNING
-                    else formatted
-                )
+            duration_label = last.duration_label(now)
         else:
             duration_label = "—"
 
-        if sched.continuous or sched.running or sched.next_due is None:
-            next_run: datetime | None = None
-            next_run_iso = ""
-            next_run_label = "—"
-        else:
-            next_run = sched.next_due
-            next_run_iso = _format_utc_iso(sched.next_due)
-            next_run_label = _in_future(sched.next_due, now)
-
+        show_next = state in ("idle", "backing_off") and not sched.continuous and sched.next_due is not None
+        next_due = sched.next_due if show_next else None
+        last_run_at = (last.finished or last.started) if last is not None else None
         rows.append(
             SourceStatusRow(
                 source=sched.source,
-                continuous=sched.continuous,
                 state=state,
                 state_label=state_label,
-                consecutive_failures=sched.consecutive_failures,
-                backoff_label=backoff_label,
-                last_run_id=last_run_id,
-                last_run_status=last_run_status,
-                last_run_status_label=last_run_status_label,
-                last_run_time=last_run_time,
-                last_run_time_iso=last_run_time_iso,
-                last_run_ago=last_run_ago,
-                last_run_observations=last_run_observations,
-                last_run_error=last_run_error,
+                backoff_label=(
+                    format_duration(timedelta(seconds=sched.backoff_seconds)) if state == "backing_off" else ""
+                ),
+                last_run_id=last.pk if last is not None else None,
+                last_run_status_label=str(last.get_status_display()) if last is not None else "",
+                last_run_time=last_run_at,
+                last_run_time_iso=_format_utc_iso(last_run_at) if last_run_at is not None else "",
+                last_run_ago=_ago(last_run_at, now) if last_run_at is not None else "",
+                last_run_error=last.error if last is not None else "",
                 duration_label=duration_label,
-                next_run=next_run,
-                next_run_iso=next_run_iso,
-                next_run_label=next_run_label,
-                can_run_now=not sched.continuous and not sched.running and not queued,
+                next_run=next_due,
+                next_run_iso=_format_utc_iso(next_due) if next_due is not None else "",
+                next_run_label=_in_future(next_due, now) if next_due is not None else "—",
+                can_run_now=state in ("idle", "backing_off") and not sched.continuous,
             )
         )
     return rows

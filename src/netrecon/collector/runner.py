@@ -614,32 +614,49 @@ def sync_schedule(snapshots: Sequence[JobSnapshot]) -> None:
 def poll_scan_requests(scheduler: Scheduler) -> int:
     """Process pending whole-source ScanRequests (``target == ""``).
 
-    Returns the number of requests handled. Makes no database writes when
-    no requests are pending.
+    A request for a job that is running stays pending until the job finishes,
+    unless that run started after the request was made. Returns the number of
+    requests handled. Makes no database writes when no requests are pending.
     """
     pending = list(ScanRequest.objects.filter(handled__isnull=True, target="").order_by("created", "pk"))
     if not pending:
         return 0
     now = timezone.now()
-    triggered_sources: set[str] = set()
+    handled_sources: set[str] = set()
+    handled: list[ScanRequest] = []
     for req in pending:
-        if req.source in triggered_sources:
+        since = scheduler.running_since(req.source)
+        if since is not None:
+            if since < req.created:
+                continue
+            # The run that is going started after the request, so it serves it.
+            outcome = ScanRequest.Outcome.TRIGGERED
+        elif req.source in handled_sources:
             outcome = ScanRequest.Outcome.IGNORED
         elif scheduler.trigger_now(req.source):
-            triggered_sources.add(req.source)
             outcome = ScanRequest.Outcome.TRIGGERED
         else:
             outcome = ScanRequest.Outcome.IGNORED
+        handled_sources.add(req.source)
         req.handled = now
         req.outcome = outcome
-    ScanRequest.objects.bulk_update(pending, ["handled", "outcome"])
-    return len(pending)
+        handled.append(req)
+    ScanRequest.objects.bulk_update(handled, ["handled", "outcome"])
+    return len(handled)
+
+
+def drop_stale_scan_requests() -> None:
+    """Ignore whole-source requests left from before the collector started."""
+    ScanRequest.objects.filter(handled__isnull=True, target="").update(
+        handled=timezone.now(), outcome=ScanRequest.Outcome.IGNORED
+    )
 
 
 def run(stop: threading.Event, scheduler: Scheduler | None = None) -> None:
     """Run the jobs on their schedule until ``stop`` is set."""
     record_start()
     mark_unfinished_runs()
+    drop_stale_scan_requests()
     if scheduler is None:
         scheduled_jobs = jobs(stop)
         SourceSchedule.objects.exclude(source__in=[job.name for job in scheduled_jobs]).delete()

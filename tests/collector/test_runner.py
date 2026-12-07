@@ -1453,6 +1453,9 @@ def test_poll_scan_requests_triggers_deduplicates_and_ignores() -> None:
     req_idle_1 = ScanRequest.objects.create(source="idle", requested_by="admin", created=now)
     req_idle_2 = ScanRequest.objects.create(source="idle", requested_by="admin", created=now + timedelta(seconds=1))
     req_busy = ScanRequest.objects.create(source="busy", requested_by="admin", created=now)
+    req_busy_late = ScanRequest.objects.create(
+        source="busy", requested_by="admin", created=timezone.now() + timedelta(seconds=5)
+    )
     req_passive = ScanRequest.objects.create(source="passive", requested_by="admin", created=now)
     req_unknown = ScanRequest.objects.create(source="unknown", requested_by="admin", created=now)
     req_targeted = ScanRequest.objects.create(source="nmap", target="192.0.2.10", requested_by="admin", created=now)
@@ -1465,7 +1468,10 @@ def test_poll_scan_requests_triggers_deduplicates_and_ignores() -> None:
 
     assert req_idle_1.handled is not None and req_idle_1.outcome == ScanRequest.Outcome.TRIGGERED
     assert req_idle_2.handled is not None and req_idle_2.outcome == ScanRequest.Outcome.IGNORED
-    assert req_busy.handled is not None and req_busy.outcome == ScanRequest.Outcome.IGNORED
+    # busy started after req_busy, so that run serves it; req_busy_late waits for the next run.
+    assert req_busy.handled is not None and req_busy.outcome == ScanRequest.Outcome.TRIGGERED
+    req_busy_late.refresh_from_db()
+    assert req_busy_late.handled is None
     assert req_passive.handled is not None and req_passive.outcome == ScanRequest.Outcome.IGNORED
     assert req_unknown.handled is not None and req_unknown.outcome == ScanRequest.Outcome.IGNORED
     # Targeted request (reserved for #32) is left untouched.
@@ -1501,3 +1507,15 @@ def test_passive_updates_source_schedule_last_run() -> None:
     assert sched.last_run is not None
     assert sched.last_run.source == passive.SOURCE
     assert sched.last_run.status == ScanRun.Status.OK
+
+
+@pytest.mark.django_db
+def test_drop_stale_scan_requests_ignores_only_pending_whole_source_requests() -> None:
+    now = timezone.now()
+    stale = ScanRequest.objects.create(source="neigh", created=now)
+    targeted = ScanRequest.objects.create(source="nmap", target="192.0.2.10", created=now)
+    runner.drop_stale_scan_requests()
+    stale.refresh_from_db()
+    targeted.refresh_from_db()
+    assert stale.handled is not None and stale.outcome == ScanRequest.Outcome.IGNORED
+    assert targeted.handled is None

@@ -24,11 +24,16 @@ SUGGESTED_CATEGORIES = ("phone", "tablet", "computer", "TV", "speaker", "IoT", "
 HEARTBEAT_MAX_AGE = timedelta(minutes=2)
 
 
-def format_run_duration(delta: timedelta) -> str:
-    """Format a scan-run duration compactly (e.g. ``0.3s``, ``14s``, ``2m 5s``, ``1h 3m``)."""
+def format_duration(delta: timedelta, *, whole_seconds: bool = False) -> str:
+    """Format a duration compactly: ``0.3s``, ``14s``, ``2m 5s``, ``1h 3m``, ``2d 4h``.
+
+    With ``whole_seconds``, durations under 10s are rounded down to a whole second."""
     total_seconds = max(0.0, delta.total_seconds())
-    if round(total_seconds, 1) < 10.0:
-        return f"{total_seconds:.1f}s"
+    if whole_seconds:
+        total_seconds = float(int(total_seconds))
+    tenths = round(total_seconds, 1)
+    if tenths < 10.0:
+        return f"{tenths:.0f}s" if tenths.is_integer() else f"{tenths:.1f}s"
     rounded = round(total_seconds)
     if rounded < 60:
         return f"{rounded}s"
@@ -36,7 +41,10 @@ def format_run_duration(delta: timedelta) -> str:
     if minutes < 60:
         return f"{minutes}m {seconds}s" if seconds else f"{minutes}m"
     hours, rem_minutes = divmod(minutes, 60)
-    return f"{hours}h {rem_minutes}m" if rem_minutes else f"{hours}h"
+    if hours < 24:
+        return f"{hours}h {rem_minutes}m" if rem_minutes else f"{hours}h"
+    days, rem_hours = divmod(hours, 24)
+    return f"{days}d {rem_hours}h" if rem_hours else f"{days}d"
 
 
 def online_since(now: datetime | None = None) -> datetime:
@@ -202,6 +210,15 @@ class ScanRun(models.Model):
         if self.status == self.Status.RUNNING:
             return max(timedelta(0), (now or timezone.now()) - self.started)
         return None
+
+    def duration_label(self, now: datetime | None = None) -> str:
+        """The duration for display, marked while the run is still going."""
+        delta = self.duration(now)
+        if delta is None:
+            return "—"
+        if self.finished is None and self.status == self.Status.RUNNING:
+            return f"{format_duration(delta)} (running)"
+        return format_duration(delta)
 
 
 class SourceSchedule(models.Model):

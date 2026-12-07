@@ -206,6 +206,13 @@ class Scheduler:
         state.next_due_wall = self._wall_clock()
         return True
 
+    def running_since(self, name: str) -> datetime | None:
+        """When a running, non-continuous job started; None otherwise."""
+        state = next((s for s in self._states if s.job.name == name), None)
+        if state is None or state.running is None or math.isinf(state.job.timeout):
+            return None
+        return state.started_wall
+
     def run(self, stop: threading.Event) -> None:
         """Run the jobs until ``stop`` is set, then wait up to SHUTDOWN_GRACE
         seconds for any that are running."""

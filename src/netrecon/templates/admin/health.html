@@ -73,7 +73,7 @@
                     <span class="cast-badge cast-badge-active">{{ row.state_label }}</span>
                   {% elif row.state == "queued" %}
                     <span class="cast-badge cast-badge-active">{{ row.state_label }}</span>
-                  {% elif row.state == "backing_off" %}
+                  {% elif row.state == "backing_off" or row.state == "stopped" %}
                     <span class="cast-badge cast-badge-unreachable">{{ row.state_label }}</span>
                     {% if row.backoff_label %}<div class="now-meta">backoff {{ row.backoff_label }}</div>{% endif %}
                   {% else %}
@@ -82,7 +82,7 @@
                 </td>
                 <td>
                   {% if row.last_run_id %}
-                    <a href="{% url 'admin:inventory_scanrun_change' row.last_run_id %}">{{ row.last_run_status_label }}</a>
+                    <a href="{% url 'admin:inventory_scanrun_change' row.last_run_id %}"{% if row.last_run_error %} title="{{ row.last_run_error }}"{% endif %}>{{ row.last_run_status_label }}</a>
                     · {{ row.last_run_ago }}
                     {% if row.last_run_time %}
                       <div class="now-meta">

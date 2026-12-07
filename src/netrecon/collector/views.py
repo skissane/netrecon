@@ -15,13 +15,10 @@ from netrecon.inventory.models import ScanRequest, SourceSchedule, heartbeat_is_
 def health_page(request: HttpRequest) -> HttpResponse:
     checks = health.run_checks()
     db_failed = any(c.name == "Database" and c.status != health.Status.OK for c in checks)
-    if db_failed:
-        source_rows: list[health.SourceStatusRow] = []
-        collector_alive = False
-    else:
+    source_rows: list[health.SourceStatusRow] = []
+    if not db_failed:
         now = timezone.now()
-        source_rows = health.source_schedule_rows(now)
-        collector_alive = heartbeat_is_fresh(now)
+        source_rows = health.source_schedule_rows(now, collector_alive=heartbeat_is_fresh(now))
     context = {
         **admin.site.each_context(request),
         "title": "Health",
@@ -29,36 +26,42 @@ def health_page(request: HttpRequest) -> HttpResponse:
         "overall": health.overall(checks),
         "source_rows": source_rows,
         "can_run_any": any(row.can_run_now for row in source_rows),
-        "collector_alive": collector_alive,
     }
     return TemplateResponse(request, "admin/health.html", context)
+
+
+def _queue(request: HttpRequest, sources: list[str]) -> None:
+    now = timezone.now()
+    username = request.user.get_username()
+    ScanRequest.objects.bulk_create(
+        [ScanRequest(source=source, target="", requested_by=username, created=now) for source in sources]
+    )
 
 
 @require_POST
 def run_source_now(request: HttpRequest, source: str) -> HttpResponse:
     schedule = SourceSchedule.objects.filter(source=source).first()
     if schedule is None:
-        messages.warning(request, f"Unknown source {source}.")
-        return redirect(reverse("health"))
-    if schedule.continuous:
-        messages.warning(request, f"Cannot trigger continuous source {source}.")
+        messages.warning(request, f"unknown source: {source}")
+    elif not heartbeat_is_fresh():
+        messages.warning(request, "collector down")
+    elif schedule.continuous:
+        messages.warning(request, f"continuous source: {source}")
     elif schedule.running:
-        messages.info(request, f"Source {source} is already running.")
+        messages.info(request, f"already running: {source}")
     elif ScanRequest.objects.filter(source=source, target="", handled__isnull=True).exists():
-        messages.info(request, f"Source {source} is already queued to run.")
+        messages.info(request, f"already queued: {source}")
     else:
-        ScanRequest.objects.create(
-            source=source,
-            target="",
-            requested_by=request.user.get_username(),
-            created=timezone.now(),
-        )
-        messages.success(request, f"Queued {source} to run now.")
+        _queue(request, [source])
+        messages.success(request, f"queued {source}")
     return redirect(reverse("health"))
 
 
 @require_POST
 def run_all_sources_now(request: HttpRequest) -> HttpResponse:
+    if not heartbeat_is_fresh():
+        messages.warning(request, "collector down")
+        return redirect(reverse("health"))
     already_queued = set(ScanRequest.objects.filter(handled__isnull=True, target="").values_list("source", flat=True))
     eligible = list(
         SourceSchedule.objects.filter(continuous=False, running=False)
@@ -67,13 +70,8 @@ def run_all_sources_now(request: HttpRequest) -> HttpResponse:
         .values_list("source", flat=True)
     )
     if not eligible:
-        messages.info(request, "All sources are already running or queued.")
+        messages.info(request, "nothing to queue")
     else:
-        now = timezone.now()
-        username = request.user.get_username()
-        ScanRequest.objects.bulk_create(
-            [ScanRequest(source=source, target="", requested_by=username, created=now) for source in eligible]
-        )
-        noun = "source" if len(eligible) == 1 else "sources"
-        messages.success(request, f"Queued {len(eligible)} {noun} to run now.")
+        _queue(request, eligible)
+        messages.success(request, f"queued {len(eligible)} {'source' if len(eligible) == 1 else 'sources'}")
     return redirect(reverse("health"))

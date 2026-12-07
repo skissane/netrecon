@@ -192,7 +192,7 @@ def test_now_page_events_and_heartbeat_banners(admin_client: Client) -> None:
     events_url = reverse("events")
     assert f'href="{events_url}"' in content
     assert "now-banner-failed" in content
-    assert "Collector: last heartbeat 4 min ago." in content
+    assert "Collector: last heartbeat 4m ago." in content
 
 
 def test_now_page_refreshes_as_often_as_the_neighbour_table(admin_client: Client, settings: Settings) -> None:
