@@ -303,6 +303,9 @@ class System:
     def chown_root(self, path: Path) -> None:
         os.chown(path, 0, 0)
 
+    def owner(self, path: Path) -> int:
+        return path.stat().st_uid
+
     def user(self, name: str) -> pwd.struct_passwd | None:
         try:
             return pwd.getpwnam(name)
@@ -596,7 +599,7 @@ def check_ssh_user(system: System, paths: Paths, ssh_user: str, port: int, key: 
     path = paths.ssh_home(ssh_user) / ".ssh" / "authorized_keys"
     try:
         text = path.read_text()
-        owner = path.stat().st_uid
+        owner = system.owner(path)
     except FileNotFoundError:
         return [*results, CheckResult("authorized_keys", FAILED, f"{path} not found")]
     found_key, ports, sources = parse_authorized_keys(text)
@@ -607,7 +610,7 @@ def check_ssh_user(system: System, paths: Paths, ssh_user: str, port: int, key: 
         problems.append("different key")
     if port not in ports:
         problems.append(f"port {port} not permitted")
-    if system.is_root() and owner != 0:
+    if owner != 0:
         problems.append("not owned by root")
     if problems:
         results.append(CheckResult("authorized_keys", FAILED, "; ".join(problems)))

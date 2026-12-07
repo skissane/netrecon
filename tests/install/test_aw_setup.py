@@ -117,6 +117,10 @@ class FakeSystem(aw_setup.System):
         pass
 
     @override
+    def owner(self, path: Path) -> int:
+        return 0
+
+    @override
     def user(self, name: str) -> pwd.struct_passwd | None:
         return self.users.get(name)
 
