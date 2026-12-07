@@ -629,8 +629,21 @@ class SourceScheduleAdmin(ReadOnlyAdmin[SourceSchedule]):
 
 @admin.register(ScanRequest)
 class ScanRequestAdmin(ReadOnlyAdmin[ScanRequest]):
-    list_display = ("source", "target", "requested_by", "created", "handled", "outcome")
-    list_filter = ("source", "outcome")
+    list_display = (
+        "source",
+        "target",
+        "profile",
+        "device",
+        "status",
+        "requested_by",
+        "created",
+        "started",
+        "finished",
+        "outcome",
+        "scan_run",
+    )
+    list_filter = ("source", "status", "profile", "outcome")
+    list_select_related = ("device", "interface", "scan_run")
     date_hierarchy = "created"
 
 

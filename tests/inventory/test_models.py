@@ -1,6 +1,8 @@
+import importlib
 from datetime import UTC, datetime, timedelta
 
 import pytest
+from django.apps import apps
 from django.contrib.auth.models import User
 from django.db import IntegrityError
 from django.test import Client
@@ -57,10 +59,35 @@ def test_str(interface: Interface) -> None:
         == "nmap (192.0.2.10): triggered"
     )
     assert (
+        str(ScanRequest(source="nmap", target="192.0.2.10", status=ScanRequest.Status.OK, created=T0))
+        == "nmap (192.0.2.10): ok"
+    )
+    assert (
         str(Activity(device=device, source=Activity.Source.CAST, subject="YouTube", start=T0))
         == "Printer [cast] YouTube at 2026-01-01 12:00:00"
     )
     assert str(Activity(device=device, source=Activity.Source.AW, start=T0)) == "Printer [aw] at 2026-01-01 12:00:00"
+
+
+def test_scan_request_duration() -> None:
+    pending = ScanRequest(source="nmap", target="192.0.2.20", created=T0)
+    assert pending.duration(T0 + timedelta(seconds=5)) is None
+    assert pending.duration_label(T0 + timedelta(seconds=5)) == "—"
+
+    running = ScanRequest(source="nmap", target="192.0.2.20", status=ScanRequest.Status.RUNNING, started=T0, created=T0)
+    assert running.duration(T0 + timedelta(seconds=12)) == timedelta(seconds=12)
+    assert running.duration_label(T0 + timedelta(seconds=12)) == "12s (running)"
+
+    finished = ScanRequest(
+        source="nmap",
+        target="192.0.2.20",
+        status=ScanRequest.Status.OK,
+        started=T0,
+        finished=T0 + timedelta(seconds=4.5),
+        created=T0,
+    )
+    assert finished.duration(T0 + timedelta(minutes=5)) == timedelta(seconds=4.5)
+    assert finished.duration_label(T0 + timedelta(minutes=5)) == "4.5s"
 
 
 def test_activity_duration_and_label(interface: Interface) -> None:
@@ -136,6 +163,18 @@ def test_activity_source_key_uniqueness(interface: Interface) -> None:
         )
 
 
+def test_migration_sets_status_of_handled_requests() -> None:
+    migration = importlib.import_module("netrecon.inventory.migrations.0008_scan_request_on_demand")
+    triggered = ScanRequest.objects.create(
+        source="neigh", created=T0, handled=T0, outcome=ScanRequest.Outcome.TRIGGERED
+    )
+    ignored = ScanRequest.objects.create(source="neigh", created=T0, handled=T0, outcome=ScanRequest.Outcome.IGNORED)
+    pending = ScanRequest.objects.create(source="neigh", created=T0)
+    migration.set_handled_status(apps, None)
+    statuses = [ScanRequest.objects.get(pk=r.pk).status for r in (triggered, ignored, pending)]
+    assert statuses == [ScanRequest.Status.OK, ScanRequest.Status.IGNORED, ScanRequest.Status.PENDING]
+
+
 def test_scan_run_duration() -> None:
     finished = ScanRun(source="neigh", started=T0, finished=T0 + timedelta(seconds=3.5), status=ScanRun.Status.OK)
     assert finished.duration(T0 + timedelta(minutes=5)) == timedelta(seconds=3.5)
@@ -176,6 +215,9 @@ def test_admin_pages(client: Client, interface: Interface) -> None:
         interface=interface, source="mdns", key="hostname", value="printer", first_seen=T0, last_seen=T0
     )
     scan = ScanRun.objects.create(source="neigh", started=T0)
+    scan_request = ScanRequest.objects.create(
+        source="nmap", target="192.0.2.20", device=interface.device, interface=interface, created=T0
+    )
     event = Event.objects.create(kind=Event.Kind.COLLECTOR_ERROR, created=T0)
     activity = Activity.objects.create(
         device=interface.device, source=Activity.Source.CAST, subject="YouTube", start=T0
@@ -183,19 +225,20 @@ def test_admin_pages(client: Client, interface: Interface) -> None:
     client.force_login(User.objects.create_superuser(username="admin", password="x"))
     urls = [
         reverse(f"admin:inventory_{name}_changelist")
-        for name in ("device", "interface", "scanrun", "event", "activity")
+        for name in ("device", "interface", "scanrun", "scanrequest", "event", "activity")
     ]
     urls += [
         reverse("admin:inventory_device_change", args=[interface.device.pk]),
         reverse("admin:inventory_interface_change", args=[interface.pk]),
         reverse("admin:inventory_scanrun_change", args=[scan.pk]),
+        reverse("admin:inventory_scanrequest_change", args=[scan_request.pk]),
         reverse("admin:inventory_event_change", args=[event.pk]),
         reverse("admin:inventory_activity_change", args=[activity.pk]),
         reverse("admin:inventory_device_changelist") + "?q=192.0.2.20",
     ]
     for url in urls:
         assert client.get(url).status_code == 200, url
-    assert "02:00:5e:00:00:14" in client.get(urls[5]).content.decode()
+    assert "02:00:5e:00:00:14" in client.get(urls[6]).content.decode()
 
 
 def test_device_is_host_and_online_tracks_heartbeat(settings: Settings) -> None:

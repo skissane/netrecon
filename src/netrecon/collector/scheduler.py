@@ -53,6 +53,8 @@ class Job:
     jitter: float = 0.1
     # The longest wait between runs after repeated failures.
     max_backoff: float = 3600.0
+    # On-demand polling jobs are excluded from SourceSchedule snapshots and "Run now".
+    on_demand: bool = False
 
     def backoff(self, failures: int) -> float:
         """Base wait in seconds before jitter, after ``failures`` failures in a row."""
@@ -194,13 +196,13 @@ class Scheduler:
 
     def snapshots(self) -> list[JobSnapshot]:
         """Current state snapshot for every scheduled job."""
-        return [self._snapshot(state) for state in self._states]
+        return [self._snapshot(state) for state in self._states if not state.job.on_demand]
 
     def trigger_now(self, name: str) -> bool:
         """Move an idle, non-continuous job's next run to now. Returns False if
-        the job is unknown, already running, or continuous."""
+        the job is unknown, already running, continuous, or on-demand."""
         state = next((s for s in self._states if s.job.name == name), None)
-        if state is None or state.running is not None or math.isinf(state.job.timeout):
+        if state is None or state.running is not None or math.isinf(state.job.timeout) or state.job.on_demand:
             return False
         state.next_due = self.clock.now()
         state.next_due_wall = self._wall_clock()
@@ -209,7 +211,7 @@ class Scheduler:
     def running_since(self, name: str) -> datetime | None:
         """When a running, non-continuous job started; None otherwise."""
         state = next((s for s in self._states if s.job.name == name), None)
-        if state is None or state.running is None or math.isinf(state.job.timeout):
+        if state is None or state.running is None or math.isinf(state.job.timeout) or state.job.on_demand:
             return None
         return state.started_wall
 

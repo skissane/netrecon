@@ -6,7 +6,7 @@ from pytest_django.fixtures import Settings
 
 from netrecon.collector.ingest import Observation, ingest
 from netrecon.inventory.merge import can_split, merge_devices, order_devices_for_merge, split_interface, suggest_merges
-from netrecon.inventory.models import Device, Event, Interface
+from netrecon.inventory.models import Device, Event, Interface, ScanRequest
 from tests.inventory.factories import T0, make_activity, make_fact, make_interface, make_sighting
 
 pytestmark = pytest.mark.django_db
@@ -425,3 +425,26 @@ def test_suggest_merges_matches_dhcp_option_81_hostname() -> None:
     [suggestion] = suggest_merges()
     assert suggestion.hostname == "win-box"
     assert {device.pk for device in suggestion.devices} == {wired.device.pk, wireless.device.pk}
+
+
+def test_merge_and_split_preserve_scan_requests() -> None:
+    target_iface = make_interface("02:00:5e:00:00:01", first_seen=T0)
+    source_iface = make_interface("02:00:5e:00:00:02", first_seen=T0 + timedelta(hours=1))
+    req = ScanRequest.objects.create(
+        source="nmap",
+        target="192.0.2.20",
+        device=source_iface.device,
+        interface=source_iface,
+        status=ScanRequest.Status.OK,
+        created=T0,
+    )
+
+    merge_devices(target_iface.device, [source_iface.device], now=T0 + timedelta(hours=2))
+    req.refresh_from_db()
+    assert req.device_id == target_iface.device.pk
+    assert req.interface_id == source_iface.pk
+
+    split_result = split_interface(source_iface, now=T0 + timedelta(hours=3))
+    req.refresh_from_db()
+    assert req.device_id == split_result.new_device.pk
+    assert req.interface_id == source_iface.pk

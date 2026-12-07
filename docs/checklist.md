@@ -39,3 +39,7 @@ Not failures: clients behind a mesh point are untested ([#41](https://github.com
 - [ ] **Devices** shows `ssh` banners and host key fingerprints for known SSH servers.
 - [ ] **Devices** identifies a known Tuya device as `tuya`, with its protocol version (check whether TCP 6668 probing disturbs any active local Tuya client such as Home Assistant).
 - [ ] **Cast** shows each Chromecast or Google Cast device with its current app, title and playback state (and clears the title once playback stops).
+
+## Phase 4
+
+- [ ] On a real LAN device's detail page, click **Scan this device** and confirm the collector runs `nmap --privileged` under `NET_RAW` with a read-only root filesystem, marks the request OK, and records open ports/services and OS facts under **Facts → `nmap`**.

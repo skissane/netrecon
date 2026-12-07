@@ -18,7 +18,7 @@ from django.utils import timezone
 
 from netrecon.collector import oui
 from netrecon.inventory.addresses import IPAddress, Scope, address_scope, is_locally_administered, normalize_mac
-from netrecon.inventory.models import AddressSighting, Device, Event, Fact, Interface
+from netrecon.inventory.models import AddressSighting, Device, Event, Fact, Interface, ScanRequest
 
 # Source name recorded on AddressSightings seeded from NETRECON_HOST_IPS.
 HOST_SOURCE = "host"
@@ -331,6 +331,7 @@ def sync_host(
                 if interface.device_id != device.pk:
                     emptied.add(interface.device_id)
                     Event.objects.filter(interface=interface).update(device=device)
+                    ScanRequest.objects.filter(interface=interface).update(device=device)
                     interface.device = device
                     changed.append("device")
                 if seen < interface.first_seen:
@@ -353,6 +354,7 @@ def sync_host(
         for old in Device.objects.filter(pk__in=emptied).annotate(n=Count("interfaces")):
             if old.n == 0:
                 Event.objects.filter(device=old).update(device=device)
+                ScanRequest.objects.filter(device=old).update(device=device)
                 old.delete()
 
         bounds = device.interfaces.aggregate(first=Min("first_seen"), last=Max("last_seen"))

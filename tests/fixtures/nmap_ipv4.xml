@@ -1,0 +1,41 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE nmaprun>
+<nmaprun scanner="nmap" args="nmap --privileged -sS -sV -O --top-ports 100 -oX - 192.0.2.20" version="7.94">
+  <host starttime="1767268800" endtime="1767268812">
+    <status state="up" reason="arp-response"/>
+    <address addr="192.0.2.20" addrtype="ipv4"/>
+    <address addr="02:00:5E:00:00:14" addrtype="mac"/>
+    <hostnames>
+      <hostname name="server.example.lan" type="PTR"/>
+    </hostnames>
+    <ports>
+      <port protocol="tcp" portid="22">
+        <state state="open" reason="syn-ack"/>
+        <service name="ssh" product="OpenSSH" version="9.6p1" extrainfo="Ubuntu Linux"/>
+      </port>
+      <port protocol="tcp" portid="23">
+        <state state="closed" reason="reset"/>
+        <service name="telnet"/>
+      </port>
+      <port protocol="tcp" portid="80">
+        <state state="open" reason="syn-ack"/>
+        <service name="http" product="nginx" version="1.24.0"/>
+      </port>
+      <port protocol="tcp" portid="443">
+        <state state="open" reason="syn-ack"/>
+        <service name="https"/>
+      </port>
+    </ports>
+    <os>
+      <osmatch name="Linux 5.4 - 5.15" accuracy="96">
+        <osclass type="general purpose" vendor="Linux" osfamily="Linux" accuracy="96"/>
+      </osmatch>
+      <osmatch name="Linux 4.15 - 5.19" accuracy="92">
+        <osclass type="general purpose" vendor="Linux" osfamily="Linux" accuracy="92"/>
+      </osmatch>
+      <osmatch name="FreeBSD 13.0" accuracy="72">
+        <osclass type="general purpose" vendor="FreeBSD" osfamily="FreeBSD" accuracy="72"/>
+      </osmatch>
+    </os>
+  </host>
+</nmaprun>

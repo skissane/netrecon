@@ -4,6 +4,7 @@
 
 {% block extrahead %}
   {{ block.super }}
+  <script src="{% static 'core/vendor/htmx.min.js' %}" defer></script>
   <script src="{% static 'core/local_times.js' %}" defer></script>
 {% endblock extrahead %}
 {% block extrastyle %}
@@ -34,6 +35,30 @@
           </span>
         </div>
         <div class="dd-actions">
+          {% if can_scan_device %}
+            <form class="dd-scan-form"
+                  method="post"
+                  action="{% url 'device_scan' device.pk %}">
+              {% csrf_token %}
+              {% if nmap_targets|length == 1 %}
+                <input type="hidden" name="target" value="{{ nmap_targets.0.address }}">
+              {% else %}
+                <select name="target" aria-label="Target IP address" class="dd-scan-select">
+                  {% for target in nmap_targets %}
+                    <option value="{{ target.address }}">{{ target.address }} (IPv{{ target.family }}, {{ target.scope_label }})</option>
+                  {% endfor %}
+                </select>
+              {% endif %}
+              <input type="hidden" name="profile" value="{{ nmap_profiles.0.0 }}">
+              <button type="submit" class="button">Scan this device</button>
+            </form>
+          {% elif is_host %}
+            <span class="dd-quiet">Can't scan this machine</span>
+          {% elif not collector_alive %}
+            <span class="dd-quiet">Collector down</span>
+          {% else %}
+            <span class="dd-quiet">No recent LAN address</span>
+          {% endif %}
           <a class="button"
              href="{% url 'admin:inventory_device_change' device.pk %}">Edit device</a>
         </div>
@@ -66,6 +91,7 @@
       </dl>
       {% if device.notes %}<p class="dd-notes">{{ device.notes }}</p>{% endif %}
     </section>
+    {% include "admin/_device_nmap_scans.html" %}
     <section class="module dd-section">
       <h2>Interfaces ({{ interfaces|length }})</h2>
       {% if interfaces %}

@@ -222,25 +222,70 @@ class SourceSchedule(models.Model):
 class ScanRequest(models.Model):
     """A request from the web UI for the collector to run a source (or targeted scan) now."""
 
+    class Status(models.TextChoices):
+        PENDING = "pending", "Pending"
+        RUNNING = "running", "Running"
+        OK = "ok", "OK"
+        FAILED = "failed", "Failed"
+        IGNORED = "ignored", "Ignored"
+
+    class Profile(models.TextChoices):
+        STANDARD = "standard", "Standard (top ports, services & OS)"
+
     class Outcome(models.TextChoices):
         TRIGGERED = "triggered", "Triggered"
         IGNORED = "ignored", "Ignored"
 
     source = models.CharField(max_length=50, db_index=True)
     target = models.CharField(max_length=200, blank=True, default="")
+    profile = models.CharField(max_length=32, choices=Profile, blank=True, default="")
+    device = models.ForeignKey(Device, on_delete=models.CASCADE, null=True, blank=True, related_name="scan_requests")
+    interface = models.ForeignKey(
+        Interface, on_delete=models.SET_NULL, null=True, blank=True, related_name="scan_requests"
+    )
+    status = models.CharField(max_length=20, choices=Status, default=Status.PENDING, db_index=True)
     requested_by = models.CharField(max_length=150, blank=True, default="")
     created = models.DateTimeField(db_index=True)
     handled = models.DateTimeField(null=True, blank=True, db_index=True)
+    started = models.DateTimeField(null=True, blank=True)
+    finished = models.DateTimeField(null=True, blank=True)
     outcome = models.CharField(max_length=20, choices=Outcome, blank=True, default="")
+    scan_run = models.ForeignKey(
+        ScanRun, on_delete=models.SET_NULL, null=True, blank=True, related_name="scan_requests"
+    )
+    result_summary = models.TextField(blank=True, default="")
 
     class Meta:
-        indexes = [models.Index(fields=["handled", "source"])]
+        indexes = [
+            models.Index(fields=["handled", "source"]),
+            models.Index(fields=["source", "status", "created"]),
+            models.Index(fields=["device", "created"]),
+        ]
 
     @override
     def __str__(self) -> str:
-        status = self.outcome or "pending"
+        state = self.status if self.status != self.Status.PENDING else (self.outcome or self.status)
         target = f" ({self.target})" if self.target else ""
-        return f"{self.source}{target}: {status}"
+        return f"{self.source}{target}: {state}"
+
+    def duration(self, now: datetime | None = None) -> timedelta | None:
+        """How long the scan took, or elapsed time while running; None if not started."""
+        if self.started is None:
+            return None
+        if self.finished is not None:
+            return max(timedelta(0), self.finished - self.started)
+        if self.status == self.Status.RUNNING:
+            return max(timedelta(0), (now or timezone.now()) - self.started)
+        return None
+
+    def duration_label(self, now: datetime | None = None) -> str:
+        """The duration for display, marked while the scan is still going."""
+        delta = self.duration(now)
+        if delta is None:
+            return "—"
+        if self.finished is None and self.status == self.Status.RUNNING:
+            return f"{format_duration(delta)} (running)"
+        return format_duration(delta)
 
 
 class Event(models.Model):

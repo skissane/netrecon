@@ -16,7 +16,7 @@ from django.db import transaction
 from django.db.models import Max, Min, Q
 from django.utils import timezone
 
-from netrecon.inventory.models import Activity, Device, Event, Fact, Interface
+from netrecon.inventory.models import Activity, Device, Event, Fact, Interface, ScanRequest
 
 _IGNORED_HOSTNAMES = frozenset({"localhost"})
 _HOSTKEY_PRIORITY: dict[str, int] = {
@@ -127,6 +127,7 @@ def merge_devices(
         Interface.objects.filter(device_id__in=source_ids).update(device=target_obj)
         moved_events = Event.objects.filter(device_id__in=source_ids).update(device=target_obj)
         moved_activities = Activity.objects.filter(device_id__in=source_ids).update(device=target_obj)
+        ScanRequest.objects.filter(device_id__in=source_ids).update(device=target_obj)
 
         bounds = target_obj.interfaces.aggregate(first=Min("first_seen"), last=Max("last_seen"))
         target_obj.first_seen = bounds["first"] if bounds["first"] is not None else fallback_first
@@ -189,6 +190,7 @@ def split_interface(
         iface.save(update_fields=["device"])
 
         moved_events = Event.objects.filter(interface=iface, device=source_device).update(device=new_device)
+        ScanRequest.objects.filter(interface=iface, device=source_device).update(device=new_device)
 
         bounds = source_device.interfaces.aggregate(first=Min("first_seen"), last=Max("last_seen"))
         source_device.first_seen = bounds["first"] if bounds["first"] is not None else source_device.first_seen

@@ -40,6 +40,25 @@ def test_parse_xml_rejects_dtd_and_entities(payload: str, caplog: pytest.LogCapt
     assert "DTD or entity declaration" in caplog.text
 
 
+def test_parse_xml_allow_empty_doctype(caplog: pytest.LogCaptureFixture) -> None:
+    empty_dtd = '<?xml version="1.0"?><!DOCTYPE nmaprun><nmaprun/>'
+    assert xmlfetch.parse_xml(empty_dtd) is None
+    root = xmlfetch.parse_xml(empty_dtd, allow_empty_doctype=True)
+    assert root is not None
+    assert xmlfetch.local_name(root.tag) == "nmaprun"
+
+    # External IDs and internal subsets remain rejected even with allow_empty_doctype=True.
+    for payload in (
+        '<?xml version="1.0"?><!DOCTYPE foo SYSTEM "http://192.0.2.1/a.dtd"><foo/>',
+        '<?xml version="1.0"?><!DOCTYPE foo PUBLIC "-//W3C//DTD//EN" "http://192.0.2.1/a.dtd"><foo/>',
+        '<?xml version="1.0"?><!DOCTYPE foo [<!ELEMENT foo ANY>]><foo/>',
+        '<?xml version="1.0"?><!DOCTYPE foo [<!ENTITY xxe SYSTEM "file:///etc/passwd">]><foo>&xxe;</foo>',
+    ):
+        caplog.clear()
+        assert xmlfetch.parse_xml(payload, allow_empty_doctype=True) is None
+        assert "DTD or entity declaration" in caplog.text
+
+
 @pytest.mark.parametrize(
     ("url", "expected"),
     [

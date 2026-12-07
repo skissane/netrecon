@@ -77,6 +77,34 @@
   background: var(--message-warning-bg);
 }
 
+.dd-status-pending {
+  background: var(--message-info-bg, var(--darkened-bg));
+}
+
+.dd-status-ignored {
+  color: var(--body-quiet-color);
+}
+
+.dd-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+
+.dd-scan-form {
+  display: inline-flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+  margin: 0;
+}
+
+.dd-scan-select {
+  height: auto;
+  padding: 6px 8px;
+}
+
 .dd-meta-list {
   display: grid;
   grid-template-columns: repeat(auto-fit, minmax(160px, 1fr));
