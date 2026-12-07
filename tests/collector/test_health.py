@@ -4,6 +4,7 @@ from datetime import timedelta
 from io import StringIO
 from pathlib import Path
 
+import jwt
 import pytest
 from django.contrib.auth.models import User
 from django.core.management import CommandError, call_command
@@ -14,6 +15,7 @@ from pytest_django.fixtures import Settings
 from netrecon.collector import health, runner
 from netrecon.collector.health import Check, Source, Status
 from netrecon.collector.sources import fingerbank
+from netrecon.core import cf_access
 from netrecon.inventory.models import (
     CollectorHeartbeat,
     Event,
@@ -259,6 +261,56 @@ def test_run_checks() -> None:
     ]
     # Nothing has run, so the sources and devices are waiting.
     assert checks[-1].status == Status.PENDING
+
+
+@pytest.mark.django_db
+def test_check_cf_access_jwks(settings: Settings, monkeypatch: pytest.MonkeyPatch) -> None:
+    settings.NETRECON_CF_ACCESS_TEAM_DOMAIN = "https://example.cloudflareaccess.com"
+    settings.NETRECON_CF_ACCESS_AUD = "0123456789abcdef"
+    url = "https://example.cloudflareaccess.com/cdn-cgi/access/certs"
+
+    monkeypatch.setattr(cf_access, "fetch_jwks_key_count", lambda: 2)
+    assert health.check_cf_access_jwks() == Check("Cloudflare Access JWKS", Status.OK, f"{url}: 2 signing keys")
+
+    monkeypatch.setattr(cf_access, "fetch_jwks_key_count", lambda: 1)
+    assert health.check_cf_access_jwks() == Check("Cloudflare Access JWKS", Status.OK, f"{url}: 1 signing key")
+
+    monkeypatch.setattr(cf_access, "fetch_jwks_key_count", lambda: 0)
+    assert health.check_cf_access_jwks() == Check("Cloudflare Access JWKS", Status.FAILED, f"{url}: no signing keys")
+
+    def fail() -> int:
+        raise jwt.PyJWKClientConnectionError("timed out")
+
+    monkeypatch.setattr(cf_access, "fetch_jwks_key_count", fail)
+    check = health.check_cf_access_jwks()
+    assert check.status == Status.FAILED
+    assert "timed out" in check.detail
+
+
+@pytest.mark.django_db
+def test_check_cf_access_user() -> None:
+    name = "Cloudflare Access user"
+    assert health.check_cf_access_user() == Check(name, Status.FAILED, "user netadmin not found")
+
+    netadmin = User.objects.create_superuser(username="netadmin", password="x")
+    assert health.check_cf_access_user() == Check(name, Status.FAILED, "user netadmin has no email")
+
+    netadmin.email = "admin@example.com"
+    netadmin.save()
+    assert health.check_cf_access_user() == Check(name, Status.OK, "admin@example.com: user netadmin")
+
+    User.objects.create_user(username="other", email="Admin@Example.com")
+    assert health.check_cf_access_user() == Check(name, Status.FAILED, "admin@example.com: also on another user")
+
+
+@pytest.mark.django_db
+def test_run_checks_includes_cf_access_when_enabled(settings: Settings, monkeypatch: pytest.MonkeyPatch) -> None:
+    settings.NETRECON_CF_ACCESS_TEAM_DOMAIN = "https://example.cloudflareaccess.com"
+    settings.NETRECON_CF_ACCESS_AUD = "0123456789abcdef"
+    monkeypatch.setattr(cf_access, "fetch_jwks_key_count", lambda: 2)
+    names = [check.name for check in health.run_checks(T0)]
+    assert "Cloudflare Access JWKS" in names
+    assert "Cloudflare Access user" in names
 
 
 @pytest.mark.django_db

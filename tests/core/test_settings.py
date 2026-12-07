@@ -77,6 +77,48 @@ def test_env_hostnames_invalid(monkeypatch: pytest.MonkeyPatch, value: str) -> N
         settings._env_hostnames("NETRECON_TEST_HOSTS")
 
 
+@pytest.mark.parametrize(
+    ("value", "expected"),
+    [
+        ("", ""),
+        ("  ", ""),
+        ("example.cloudflareaccess.com", "https://example.cloudflareaccess.com"),
+        ("https://example.cloudflareaccess.com", "https://example.cloudflareaccess.com"),
+        ("HTTPS://Example.CloudflareAccess.com/", "https://example.cloudflareaccess.com"),
+    ],
+)
+def test_env_cf_access_team_domain(monkeypatch: pytest.MonkeyPatch, value: str, expected: str) -> None:
+    monkeypatch.setenv("NETRECON_TEST_CF_TEAM", value)
+    assert settings._env_cf_access_team_domain("NETRECON_TEST_CF_TEAM") == expected
+
+
+@pytest.mark.parametrize(
+    "value",
+    [
+        "http://example.cloudflareaccess.com",
+        "https://example.cloudflareaccess.com:443",
+        "https://example.cloudflareaccess.com/cdn-cgi/access/certs",
+        "https://example.cloudflareaccess.com//",
+        "https://",
+        "-bad.cloudflareaccess.com",
+    ],
+)
+def test_env_cf_access_team_domain_invalid(monkeypatch: pytest.MonkeyPatch, value: str) -> None:
+    monkeypatch.setenv("NETRECON_TEST_CF_TEAM", value)
+    with pytest.raises(ImproperlyConfigured, match="Cloudflare Access team domain"):
+        settings._env_cf_access_team_domain("NETRECON_TEST_CF_TEAM")
+
+
+def test_env_cf_access_aud(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.delenv("NETRECON_TEST_CF_AUD", raising=False)
+    assert settings._env_cf_access_aud("NETRECON_TEST_CF_AUD") == ""
+    monkeypatch.setenv("NETRECON_TEST_CF_AUD", "  abc123  ")
+    assert settings._env_cf_access_aud("NETRECON_TEST_CF_AUD") == "abc123"
+    monkeypatch.setenv("NETRECON_TEST_CF_AUD", "abc 123")
+    with pytest.raises(ImproperlyConfigured, match="must not contain whitespace"):
+        settings._env_cf_access_aud("NETRECON_TEST_CF_AUD")
+
+
 def test_secret_key_write_fails(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     def fail(target: Path, text: str) -> None:
         raise PermissionError(target)

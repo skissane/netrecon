@@ -95,8 +95,10 @@ ENV_KEYS = (
 # Written on first install only, since the migrate service uses it only to create the netadmin user.
 PASSWORD_KEY = "NETRECON_INITIAL_ADMIN_PASSWORD"
 
-# Optional: set only by --public-hosts, then kept.
+# Optional: set only by their flags, then kept.
 PUBLIC_HOSTS_KEY = "NETRECON_PUBLIC_HOSTS"
+CF_ACCESS_TEAM_KEY = "NETRECON_CF_ACCESS_TEAM_DOMAIN"
+CF_ACCESS_AUD_KEY = "NETRECON_CF_ACCESS_AUD"
 
 # One hostname, as settings.py accepts it.
 HOSTNAME = re.compile(r"[A-Za-z0-9]([A-Za-z0-9-]*[A-Za-z0-9])?(\.[A-Za-z0-9]([A-Za-z0-9-]*[A-Za-z0-9])?)*")
@@ -430,7 +432,7 @@ def render_env_file(values: Mapping[str, str]) -> str:
         "# netrecon's settings for this host, written by install.py.",
         "# Kept on later runs unless install.py is given --reconfigure; see compose/example.env.",
     ]
-    ordered = (*ENV_KEYS, PUBLIC_HOSTS_KEY, PASSWORD_KEY)
+    ordered = (*ENV_KEYS, PUBLIC_HOSTS_KEY, CF_ACCESS_TEAM_KEY, CF_ACCESS_AUD_KEY, PASSWORD_KEY)
     known = [key for key in ordered if key in values]
     extra = sorted(key for key in values if key not in ordered)
     lines.extend(f"{key}={values[key]}" for key in [*known, *extra])
@@ -757,6 +759,28 @@ def parse_public_hosts(text: str) -> str:
     return ",".join(hosts)
 
 
+def parse_cf_access_team(text: str) -> str:
+    """``--cf-access-team``'s Cloudflare Access team domain, normalized to ``https://<host>``."""
+    value = text.strip()
+    if not value:
+        return ""
+    scheme, sep, rest = value.partition("://")
+    host = (rest if sep else value).removesuffix("/")
+    if (sep and scheme.lower() != "https") or not HOSTNAME.fullmatch(host):
+        raise InstallError(f"--cf-access-team: {value}: not a Cloudflare Access team domain")
+    return f"https://{host.lower()}"
+
+
+def parse_cf_access_aud(text: str) -> str:
+    """``--cf-access-aud``'s Cloudflare Access AUD tag, checked for whitespace."""
+    value = text.strip()
+    if not value:
+        return ""
+    if any(char.isspace() for char in value):
+        raise InstallError(f"--cf-access-aud: {value}: must not contain whitespace")
+    return value
+
+
 def generate_password() -> str:
     """The netadmin user's initial password."""
     return secrets.token_urlsafe(16)
@@ -770,6 +794,8 @@ def build_env(
     reconfigure: bool,
     ip_range: str | None,
     public_hosts: str | None,
+    cf_access_team: str | None,
+    cf_access_aud: str | None,
     yes: bool,
     dry_run: bool,
     image: str,
@@ -823,10 +849,15 @@ def build_env(
                 values[key] = ",".join(str(ip) for ip in network.host_addresses)
             case _:
                 raise AssertionError(key)
-    hosts = previous.get(PUBLIC_HOSTS_KEY, "") if public_hosts is None else parse_public_hosts(public_hosts)
-    values.pop(PUBLIC_HOSTS_KEY, None)
-    if hosts:
-        values[PUBLIC_HOSTS_KEY] = hosts
+    for key, given, parser in (
+        (PUBLIC_HOSTS_KEY, public_hosts, parse_public_hosts),
+        (CF_ACCESS_TEAM_KEY, cf_access_team, parse_cf_access_team),
+        (CF_ACCESS_AUD_KEY, cf_access_aud, parse_cf_access_aud),
+    ):
+        setting = previous.get(key, "") if given is None else parser(given)
+        values.pop(key, None)
+        if setting:
+            values[key] = setting
     return values
 
 
@@ -853,6 +884,19 @@ def parse_args(argv: Sequence[str]) -> argparse.Namespace:
         "--public-hosts",
         metavar="HOSTS",
         help="comma-separated hostnames an HTTPS proxy also serves the UI at, kept until given again ('' for none)",
+    )
+    parser.add_argument(
+        "--cf-access-team",
+        metavar="DOMAIN",
+        help=(
+            "Cloudflare Access team domain (e.g. https://example.cloudflareaccess.com), "
+            "kept until given again ('' for none)"
+        ),
+    )
+    parser.add_argument(
+        "--cf-access-aud",
+        metavar="AUD",
+        help="Cloudflare Access application AUD tag, kept until given again ('' for none)",
     )
     image = parser.add_mutually_exclusive_group()
     image.add_argument(
@@ -933,6 +977,8 @@ def settle(args: argparse.Namespace, system: System, paths: Paths, env_file: Pat
         reconfigure=args.reconfigure,
         ip_range=args.ip_range,
         public_hosts=args.public_hosts,
+        cf_access_team=args.cf_access_team,
+        cf_access_aud=args.cf_access_aud,
         yes=args.yes,
         dry_run=args.dry_run,
         image=image,
