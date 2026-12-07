@@ -1,9 +1,15 @@
 {% extends "admin/base_site.html" %}
 
+{% load static tz %}
+
 {% comment %}
-  The settings this install runs with (core/views.py), read-only: install.py
-  writes them to the env file, /etc/opt/netrecon/netrecon.env.
+  The current session (including any Cloudflare Access JWT), the settings this
+  install runs with (core/views.py), and the optional Fingerbank API key.
 {% endcomment %}
+{% block extrahead %}
+  {{ block.super }}
+  <script src="{% static 'core/local_times.js' %}" defer></script>
+{% endblock extrahead %}
 {% block breadcrumbs %}
   <div class="breadcrumbs">
     <a href="{% url 'admin:index' %}">Home</a>
@@ -12,29 +18,145 @@
 {% endblock breadcrumbs %}
 {% block content %}
   <div id="content-main">
-    <p>
-      Read-only. Set in <code>/etc/opt/netrecon/netrecon.env</code>, mostly by <code>install.py</code>.
-    </p>
-    <table>
-      <thead>
-        <tr>
-          <th scope="col">Setting</th>
-          <th scope="col">Value</th>
-        </tr>
-      </thead>
-      <tbody>
-        {% for name, value in rows %}
+    <section class="module">
+      <h2>Session</h2>
+      <table>
+        <tbody>
           <tr>
-            <td><code>{{ name }}</code></td>
-            <td><code>{{ value }}</code></td>
+            <th scope="row">User</th>
+            <td>
+              <code>{{ session_username }}</code>
+            </td>
           </tr>
-        {% endfor %}
-        <tr>
-          <td>This request</td>
-          <td><code>{{ request_url }}</code></td>
-        </tr>
-      </tbody>
-    </table>
+          <tr>
+            <th scope="row">Email</th>
+            <td>
+              {% if session_email %}
+                <code>{{ session_email }}</code>
+              {% else %}
+                —
+              {% endif %}
+            </td>
+          </tr>
+          <tr>
+            <th scope="row">Login method</th>
+            <td>{{ session_login_method }}</td>
+          </tr>
+          <tr>
+            <th scope="row">Access token</th>
+            <td>
+              {% if token_info %}
+                {% if token_info.status == "verified" %}
+                  <strong>Verified</strong>
+                {% elif token_info.status == "unverified" %}
+                  <strong>Not verified</strong> — {{ token_info.reason }}
+                {% else %}
+                  <strong>Invalid</strong> — {{ token_info.reason }}
+                {% endif %}
+              {% else %}
+                No Access token
+              {% endif %}
+            </td>
+          </tr>
+          {% if token_info %}
+            <tr>
+              <th scope="row">Token header</th>
+              <td>
+                <code>alg</code>:
+                {% if token_info.alg %}
+                  <code>{{ token_info.alg }}</code>
+                {% else %}
+                  —
+                {% endif %}
+                · <code>kid</code>:
+                {% if token_info.kid %}
+                  <code>{{ token_info.kid }}</code>
+                {% else %}
+                  —
+                {% endif %}
+              </td>
+            </tr>
+            {% for ts in token_info.timestamps %}
+              <tr>
+                <th scope="row">
+                  <code>{{ ts.claim }}</code>
+                </th>
+                <td>
+                  <time data-lt-local datetime="{{ ts.iso }}">{{ ts.dt|utc|date:"Y-m-d H:i" }} UTC</time>
+                  {% if ts.relative %}({{ ts.relative }}){% endif %}
+                </td>
+              </tr>
+            {% endfor %}
+            {% if token_info.claims_json %}
+              <tr>
+                <th scope="row">Claims</th>
+                <td>
+                  <pre><code>{{ token_info.claims_json }}</code></pre>
+                </td>
+              </tr>
+            {% endif %}
+          {% endif %}
+          {% if cf_jwks_url or cf_identity_url %}
+            <tr>
+              <th scope="row">Links</th>
+              <td>
+                {% if cf_jwks_url %}
+                  <div>
+                    JWKS:
+                    <a href="{{ cf_jwks_url }}" target="_blank" rel="noopener noreferrer">{{ cf_jwks_url }}</a>
+                  </div>
+                {% endif %}
+                {% if cf_identity_url %}
+                  <div>
+                    Identity:
+                    <a href="{{ cf_identity_url }}"
+                       target="_blank"
+                       rel="noopener noreferrer">{{ cf_identity_url }}</a>
+                  </div>
+                {% endif %}
+              </td>
+            </tr>
+          {% endif %}
+        </tbody>
+      </table>
+      {% if token_info and token_info.timestamps %}
+        <p data-lt-local-only hidden>
+          Times in <span data-lt-time-zone></span>.
+        </p>
+      {% endif %}
+    </section>
+    <section class="module">
+      <h2>Settings</h2>
+      <p>
+        Read-only. Set in <code>/etc/opt/netrecon/netrecon.env</code>, mostly by <code>install.py</code>.
+      </p>
+      <table>
+        <thead>
+          <tr>
+            <th scope="col">Setting</th>
+            <th scope="col">Value</th>
+          </tr>
+        </thead>
+        <tbody>
+          {% for name, value in rows %}
+            <tr>
+              <td>
+                <code>{{ name }}</code>
+              </td>
+              <td>
+                <code>{{ value }}</code>
+              </td>
+            </tr>
+          {% endfor %}
+          <tr>
+            <td>This request</td>
+            <td>
+              <code>{{ request_url }}</code>
+            </td>
+          </tr>
+        </tbody>
+      </table>
+    </section>
     <section class="module">
       <h2>Fingerbank API</h2>
       <p>Optional. Sends DHCP fingerprints and vendor classes only.</p>

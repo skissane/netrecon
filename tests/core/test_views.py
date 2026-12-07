@@ -1,15 +1,20 @@
+import json
 import stat
+import time
 from datetime import timedelta
 from ipaddress import IPv6Address, ip_address, ip_network
 from pathlib import Path
+from typing import Any
 
+import jwt
 import pytest
+from cryptography.hazmat.primitives.asymmetric import rsa
 from django.contrib.auth.models import User
 from django.test import Client
 from pytest_django.fixtures import Settings
 
 from netrecon.collector.sources import fingerbank
-from netrecon.core import views
+from netrecon.core import cf_access, views
 
 
 def test_settings_rows(settings: Settings) -> None:
@@ -171,3 +176,182 @@ def test_settings_fingerbank_api_key_enforces_csrf(settings: Settings, tmp_path:
     resp = csrf_client.post("/admin/settings/fingerbank-key/", {"action": "save", "api_key": "secret-key-1234"})
     assert resp.status_code == 403
     assert not settings.NETRECON_FINGERBANK_API_KEY_FILE.exists()
+
+
+def _make_cf_token(
+    private_key: rsa.RSAPrivateKey,
+    *,
+    kid: str = "kid-1",
+    claims: dict[str, Any],
+) -> str:
+    return jwt.encode(claims, private_key, algorithm="RS256", headers={"kid": kid})
+
+
+def _mock_cf_jwks(monkeypatch: pytest.MonkeyPatch, private_key: rsa.RSAPrivateKey, kid: str = "kid-1") -> None:
+    jwk: dict[str, Any] = json.loads(jwt.algorithms.RSAAlgorithm.to_jwk(private_key.public_key()))
+    jwk["kid"] = kid
+    jwk["alg"] = "RS256"
+    jwk["use"] = "sig"
+    cf_access.reset_jwk_client()
+    monkeypatch.setattr(jwt.PyJWKClient, "fetch_data", lambda self: {"keys": [jwk]})
+
+
+@pytest.mark.django_db
+def test_settings_session_password_without_access_header(settings: Settings) -> None:
+    settings.NETRECON_CF_ACCESS_TEAM_DOMAIN = ""
+    settings.NETRECON_CF_ACCESS_AUD = ""
+    User.objects.create_superuser(username="netadmin", email="admin@example.com", password="secret")
+
+    client = Client()
+    assert client.login(username="netadmin", password="secret")
+    resp = client.get("/admin/settings/")
+    assert resp.status_code == 200
+    html = resp.content.decode()
+    assert "<h2>Session</h2>" in html
+    assert "<code>netadmin</code>" in html
+    assert "<code>admin@example.com</code>" in html
+    assert "<td>Password</td>" in html
+    assert "No Access token" in html
+    assert "Token header" not in html
+    assert cf_access.IDENTITY_URL not in html
+
+
+@pytest.mark.django_db
+def test_settings_identity_link_needs_access_token(settings: Settings) -> None:
+    settings.NETRECON_CF_ACCESS_TEAM_DOMAIN = "https://example.cloudflareaccess.com"
+    settings.NETRECON_CF_ACCESS_AUD = "0123456789abcdef"
+    User.objects.create_superuser(username="netadmin", email="admin@example.com", password="secret")
+
+    client = Client()
+    assert client.login(username="netadmin", password="secret")
+    html = client.get("/admin/settings/").content.decode()
+    assert "No Access token" in html
+    assert cf_access.jwks_url("https://example.cloudflareaccess.com") in html
+    assert cf_access.IDENTITY_URL not in html
+
+
+@pytest.mark.django_db
+def test_settings_session_cf_access_valid_token(
+    settings: Settings,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    team_domain = "https://example.cloudflareaccess.com"
+    aud = "0123456789abcdef0123456789abcdef"
+    settings.NETRECON_CF_ACCESS_TEAM_DOMAIN = team_domain
+    settings.NETRECON_CF_ACCESS_AUD = aud
+    User.objects.create_superuser(username="netadmin", email="admin@example.com", password="secret")
+
+    private_key = rsa.generate_private_key(public_exponent=65537, key_size=2048)
+    _mock_cf_jwks(monkeypatch, private_key)
+    now_ts = int(time.time())
+    token = _make_cf_token(
+        private_key,
+        claims={
+            "email": "admin@example.com",
+            "aud": aud,
+            "iss": team_domain,
+            "exp": now_ts + 3600,
+            "iat": now_ts - 60,
+            "nbf": now_ts - 60,
+            "country": "AU",
+        },
+    )
+
+    client = Client()
+    resp = client.get("/admin/settings/", headers={cf_access.HEADER_NAME: token})
+    assert resp.status_code == 200
+    html = resp.content.decode()
+    assert "<code>netadmin</code>" in html
+    assert "<code>admin@example.com</code>" in html
+    assert "<td>Cloudflare Access</td>" in html
+    assert "<strong>Verified</strong>" in html
+    assert "<code>RS256</code>" in html
+    assert "<code>kid-1</code>" in html
+    assert "data-lt-local" in html
+    assert "UTC</time>" in html
+    assert "(in " in html
+    assert "&quot;country&quot;: &quot;AU&quot;" in html
+    assert cf_access.jwks_url(team_domain) in html
+    assert cf_access.IDENTITY_URL in html
+    # Raw token and signature segment must never be exposed.
+    assert token not in html
+    assert token.split(".")[2] not in html
+    cf_access.reset_jwk_client()
+
+
+@pytest.mark.django_db
+def test_settings_session_invalid_token_with_password_session(
+    settings: Settings,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    team_domain = "https://example.cloudflareaccess.com"
+    settings.NETRECON_CF_ACCESS_TEAM_DOMAIN = team_domain
+    settings.NETRECON_CF_ACCESS_AUD = "expected-aud"
+    User.objects.create_superuser(username="netadmin", email="admin@example.com", password="secret")
+
+    private_key = rsa.generate_private_key(public_exponent=65537, key_size=2048)
+    _mock_cf_jwks(monkeypatch, private_key)
+    token = _make_cf_token(
+        private_key,
+        claims={
+            "email": "admin@example.com",
+            "aud": "wrong-aud-value",
+            "iss": team_domain,
+            "exp": int(time.time()) + 300,
+        },
+    )
+
+    client = Client()
+    assert client.login(username="netadmin", password="secret")
+    resp = client.get("/admin/settings/", headers={cf_access.HEADER_NAME: token})
+    assert resp.status_code == 200
+    html = resp.content.decode()
+    assert "<td>Password</td>" in html
+    assert "<strong>Invalid</strong> — aud mismatch" in html
+    assert "<code>RS256</code>" in html
+    assert "<code>kid-1</code>" in html
+    assert "wrong-aud-value" in html
+    assert cf_access.jwks_url(team_domain) in html
+    assert cf_access.IDENTITY_URL in html
+    assert token not in html
+    assert token.split(".")[2] not in html
+    cf_access.reset_jwk_client()
+
+
+@pytest.mark.django_db
+def test_settings_session_feature_off_with_header_and_xss_escaped(
+    settings: Settings,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    settings.NETRECON_CF_ACCESS_TEAM_DOMAIN = ""
+    settings.NETRECON_CF_ACCESS_AUD = ""
+    User.objects.create_superuser(username="netadmin", email="admin@example.com", password="secret")
+
+    def fail_if_called(*args: object, **kwargs: object) -> object:
+        raise AssertionError("PyJWKClient should not be built when Cloudflare Access is disabled")
+
+    monkeypatch.setattr(jwt, "PyJWKClient", fail_if_called)
+
+    private_key = rsa.generate_private_key(public_exponent=65537, key_size=2048)
+    token = _make_cf_token(
+        private_key,
+        claims={
+            "email": "admin@example.com",
+            "exp": int(time.time()) + 300,
+            "note": "<script>alert(1)</script>",
+        },
+    )
+
+    client = Client()
+    assert client.login(username="netadmin", password="secret")
+    resp = client.get("/admin/settings/", headers={cf_access.HEADER_NAME: token})
+    assert resp.status_code == 200
+    html = resp.content.decode()
+    assert "<strong>Not verified</strong> — Access login off" in html
+    assert "<code>RS256</code>" in html
+    assert "<code>kid-1</code>" in html
+    assert "&lt;script&gt;alert(1)&lt;/script&gt;" in html
+    assert "<script>alert(1)</script>" not in html
+    assert cf_access.IDENTITY_URL in html
+    assert token not in html
+    assert token.split(".")[2] not in html

@@ -2,6 +2,7 @@ import json
 import logging
 import time
 from collections.abc import Iterator
+from datetime import UTC, datetime
 from typing import Any
 
 import jwt
@@ -38,6 +39,7 @@ def _sign_jwt(
     iss: str | None = TEAM_DOMAIN,
     exp_offset: int = 300,
     include_exp: bool = True,
+    extra_claims: dict[str, Any] | None = None,
 ) -> str:
     payload: dict[str, Any] = {}
     if email is not None:
@@ -48,6 +50,8 @@ def _sign_jwt(
         payload["iss"] = iss
     if include_exp:
         payload["exp"] = int(time.time()) + exp_offset
+    if extra_claims:
+        payload.update(extra_claims)
     return jwt.encode(payload, private_key, algorithm="RS256", headers={"kid": kid})
 
 
@@ -372,3 +376,198 @@ def test_feature_off_ignores_header_and_never_builds_client(
     client.force_login(user)
     logout_resp = client.post("/admin/logout/", headers={cf_access.HEADER_NAME: token})
     assert logout_resp.status_code == 200
+
+
+def test_inspect_token_verified(
+    cf_enabled: Settings,
+    mock_jwks: dict[str, Any],
+    rsa_keys: tuple[rsa.RSAPrivateKey, rsa.RSAPrivateKey],
+) -> None:
+    key1, _ = rsa_keys
+    now_ts = int(time.time())
+    now = datetime.fromtimestamp(now_ts, tz=UTC)
+    token = _sign_jwt(
+        key1,
+        kid="kid-1",
+        extra_claims={
+            "exp": now_ts + 300,
+            "iat": now_ts - 60,
+            "nbf": now_ts - 60,
+            "country": "AU",
+            "custom": {"role": "admin"},
+        },
+    )
+
+    info = cf_access.inspect_token(token, now=now)
+    assert info.status is cf_access.TokenStatus.VERIFIED
+    assert info.reason == ""
+    assert info.alg == "RS256"
+    assert info.kid == "kid-1"
+    assert info.claims_json is not None
+    claims = json.loads(info.claims_json)
+    assert claims["email"] == "admin@example.com"
+    assert claims["country"] == "AU"
+    assert claims["custom"] == {"role": "admin"}
+    assert [ts.claim for ts in info.timestamps] == ["exp", "iat", "nbf"]
+    assert info.timestamps[0].relative == "in 5m"
+    assert info.timestamps[1].relative is None
+    assert info.timestamps[2].relative is None
+
+
+@pytest.mark.parametrize(
+    ("kwargs", "expected_reason"),
+    [
+        ({"aud": "wrong-aud"}, "aud mismatch"),
+        ({"iss": "https://other.cloudflareaccess.com"}, "iss mismatch"),
+        ({"exp_offset": -120}, "expired"),
+        ({"include_exp": False}, "missing claim: exp"),
+        ({"email": None}, "missing claim: email"),
+        ({"email": "   "}, "empty email"),
+        ({"extra_claims": {"nbf": int(time.time()) + 3600}}, "not yet valid (nbf)"),
+    ],
+)
+def test_inspect_token_claim_failures_still_decode(
+    cf_enabled: Settings,
+    mock_jwks: dict[str, Any],
+    rsa_keys: tuple[rsa.RSAPrivateKey, rsa.RSAPrivateKey],
+    kwargs: dict[str, Any],
+    expected_reason: str,
+) -> None:
+    key1, _ = rsa_keys
+    token = _sign_jwt(key1, **kwargs)
+    info = cf_access.inspect_token(token)
+    assert info.status is cf_access.TokenStatus.INVALID
+    assert info.reason == expected_reason
+    assert info.alg == "RS256"
+    assert info.kid == "kid-1"
+    assert info.claims_json is not None
+
+
+def test_inspect_token_expired_shows_relative_past(
+    cf_enabled: Settings,
+    mock_jwks: dict[str, Any],
+    rsa_keys: tuple[rsa.RSAPrivateKey, rsa.RSAPrivateKey],
+) -> None:
+    key1, _ = rsa_keys
+    now_ts = int(time.time())
+    now = datetime.fromtimestamp(now_ts, tz=UTC)
+    token = _sign_jwt(key1, extra_claims={"exp": now_ts - 125})
+    info = cf_access.inspect_token(token, now=now)
+    assert info.status is cf_access.TokenStatus.INVALID
+    assert info.reason == "expired"
+    assert info.timestamps[0].relative == "expired 2m 5s ago"
+
+
+def test_inspect_token_signature_kid_jwks_alg_and_malformed(
+    cf_enabled: Settings,
+    mock_jwks: dict[str, Any],
+    rsa_keys: tuple[rsa.RSAPrivateKey, rsa.RSAPrivateKey],
+) -> None:
+    key1, key2 = rsa_keys
+
+    # Forged signature.
+    forged = _sign_jwt(key2, kid="kid-1")
+    forged_info = cf_access.inspect_token(forged)
+    assert forged_info.status is cf_access.TokenStatus.INVALID
+    assert forged_info.reason == "bad signature"
+    assert forged_info.claims_json is not None
+
+    # Disallowed algorithm.
+    hs_token = jwt.encode(
+        {"email": "admin@example.com", "aud": AUD, "iss": TEAM_DOMAIN, "exp": int(time.time()) + 300},
+        "a-symmetric-secret-key-long-enough-32b",
+        algorithm="HS256",
+        headers={"kid": "kid-1"},
+    )
+    hs_info = cf_access.inspect_token(hs_token)
+    assert hs_info.status is cf_access.TokenStatus.INVALID
+    assert hs_info.reason == "disallowed alg"
+    assert hs_info.alg == "HS256"
+    assert hs_info.claims_json is not None
+
+    # Unknown kid.
+    unknown_kid = _sign_jwt(key1, kid="kid-missing")
+    kid_info = cf_access.inspect_token(unknown_kid)
+    assert kid_info.status is cf_access.TokenStatus.INVALID
+    assert kid_info.reason == "unknown kid"
+    assert kid_info.kid == "kid-missing"
+    assert kid_info.claims_json is not None
+
+    # JWKS unreachable.
+    cf_access.reset_jwk_client()
+    mock_jwks["error"] = jwt.PyJWKClientConnectionError("timed out")
+    unreachable_info = cf_access.inspect_token(_sign_jwt(key1))
+    assert unreachable_info.status is cf_access.TokenStatus.INVALID
+    assert unreachable_info.reason == "JWKS unreachable"
+    assert unreachable_info.claims_json is not None
+
+    # Malformed token.
+    malformed_info = cf_access.inspect_token("not-a-jwt")
+    assert malformed_info.status is cf_access.TokenStatus.INVALID
+    assert malformed_info.reason.startswith("malformed:")
+    assert malformed_info.alg is None
+    assert malformed_info.kid is None
+    assert malformed_info.claims_json is None
+    assert malformed_info.timestamps == ()
+
+
+@pytest.mark.parametrize(
+    ("team_domain", "aud"),
+    [
+        ("", ""),
+        (TEAM_DOMAIN, ""),
+        ("", AUD),
+    ],
+)
+def test_inspect_token_feature_disabled_never_fetches_jwks(
+    settings: Settings,
+    monkeypatch: pytest.MonkeyPatch,
+    rsa_keys: tuple[rsa.RSAPrivateKey, rsa.RSAPrivateKey],
+    team_domain: str,
+    aud: str,
+) -> None:
+    key1, _ = rsa_keys
+    settings.NETRECON_CF_ACCESS_TEAM_DOMAIN = team_domain
+    settings.NETRECON_CF_ACCESS_AUD = aud
+
+    def fail_if_called(*args: object, **kwargs: object) -> object:
+        raise AssertionError("PyJWKClient should not be built when Cloudflare Access is disabled")
+
+    monkeypatch.setattr(jwt, "PyJWKClient", fail_if_called)
+
+    token = _sign_jwt(key1)
+    info = cf_access.inspect_token(token)
+    assert info.status is cf_access.TokenStatus.UNVERIFIED
+    assert info.reason == "Access login off"
+    assert info.alg == "RS256"
+    assert info.kid == "kid-1"
+    assert info.claims_json is not None
+    assert len(info.timestamps) == 1
+
+
+def test_inspect_token_weird_and_exact_timestamps(
+    settings: Settings,
+    rsa_keys: tuple[rsa.RSAPrivateKey, rsa.RSAPrivateKey],
+) -> None:
+    key1, _ = rsa_keys
+    settings.NETRECON_CF_ACCESS_TEAM_DOMAIN = ""
+    settings.NETRECON_CF_ACCESS_AUD = ""
+
+    # Non-numeric, boolean, and out-of-range timestamps are ignored without crashing.
+    weird = _sign_jwt(
+        key1,
+        include_exp=False,
+        extra_claims={"exp": True, "iat": "bad", "nbf": 10**20},
+    )
+    weird_info = cf_access.inspect_token(weird)
+    assert weird_info.status is cf_access.TokenStatus.UNVERIFIED
+    assert weird_info.timestamps == ()
+    assert weird_info.claims_json is not None
+    assert json.loads(weird_info.claims_json)["iat"] == "bad"
+
+    # Exact exp == now shows "expired".
+    now_ts = int(time.time())
+    now = datetime.fromtimestamp(now_ts, tz=UTC)
+    exact = _sign_jwt(key1, extra_claims={"exp": now_ts})
+    exact_info = cf_access.inspect_token(exact, now=now)
+    assert exact_info.timestamps[0].relative == "expired"

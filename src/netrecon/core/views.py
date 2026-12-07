@@ -6,6 +6,7 @@ from datetime import timedelta
 
 from django.conf import settings
 from django.contrib import admin, messages
+from django.contrib.auth import BACKEND_SESSION_KEY
 from django.core.exceptions import PermissionDenied
 from django.http import HttpRequest, HttpResponse
 from django.shortcuts import redirect
@@ -13,6 +14,9 @@ from django.template.response import TemplateResponse
 from django.views.decorators.http import require_POST
 
 from netrecon.collector.sources import fingerbank
+from netrecon.core import cf_access
+
+PASSWORD_BACKEND_PATH = "django.contrib.auth.backends.ModelBackend"
 
 
 def _show(value: object) -> str:
@@ -82,6 +86,18 @@ def settings_rows() -> list[tuple[str, str]]:
     ]
 
 
+def _login_method(request: HttpRequest) -> str:
+    """Human-readable label for the authentication backend stored in the session."""
+    backend = request.session.get(BACKEND_SESSION_KEY, "")
+    if backend == cf_access.BACKEND_PATH:
+        return "Cloudflare Access"
+    if backend == PASSWORD_BACKEND_PATH:
+        return "Password"
+    if not backend:
+        return "Unknown"
+    return str(backend)
+
+
 def settings_page(request: HttpRequest) -> HttpResponse:
     fingerbank_key_status = "Not set"
     fingerbank_key_set = False
@@ -95,9 +111,22 @@ def settings_page(request: HttpRequest) -> HttpResponse:
             fingerbank_key_set = True
             fingerbank_key_status = f"Set ({fingerbank.mask_api_key(key)})"
 
+    raw_token = request.headers.get(cf_access.HEADER_NAME, "").strip()
+    token_info = cf_access.inspect_token(raw_token) if raw_token else None
+    cf_jwks_url = (
+        cf_access.jwks_url(settings.NETRECON_CF_ACCESS_TEAM_DOMAIN) if settings.NETRECON_CF_ACCESS_TEAM_DOMAIN else ""
+    )
+    cf_identity_url = cf_access.IDENTITY_URL if token_info is not None else ""
+
     context = {
         **admin.site.each_context(request),
         "title": "Settings",
+        "session_username": request.user.get_username(),
+        "session_email": getattr(request.user, "email", ""),
+        "session_login_method": _login_method(request),
+        "token_info": token_info,
+        "cf_jwks_url": cf_jwks_url,
+        "cf_identity_url": cf_identity_url,
         "rows": settings_rows(),
         # How this request reached Django, to check a proxy's Host and X-Forwarded-Proto headers.
         "request_url": request.build_absolute_uri("/"),
