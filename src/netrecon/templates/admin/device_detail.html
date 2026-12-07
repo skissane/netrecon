@@ -216,6 +216,65 @@
       {% endif %}
     </section>
     <section class="module dd-section">
+      <h2>Recent activity ({{ activities|length }}{% if activities_truncated %}+{% endif %})</h2>
+      {% if activities %}
+        <table class="dd-table">
+          <thead>
+            <tr>
+              <th scope="col">Source</th>
+              <th scope="col">Subject</th>
+              <th scope="col">Detail</th>
+              <th scope="col">Start</th>
+              <th scope="col">End</th>
+              <th scope="col">Duration</th>
+            </tr>
+          </thead>
+          <tbody>
+            {% for item in activities %}
+              <tr>
+                <td>
+                  <span class="dd-badge">{{ item.source_label }}</span>
+                </td>
+                <td>{{ item.subject|default:"—" }}</td>
+                <td>
+                  {% if item.detail %}
+                    <div>
+                      {{ item.detail }}
+                      {% if item.state_label %}<span class="dd-badge">{{ item.state_label }}</span>{% endif %}
+                    </div>
+                    {% if item.subtitle %}<div class="dd-quiet">{{ item.subtitle }}</div>{% endif %}
+                  {% elif item.state_label %}
+                    <span class="dd-badge">{{ item.state_label }}</span>
+                  {% else %}
+                    —
+                  {% endif %}
+                </td>
+                <td>
+                  <time data-lt-local datetime="{{ item.start_iso }}">{{ item.start|utc|date:"Y-m-d H:i" }} UTC</time>
+                </td>
+                <td>
+                  {% if item.is_ongoing %}
+                    <span class="dd-badge dd-badge-online">Ongoing</span>
+                  {% else %}
+                    <time data-lt-local datetime="{{ item.end_iso }}">{{ item.end|utc|date:"Y-m-d H:i" }} UTC</time>
+                  {% endif %}
+                </td>
+                <td>{{ item.duration_label }}</td>
+              </tr>
+            {% endfor %}
+          </tbody>
+        </table>
+        {% if activities_truncated %}
+          <p class="dd-truncated">
+            Latest {{ activity_limit }} activities shown.
+            <a href="{% url 'admin:inventory_activity_changelist' %}?device__id__exact={{ device.pk }}">All activities</a>
+          </p>
+        {% endif %}
+      {% else %}
+        <p class="dd-empty">No activity.</p>
+      {% endif %}
+    </section>
+    <section class="module dd-section">
       <h2>Latest scan runs</h2>
       {% if scan_runs %}
         <table class="dd-table">

@@ -9,7 +9,8 @@ from urllib.parse import urlencode
 from django.conf import settings
 from django.contrib import admin, messages
 from django.core.paginator import Paginator
-from django.db.models import Count, Max, Prefetch
+from django.db.models import Count, F, Max, Prefetch, Window
+from django.db.models.functions import RowNumber
 from django.http import HttpRequest, HttpResponse
 from django.shortcuts import get_object_or_404, redirect
 from django.template.response import TemplateResponse
@@ -21,6 +22,7 @@ from netrecon.collector import health
 from netrecon.core.durations import format_duration
 from netrecon.inventory.addresses import address_sort_key
 from netrecon.inventory.models import (
+    Activity,
     AddressSighting,
     CastStatus,
     CollectorHeartbeat,
@@ -46,9 +48,13 @@ _VALID_EVENT_KINDS = frozenset(kind.value for kind in Event.Kind)
 # Fact keys useful for identifying devices (especially unnamed ones), in display priority order.
 HINT_FACT_KEYS: tuple[str, ...] = ("friendly_name", "hostname", "model")
 
-# Bounds for the device detail page.
+# Bounds for the Cast history and device detail pages.
+CAST_HISTORY_PER_DEVICE = 10
+ACTIVITY_LIMIT = 50
 TIMELINE_LIMIT = 200
 MIN_BAR_WIDTH_PCT = 1.0
+
+_PLAYER_STATE_LABELS: dict[str, str] = {choice.value: str(choice.label) for choice in CastStatus.PlayerState}
 
 
 @dataclass(frozen=True)
@@ -320,17 +326,101 @@ def cast_rows(now: datetime) -> tuple[list[CastRow], int]:
     return rows, ignored_count
 
 
+@dataclass(frozen=True)
+class CastHistoryEntry:
+    app_name: str
+    title: str
+    subtitle: str
+    player_state: str
+    player_state_label: str
+    start: datetime
+    start_iso: str
+    end: datetime | None
+    end_iso: str
+    is_ongoing: bool
+    duration_label: str
+
+
+@dataclass(frozen=True)
+class CastDeviceHistory:
+    device_id: int
+    name: str
+    is_unnamed: bool
+    entries: tuple[CastHistoryEntry, ...]
+
+
+def _str_field(data: object, key: str) -> str:
+    if not isinstance(data, Mapping):
+        return ""
+    value = data.get(key)
+    return value.strip() if isinstance(value, str) else ""
+
+
+def cast_history(rows: Sequence[CastRow], now: datetime) -> list[CastDeviceHistory]:
+    """Return recent Cast play history grouped per device in the order of ``rows``."""
+    devices_in_order: list[tuple[int, str, bool]] = []
+    seen_devices: set[int] = set()
+    for row in rows:
+        if row.device_id not in seen_devices:
+            seen_devices.add(row.device_id)
+            devices_in_order.append((row.device_id, row.name, row.is_unnamed))
+    if not devices_in_order:
+        return []
+
+    activities = (
+        Activity.objects.filter(source=Activity.Source.CAST, device_id__in=seen_devices)
+        .annotate(row=Window(RowNumber(), partition_by=[F("device_id")], order_by=[F("start").desc(), F("pk").desc()]))
+        .filter(row__lte=CAST_HISTORY_PER_DEVICE)
+        .order_by("-start", "-pk")
+    )
+
+    by_device: dict[int, list[CastHistoryEntry]] = defaultdict(list)
+    for activity in activities:
+        bucket = by_device[activity.device_id]
+        app_name = _str_field(activity.data, "app_name") or activity.subject
+        player_state = _str_field(activity.data, "player_state")
+        player_state_label = _PLAYER_STATE_LABELS.get(player_state, player_state)
+        bucket.append(
+            CastHistoryEntry(
+                app_name=app_name,
+                title=_str_field(activity.data, "title"),
+                subtitle=_str_field(activity.data, "subtitle"),
+                player_state=player_state,
+                player_state_label=player_state_label,
+                start=activity.start,
+                start_iso=format_utc_iso(activity.start),
+                end=activity.end,
+                end_iso=format_utc_iso(activity.end) if activity.end is not None else "",
+                is_ongoing=activity.end is None,
+                duration_label=format_duration(activity.duration(now), whole_seconds=True),
+            )
+        )
+
+    return [
+        CastDeviceHistory(
+            device_id=device_id,
+            name=name,
+            is_unnamed=is_unnamed,
+            entries=tuple(by_device[device_id]),
+        )
+        for device_id, name, is_unnamed in devices_in_order
+        if by_device.get(device_id)
+    ]
+
+
 def cast_page(request: HttpRequest) -> HttpResponse:
     now = timezone.now()
     heartbeat_row = CollectorHeartbeat.objects.filter(pk=1).first()
     heartbeat = health.check_heartbeat(heartbeat_row, now)
     rows, ignored_count = cast_rows(now)
+    history = cast_history(rows, now)
     active_count = sum(1 for row in rows if row.is_active)
     unreachable_count = sum(1 for row in rows if not row.reachable)
     context = {
         **admin.site.each_context(request),
         "title": "Cast",
         "rows": rows,
+        "history": history,
         "device_count": len(rows),
         "active_count": active_count,
         "unreachable_count": unreachable_count,
@@ -532,6 +622,55 @@ class FactSourceGroup:
 
 
 @dataclass(frozen=True)
+class ActivityRow:
+    source: str
+    source_label: str
+    subject: str
+    title: str
+    subtitle: str
+    detail: str
+    state_label: str
+    start: datetime
+    start_iso: str
+    end: datetime | None
+    end_iso: str
+    is_ongoing: bool
+    duration_label: str
+
+
+def _activity_row(activity: Activity, now: datetime) -> ActivityRow:
+    title = _str_field(activity.data, "title")
+    subtitle = _str_field(activity.data, "subtitle")
+    state_label = ""
+    detail = ""
+    if activity.source == Activity.Source.CAST:
+        player_state = _str_field(activity.data, "player_state")
+        state_label = _PLAYER_STATE_LABELS.get(player_state, player_state)
+        detail = title
+    else:
+        app = _str_field(activity.data, "app")
+        if app and title:
+            detail = f"{app}: {title}"
+        else:
+            detail = title or app
+    return ActivityRow(
+        source=activity.source,
+        source_label=str(activity.get_source_display()),
+        subject=activity.subject,
+        title=title,
+        subtitle=subtitle,
+        detail=detail,
+        state_label=state_label,
+        start=activity.start,
+        start_iso=format_utc_iso(activity.start),
+        end=activity.end,
+        end_iso=format_utc_iso(activity.end) if activity.end is not None else "",
+        is_ongoing=activity.end is None,
+        duration_label=format_duration(activity.duration(now), whole_seconds=True),
+    )
+
+
+@dataclass(frozen=True)
 class ScanRunRow:
     id: int
     source: str
@@ -673,6 +812,10 @@ def device_detail_page(request: HttpRequest, device_id: int) -> HttpResponse:
     )
     fact_groups = group_facts_by_source(facts)
 
+    raw_activities = list(Activity.objects.filter(device=device).order_by("-start", "-pk")[: ACTIVITY_LIMIT + 1])
+    activities_truncated = len(raw_activities) > ACTIVITY_LIMIT
+    activities = tuple(_activity_row(activity, now) for activity in raw_activities[:ACTIVITY_LIMIT])
+
     # The latest run from each source that saw the device: the neighbour table
     # runs every minute and would otherwise fill the list.
     latest = (
@@ -723,6 +866,9 @@ def device_detail_page(request: HttpRequest, device_id: int) -> HttpResponse:
         "timeline": timeline,
         "timeline_limit": TIMELINE_LIMIT,
         "fact_groups": fact_groups,
+        "activities": activities,
+        "activities_truncated": activities_truncated,
+        "activity_limit": ACTIVITY_LIMIT,
         "scan_runs": scan_runs,
     }
     return TemplateResponse(request, "admin/device_detail.html", context)
