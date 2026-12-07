@@ -117,7 +117,7 @@
       {% endif %}
     </section>
     <section class="module dd-section">
-      <h2>Address sightings ({{ timeline.entries|length }})</h2>
+      <h2>Addresses ({{ timeline.entries|length }})</h2>
       {% if timeline.entries %}
         <div class="dd-timeline-header">
           <div class="dd-timeline-span">
@@ -149,7 +149,7 @@
                   –
                   <time data-lt-local
                         datetime="{{ entry.last_seen_iso }}">{{ entry.last_seen|utc|date:"Y-m-d H:i" }} UTC</time>
-                  ({{ entry.duration_label }})
+                  ({{ entry.duration_label }}{% if entry.sighting_count > 1 %}, {{ entry.sighting_count }} sightings{% endif %})
                 </div>
               </div>
               <div class="dd-timeline-track">
@@ -157,7 +157,9 @@
                      viewBox="0 0 100 10"
                      preserveAspectRatio="none"
                      aria-hidden="true">
-                  <rect class="dd-timeline-bar dd-family-{{ entry.family }}" x="{{ entry.left_pct }}" y="0" width="{{ entry.width_pct }}" height="10"></rect>
+                  {% for segment in entry.segments %}
+                    <rect class="dd-timeline-bar dd-family-{{ entry.family }}" x="{{ segment.left_pct }}" y="0" width="{{ segment.width_pct }}" height="10"></rect>
+                  {% endfor %}
                 </svg>
               </div>
             </div>
@@ -165,7 +167,7 @@
         </div>
         {% if timeline.truncated %}
           <p class="dd-truncated">
-            Latest {{ timeline_limit }} shown.
+            Latest {{ timeline_limit }} sightings shown.
             <a href="{% url 'admin:inventory_addresssighting_changelist' %}?interface__device__id__exact={{ device.pk }}">All sightings</a>
           </p>
         {% endif %}

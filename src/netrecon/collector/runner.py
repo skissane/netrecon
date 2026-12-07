@@ -499,7 +499,7 @@ def passive_job(stop: threading.Event) -> Job:
     """Capture broadcast and multicast LAN traffic continuously until ``stop`` is set."""
     flush_interval = settings.NETRECON_PASSIVE_FLUSH_INTERVAL
     report_interval = settings.NETRECON_PASSIVE_REPORT_INTERVAL
-    gap = report_interval * settings.NETRECON_GAP_INTERVALS
+    gap = settings.NETRECON_PASSIVE_GAP
 
     def run(_timeout: float) -> bool:
         interface = find_lan_interface()

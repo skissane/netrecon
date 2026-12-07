@@ -481,7 +481,15 @@ class InterfaceRow:
 
 
 @dataclass(frozen=True)
+class TimelineSegment:
+    left_pct: float
+    width_pct: float
+
+
+@dataclass(frozen=True)
 class TimelineEntry:
+    """One address on one interface, with a bar segment per sighting."""
+
     address: str
     family: int
     scope_label: str
@@ -492,8 +500,8 @@ class TimelineEntry:
     last_seen: datetime
     last_seen_iso: str
     duration_label: str
-    left_pct: float
-    width_pct: float
+    sighting_count: int
+    segments: tuple[TimelineSegment, ...]
 
 
 @dataclass(frozen=True)
@@ -562,8 +570,24 @@ def _format_duration(delta: timedelta) -> str:
     return f"{days}d {rem_hours}h" if rem_hours else f"{days}d"
 
 
+def _segment(first_seen: datetime, last_seen: datetime, span_start: datetime, total_seconds: float) -> TimelineSegment:
+    if total_seconds <= 0:
+        return TimelineSegment(left_pct=0.0, width_pct=100.0)
+    start_offset = (first_seen - span_start).total_seconds()
+    dur_seconds = max(0.0, (last_seen - first_seen).total_seconds())
+    raw_left = max(0.0, min(100.0, (start_offset / total_seconds) * 100.0))
+    raw_width = max(MIN_BAR_WIDTH_PCT, min(100.0, (dur_seconds / total_seconds) * 100.0))
+    left_pct = round(min(raw_left, 100.0 - raw_width), 3)
+    width_pct = round(min(raw_width, 100.0 - left_pct), 3)
+    return TimelineSegment(left_pct=left_pct, width_pct=width_pct)
+
+
 def build_address_timeline(sightings: Sequence[AddressSighting], *, truncated: bool = False) -> AddressTimeline:
-    """Compute timeline bar positions and labels for ``sightings``."""
+    """Compute timeline rows for ``sightings``: one per address and interface.
+
+    Rows keep the order in which their address first appears in ``sightings``,
+    and each sighting becomes one bar segment of its row.
+    """
     if not sightings:
         return AddressTimeline(
             entries=(),
@@ -578,34 +602,31 @@ def build_address_timeline(sightings: Sequence[AddressSighting], *, truncated: b
     span_end = max(s.last_seen for s in sightings)
     total_seconds = (span_end - span_start).total_seconds()
 
-    entries: list[TimelineEntry] = []
+    groups: dict[tuple[int, str], list[AddressSighting]] = {}
     for sighting in sightings:
-        duration = sighting.last_seen - sighting.first_seen
-        if total_seconds <= 0:
-            left_pct = 0.0
-            width_pct = 100.0
-        else:
-            start_offset = (sighting.first_seen - span_start).total_seconds()
-            dur_seconds = max(0.0, duration.total_seconds())
-            raw_left = max(0.0, min(100.0, (start_offset / total_seconds) * 100.0))
-            raw_width = max(MIN_BAR_WIDTH_PCT, min(100.0, (dur_seconds / total_seconds) * 100.0))
-            left_pct = round(min(raw_left, 100.0 - raw_width), 3)
-            width_pct = round(min(raw_width, 100.0 - left_pct), 3)
+        groups.setdefault((sighting.interface_id, sighting.address), []).append(sighting)
 
+    entries: list[TimelineEntry] = []
+    for group in groups.values():
+        group.sort(key=lambda s: s.first_seen)
+        first = group[0]
+        first_seen = first.first_seen
+        last_seen = max(s.last_seen for s in group)
+        seen_for = sum((s.last_seen - s.first_seen for s in group), timedelta(0))
         entries.append(
             TimelineEntry(
-                address=sighting.address,
-                family=sighting.family,
-                scope_label=str(sighting.get_scope_display()),
-                mac=sighting.interface.mac,
-                sources=tuple(str(source) for source in sighting.sources),
-                first_seen=sighting.first_seen,
-                first_seen_iso=format_utc_iso(sighting.first_seen),
-                last_seen=sighting.last_seen,
-                last_seen_iso=format_utc_iso(sighting.last_seen),
-                duration_label=_format_duration(duration),
-                left_pct=left_pct,
-                width_pct=width_pct,
+                address=first.address,
+                family=first.family,
+                scope_label=str(first.get_scope_display()),
+                mac=first.interface.mac,
+                sources=tuple(sorted({str(source) for s in group for source in s.sources})),
+                first_seen=first_seen,
+                first_seen_iso=format_utc_iso(first_seen),
+                last_seen=last_seen,
+                last_seen_iso=format_utc_iso(last_seen),
+                duration_label=_format_duration(seen_for),
+                sighting_count=len(group),
+                segments=tuple(_segment(s.first_seen, s.last_seen, span_start, total_seconds) for s in group),
             )
         )
 
