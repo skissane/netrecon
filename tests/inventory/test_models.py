@@ -1,6 +1,8 @@
+import importlib
 from datetime import UTC, datetime, timedelta
 
 import pytest
+from django.apps import apps
 from django.contrib.auth.models import User
 from django.db import IntegrityError
 from django.test import Client
@@ -159,6 +161,18 @@ def test_activity_source_key_uniqueness(interface: Interface) -> None:
             start=T0 + timedelta(minutes=1),
             source_key="evt-1",
         )
+
+
+def test_migration_sets_status_of_handled_requests() -> None:
+    migration = importlib.import_module("netrecon.inventory.migrations.0008_scan_request_on_demand")
+    triggered = ScanRequest.objects.create(
+        source="neigh", created=T0, handled=T0, outcome=ScanRequest.Outcome.TRIGGERED
+    )
+    ignored = ScanRequest.objects.create(source="neigh", created=T0, handled=T0, outcome=ScanRequest.Outcome.IGNORED)
+    pending = ScanRequest.objects.create(source="neigh", created=T0)
+    migration.set_handled_status(apps, None)
+    statuses = [ScanRequest.objects.get(pk=r.pk).status for r in (triggered, ignored, pending)]
+    assert statuses == [ScanRequest.Status.OK, ScanRequest.Status.IGNORED, ScanRequest.Status.PENDING]
 
 
 def test_scan_run_duration() -> None:

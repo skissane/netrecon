@@ -997,7 +997,7 @@ def test_device_scan_button_and_post_queues_request(admin_client: Client, settin
     content = response.content.decode()
     assert "Scan this device" in content
     assert '<select name="target"' in content
-    assert 'http-equiv="refresh"' not in content
+    assert "hx-get" not in content
 
     # GET is not allowed on the scan endpoint.
     assert admin_client.get(scan_url).status_code == 405
@@ -1022,9 +1022,19 @@ def test_device_scan_button_and_post_queues_request(admin_client: Client, settin
     active_resp = admin_client.get(detail_url)
     assert active_resp.context["has_active_nmap_scan"] is True
     active_html = active_resp.content.decode()
-    assert 'http-equiv="refresh" content="5"' in active_html
+    scans_url = reverse("device_scans", args=[iface.device.pk])
+    assert f'hx-get="{scans_url}"' in active_html
+    assert 'hx-trigger="every 5s' in active_html
     assert "On-demand nmap scans" in active_html
     assert "Pending" in active_html
+
+    # The polled table, while the scan is still going.
+    partial = admin_client.get(scans_url, headers={"HX-Request": "true"})
+    assert partial.status_code == 200
+    partial_html = partial.content.decode()
+    assert f'hx-get="{scans_url}"' in partial_html
+    assert "Pending" in partial_html
+    assert "<html" not in partial_html
 
     # Once finished with a ScanRun, auto-refresh stops and the result + ScanRun link are shown.
     run = ScanRun.objects.create(
@@ -1044,9 +1054,14 @@ def test_device_scan_button_and_post_queues_request(admin_client: Client, settin
     done_resp = admin_client.get(detail_url)
     assert done_resp.context["has_active_nmap_scan"] is False
     done_html = done_resp.content.decode()
-    assert 'http-equiv="refresh"' not in done_html
+    assert "hx-get" not in done_html
     assert "1 open port (22/tcp); OS: Linux 5.4 (96%)" in done_html
     assert reverse("admin:inventory_scanrun_change", args=[run.pk]) in done_html
+
+    # Once nothing is queued or running, the poll reloads the whole page.
+    done_partial = admin_client.get(scans_url, headers={"HX-Request": "true"})
+    assert done_partial.status_code == 204
+    assert done_partial["HX-Refresh"] == "true"
 
 
 def test_device_scan_rejects_invalid_target_host_and_down_collector(admin_client: Client, settings: Settings) -> None:
@@ -1301,3 +1316,32 @@ def test_cast_page_history_is_per_device(admin_client: Client, monkeypatch: pyte
     entries = {group.device_id: group.entries for group in response.context["history"]}
     assert len(entries[busy.device.pk]) == 2
     assert [entry.app_name for entry in entries[quiet.device.pk]] == ["Netflix"]
+
+
+def test_device_scan_offers_only_recent_addresses(admin_client: Client, settings: Settings) -> None:
+    settings.NETRECON_LAN_SUBNETS = [ipaddress.ip_network("192.0.2.0/24"), ipaddress.ip_network("2001:db8::/64")]
+    now = timezone.now()
+    CollectorHeartbeat.objects.create(pk=1, last_alive=now)
+    iface = make_interface("02:00:5e:00:00:15", first_seen=now - timedelta(days=2), last_seen=now)
+    make_sighting(iface, "2001:db8::15", first_seen=now - timedelta(days=2))
+
+    detail_url = reverse("device_detail", args=[iface.device.pk])
+    response = admin_client.get(detail_url)
+    assert response.context["nmap_targets"] == []
+    assert response.context["can_scan_device"] is False
+    assert "No recent LAN address" in response.content.decode()
+
+    admin_client.post(reverse("device_scan", args=[iface.device.pk]), {"target": "2001:db8::15"})
+    assert not ScanRequest.objects.exists()
+
+    make_sighting(iface, "192.0.2.15", first_seen=now)
+    response = admin_client.get(detail_url)
+    assert [t.address for t in response.context["nmap_targets"]] == ["192.0.2.15"]
+
+
+def test_device_scans_poll_requires_login(client: Client) -> None:
+    iface = make_interface("02:00:5e:00:00:16")
+    url = reverse("device_scans", args=[iface.device.pk])
+    response = client.get(url, headers={"HX-Request": "true"})
+    assert response.status_code == 204
+    assert response["HX-Redirect"].startswith("/admin/login/")

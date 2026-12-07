@@ -1469,7 +1469,9 @@ def test_poll_scan_requests_triggers_deduplicates_and_ignores() -> None:
         req.refresh_from_db()
 
     assert req_idle_1.handled is not None and req_idle_1.outcome == ScanRequest.Outcome.TRIGGERED
+    assert req_idle_1.status == ScanRequest.Status.OK
     assert req_idle_2.handled is not None and req_idle_2.outcome == ScanRequest.Outcome.IGNORED
+    assert req_idle_2.status == ScanRequest.Status.IGNORED
     # busy started after req_busy, so that run serves it; req_busy_late waits for the next run.
     assert req_busy.handled is not None and req_busy.outcome == ScanRequest.Outcome.TRIGGERED
     req_busy_late.refresh_from_db()
@@ -1478,6 +1480,7 @@ def test_poll_scan_requests_triggers_deduplicates_and_ignores() -> None:
     assert req_unknown.handled is not None and req_unknown.outcome == ScanRequest.Outcome.IGNORED
     # Targeted request (reserved for #32) is left untouched.
     assert req_targeted.handled is None and req_targeted.outcome == ""
+    assert req_targeted.status == ScanRequest.Status.PENDING
 
     # Next step runs idle immediately.
     sched.step()
@@ -1520,6 +1523,7 @@ def test_drop_stale_scan_requests_ignores_only_pending_whole_source_requests() -
     stale.refresh_from_db()
     targeted.refresh_from_db()
     assert stale.handled is not None and stale.outcome == ScanRequest.Outcome.IGNORED
+    assert stale.status == ScanRequest.Status.IGNORED
     assert targeted.handled is None
 
 
@@ -1641,8 +1645,24 @@ def test_nmap_job_rejects_invalid_target_without_scan_run() -> None:
     req.refresh_from_db()
     assert req.status == ScanRequest.Status.FAILED
     assert req.scan_run is None
-    assert "outside configured LAN subnets" in req.result_summary
+    assert "outside LAN subnets" in req.result_summary
     assert not ScanRun.objects.exists()
+
+
+@pytest.mark.django_db
+@pytest.mark.usefixtures("lan_found")
+def test_nmap_job_fails_request_on_unexpected_error(monkeypatch: pytest.MonkeyPatch) -> None:
+    req = ScanRequest.objects.create(source=nmap.SOURCE, target="192.0.2.20", created=timezone.now())
+
+    def boom() -> None:
+        raise RuntimeError("database is locked")
+
+    monkeypatch.setattr(runner, "find_lan_interface", boom)
+    assert runner.nmap_job().run(120) is True
+    req.refresh_from_db()
+    assert req.status == ScanRequest.Status.FAILED
+    assert req.finished is not None
+    assert req.result_summary == "database is locked"
 
 
 @pytest.mark.django_db

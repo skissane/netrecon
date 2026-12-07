@@ -72,17 +72,17 @@ def validate_target(
     """
     cleaned = raw_target.strip()
     if not cleaned or "%" in cleaned:
-        raise ValueError(f"Invalid target IP address: {raw_target!r}")
+        raise ValueError(f"invalid address: {raw_target!r}")
     try:
         address = ipaddress.ip_address(cleaned)
     except ValueError as exc:
-        raise ValueError(f"Invalid target IP address: {raw_target!r}") from exc
+        raise ValueError(f"invalid address: {raw_target!r}") from exc
     if address.is_loopback or address.is_multicast or address.is_unspecified:
-        raise ValueError(f"Target IP address is not scannable: {address}")
+        raise ValueError(f"not scannable: {address}")
     if address in host_ips:
-        raise ValueError(f"Cannot scan this machine's own IP address: {address}")
+        raise ValueError(f"this machine: {address}")
     if not (address.is_link_local or any(address in network for network in allowed_networks)):
-        raise ValueError(f"Target IP address is outside configured LAN subnets: {address}")
+        raise ValueError(f"outside LAN subnets: {address}")
     return address
 
 
@@ -96,7 +96,7 @@ def run(
     """Run ``nmap`` against ``target`` on ``interface`` and return its XML output."""
     profile_args = PROFILE_ARGS.get(profile)
     if profile_args is None:
-        raise ValueError(f"Unknown nmap profile: {profile!r}")
+        raise ValueError(f"unknown profile: {profile!r}")
     host_timeout = max(10, int(timeout) - 10)
     args = [
         "nmap",
@@ -166,7 +166,7 @@ def _port_sort_key(port_label: str) -> tuple[int, str]:
 
 def _format_summary(host_up: bool, open_ports: Sequence[str], top_os: str) -> str:
     if not host_up:
-        return "Host appears down"
+        return "host down"
     parts: list[str] = []
     if open_ports:
         count = len(open_ports)
@@ -176,7 +176,7 @@ def _format_summary(host_up: bool, open_ports: Sequence[str], top_os: str) -> st
             shown = f"{shown}, ..."
         parts.append(f"{count} open {noun} ({shown})")
     else:
-        parts.append("No open ports found")
+        parts.append("no open ports")
     if top_os:
         parts.append(f"OS: {top_os}")
     return "; ".join(parts)
@@ -196,7 +196,7 @@ def parse(
     """
     root = xmlfetch.parse_xml(xml_text, max_bytes=MAX_XML_BYTES, allow_empty_doctype=True)
     if root is None or xmlfetch.local_name(root.tag) != "nmaprun":
-        raise ValueError("Invalid or empty nmap XML output.")
+        raise ValueError("invalid nmap XML")
 
     observations: list[Observation] = []
     any_host_up = False

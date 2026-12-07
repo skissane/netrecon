@@ -83,7 +83,7 @@ def test_run_builds_ipv4_and_ipv6_commands(monkeypatch: pytest.MonkeyPatch) -> N
 
 
 def test_run_rejects_unknown_profile() -> None:
-    with pytest.raises(ValueError, match="Unknown nmap profile"):
+    with pytest.raises(ValueError, match="unknown profile"):
         nmap.run("eth1", ipaddress.IPv4Address("192.0.2.20"), profile="bogus")
 
 
@@ -137,7 +137,7 @@ def test_parse_ipv6_uses_fallback_or_known_mac(caplog: pytest.LogCaptureFixture)
 def test_parse_host_up_with_no_open_ports() -> None:
     result = nmap.parse(read_fixture("nmap_no_ports.xml"), SEEN)
     assert result.host_up is True
-    assert result.summary == "No open ports found"
+    assert result.summary == "no open ports"
     assert len(result.observations) == 1
     assert result.observations[0].mac == "02:00:5e:00:00:40"
     assert result.observations[0].facts == ()
@@ -146,7 +146,7 @@ def test_parse_host_up_with_no_open_ports() -> None:
 def test_parse_host_down() -> None:
     result = nmap.parse(read_fixture("nmap_down.xml"), SEEN)
     assert result.host_up is False
-    assert result.summary == "Host appears down"
+    assert result.summary == "host down"
     assert result.observations == ()
 
 
@@ -161,5 +161,5 @@ def test_parse_host_down() -> None:
     ],
 )
 def test_parse_rejects_malformed_or_invalid_xml(bad_xml: str) -> None:
-    with pytest.raises(ValueError, match="Invalid or empty nmap XML"):
+    with pytest.raises(ValueError, match="invalid nmap XML"):
         nmap.parse(bad_xml, SEEN)

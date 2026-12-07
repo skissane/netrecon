@@ -4,6 +4,13 @@ import django.db.models.deletion
 from django.db import migrations, models
 
 
+def set_handled_status(apps, schema_editor):
+    ScanRequest = apps.get_model("inventory", "ScanRequest")
+    handled = ScanRequest.objects.filter(handled__isnull=False)
+    handled.filter(outcome="triggered").update(status="ok")
+    handled.exclude(outcome="triggered").update(status="ignored")
+
+
 class Migration(migrations.Migration):
 
     dependencies = [
@@ -59,4 +66,5 @@ class Migration(migrations.Migration):
             model_name='scanrequest',
             index=models.Index(fields=['device', 'created'], name='inventory_s_device__9971ce_idx'),
         ),
+        migrations.RunPython(set_handled_status, migrations.RunPython.noop),
     ]

@@ -1,0 +1,45 @@
+{% load tz %}
+
+{% if nmap_requests %}
+  <section id="dd-nmap-scans"
+           class="module dd-section"
+           {% if has_active_nmap_scan %}hx-get="{% url 'device_scans' device.pk %}" hx-trigger="every {{ nmap_refresh_seconds }}s [!window.getSelection().toString()]" hx-swap="outerHTML" hx-on::send-error="if (navigator.onLine) location.reload()" hx-on::response-error="location.reload()"{% endif %}>
+    <h2>On-demand nmap scans</h2>
+    <table class="dd-table">
+      <thead>
+        <tr>
+          <th scope="col">Target</th>
+          <th scope="col">Profile</th>
+          <th scope="col">Status</th>
+          <th scope="col">Requested</th>
+          <th scope="col">Duration</th>
+          <th scope="col">Result</th>
+          <th scope="col">Raw output</th>
+        </tr>
+      </thead>
+      <tbody>
+        {% for req in nmap_requests %}
+          <tr>
+            <td class="dd-mono">{{ req.target }}</td>
+            <td>{{ req.profile_label }}</td>
+            <td>
+              <span class="dd-badge dd-status-{{ req.status }}">{{ req.status_label }}</span>
+            </td>
+            <td>
+              <time data-lt-local datetime="{{ req.created_iso }}">{{ req.created|utc|date:"Y-m-d H:i" }} UTC</time>
+            </td>
+            <td>{{ req.duration_label }}</td>
+            <td>{{ req.result_summary|default:"—" }}</td>
+            <td>
+              {% if req.scan_run_id %}
+                <a href="{% url 'admin:inventory_scanrun_change' req.scan_run_id %}">Scan run #{{ req.scan_run_id }}</a>
+              {% else %}
+                —
+              {% endif %}
+            </td>
+          </tr>
+        {% endfor %}
+      </tbody>
+    </table>
+  </section>
+{% endif %}

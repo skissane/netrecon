@@ -554,7 +554,20 @@ def process_one_nmap_request(timeout: float) -> bool:
     req.handled = now
     req.outcome = ScanRequest.Outcome.TRIGGERED
     req.save(update_fields=["status", "started", "handled", "outcome"])
+    try:
+        _run_nmap_request(req, now, timeout)
+    except Exception as e:
+        # Anything that escaped _run_nmap_request's own handling, such as a
+        # database error; without this the request would stay running.
+        logger.exception("On-demand nmap scan for %s failed", req.target)
+        ScanRequest.objects.filter(pk=req.pk, status=ScanRequest.Status.RUNNING).update(
+            status=ScanRequest.Status.FAILED, finished=timezone.now(), result_summary=str(e) or type(e).__name__
+        )
+    return True
 
+
+def _run_nmap_request(req: ScanRequest, now: datetime, timeout: float) -> None:
+    """Scan ``req``'s target and record the outcome on ``req``."""
     try:
         target = nmap.validate_target(
             req.target,
@@ -566,15 +579,15 @@ def process_one_nmap_request(timeout: float) -> bool:
         req.finished = timezone.now()
         req.result_summary = str(e)
         req.save(update_fields=["status", "finished", "result_summary"])
-        return True
+        return
 
     interface = find_lan_interface()
     if interface is None:
         req.status = ScanRequest.Status.FAILED
         req.finished = timezone.now()
-        req.result_summary = "Could not find the LAN interface"
+        req.result_summary = "no LAN interface"
         req.save(update_fields=["status", "finished", "result_summary"])
-        return True
+        return
 
     scan_run = ScanRun.objects.create(source=nmap.SOURCE, started=now)
     profile = req.profile or nmap.PROFILE_STANDARD
@@ -608,7 +621,7 @@ def process_one_nmap_request(timeout: float) -> bool:
         req.scan_run = scan_run
         req.result_summary = error_text
         req.save(update_fields=["status", "finished", "scan_run", "result_summary"])
-        return True
+        return
 
     scan_run.status = ScanRun.Status.OK
     scan_run.observation_count = result.observations
@@ -629,7 +642,6 @@ def process_one_nmap_request(timeout: float) -> bool:
     req.scan_run = scan_run
     req.result_summary = parsed.summary
     req.save(update_fields=["status", "finished", "scan_run", "result_summary"])
-    return True
 
 
 def nmap_job() -> Job:
@@ -766,15 +778,16 @@ def poll_scan_requests(scheduler: Scheduler) -> int:
         handled_sources.add(req.source)
         req.handled = now
         req.outcome = outcome
+        req.status = ScanRequest.Status.OK if outcome == ScanRequest.Outcome.TRIGGERED else ScanRequest.Status.IGNORED
         handled.append(req)
-    ScanRequest.objects.bulk_update(handled, ["handled", "outcome"])
+    ScanRequest.objects.bulk_update(handled, ["handled", "outcome", "status"])
     return len(handled)
 
 
 def drop_stale_scan_requests() -> None:
     """Ignore whole-source requests left from before the collector started."""
     ScanRequest.objects.filter(handled__isnull=True, target="").update(
-        handled=timezone.now(), outcome=ScanRequest.Outcome.IGNORED
+        handled=timezone.now(), outcome=ScanRequest.Outcome.IGNORED, status=ScanRequest.Status.IGNORED
     )
 
 
