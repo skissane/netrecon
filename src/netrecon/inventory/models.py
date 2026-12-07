@@ -389,8 +389,8 @@ class FingerbankState(models.Model):
 class CastStatus(models.Model):
     """Current playback status of a Google Cast interface, overwritten on each poll.
 
-    No viewing history is kept: titles and subtitles are cleared whenever playback
-    stops or the device becomes unreachable.
+    Titles and subtitles are cleared whenever playback stops or the device
+    becomes unreachable; viewing history is kept separately in ``Activity``.
     """
 
     class PlayerState(models.TextChoices):
@@ -435,3 +435,52 @@ class CastStatus(models.Model):
         state = self.get_player_state_display()
         app = self.app_name or "idle"
         return f"{self.interface}: {app} ({state})"
+
+
+class Activity(models.Model):
+    """An interval of activity on a device (Cast playback, ActivityWatch, etc.)."""
+
+    class Source(models.TextChoices):
+        CAST = "cast", "Cast"
+        AW = "aw", "ActivityWatch"
+
+    device = models.ForeignKey(Device, on_delete=models.CASCADE, related_name="activities")
+    source = models.CharField(max_length=20, choices=Source)
+    # Cast app name (or app_id fallback); OS user + bucket for ActivityWatch.
+    subject = models.CharField(max_length=200, blank=True, default="")
+    start = models.DateTimeField()
+    end = models.DateTimeField(null=True, blank=True)
+    data = models.JSONField(default=dict, blank=True)
+    # Optional upsert key from the source (e.g. ActivityWatch event id); NULL for Cast.
+    source_key = models.CharField(max_length=200, null=True, blank=True)
+
+    class Meta:
+        verbose_name_plural = "activities"
+        indexes = [
+            models.Index(fields=["device", "start"]),
+            models.Index(fields=["source", "subject", "start"]),
+        ]
+        constraints = [
+            models.UniqueConstraint(
+                fields=["device", "source", "subject", "source_key"],
+                condition=models.Q(source_key__isnull=False),
+                name="unique_activity_source_key",
+            )
+        ]
+
+    def duration(self, now: datetime | None = None) -> timedelta:
+        """How long the interval lasted, or elapsed time while still open."""
+        end = self.end if self.end is not None else (now or timezone.now())
+        return max(timedelta(0), end - self.start)
+
+    def duration_label(self, now: datetime | None = None) -> str:
+        """The duration for display, marked while the interval is still open."""
+        label = format_duration(self.duration(now), whole_seconds=True)
+        if self.end is None:
+            return f"{label} (ongoing)"
+        return label
+
+    @override
+    def __str__(self) -> str:
+        subject = f" {self.subject}" if self.subject else ""
+        return f"{self.device} [{self.source}]{subject} at {self.start:%Y-%m-%d %H:%M:%S}"

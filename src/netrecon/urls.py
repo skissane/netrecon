@@ -11,6 +11,7 @@ from netrecon.inventory.views import (
     cast_page,
     device_detail_page,
     events_page,
+    htmx_admin_view,
     now_page,
     request_device_scan,
 )
@@ -19,7 +20,7 @@ urlpatterns = [
     # The "Now" page is the home page. Temporary (302) redirect to /admin/now/.
     path("", RedirectView.as_view(pattern_name="now"), name="root"),
     # Ahead of the admin's own URLs, which would take them for an app's.
-    path("admin/now/", admin.site.admin_view(now_page), name="now"),
+    path("admin/now/", htmx_admin_view(now_page), name="now"),
     path("admin/cast/", admin.site.admin_view(cast_page), name="cast"),
     path("admin/events/", admin.site.admin_view(events_page), name="events"),
     path(

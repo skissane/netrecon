@@ -1,9 +1,11 @@
 import ipaddress
 from datetime import UTC, datetime, timedelta
+from pathlib import Path
 from unittest.mock import patch
 
 import pytest
 from django.contrib.auth.models import User
+from django.contrib.staticfiles import finders
 from django.test import Client
 from django.urls import reverse
 from django.utils import timezone
@@ -13,6 +15,7 @@ from pytest_django.fixtures import Settings
 from netrecon.inventory import views as inventory_views
 from netrecon.inventory.models import (
     HEARTBEAT_MAX_AGE,
+    Activity,
     CastStatus,
     CollectorHeartbeat,
     Device,
@@ -29,7 +32,7 @@ from netrecon.inventory.views import (
     group_devices,
     group_facts_by_source,
 )
-from tests.inventory.factories import T0, make_fact, make_interface, make_sighting
+from tests.inventory.factories import T0, make_activity, make_fact, make_interface, make_sighting
 
 pytestmark = pytest.mark.django_db
 
@@ -103,6 +106,12 @@ def test_now_page_requires_login(client: Client) -> None:
     assert response["Location"] == "/admin/login/?next=/admin/now/"
 
 
+def test_now_page_htmx_requires_login_redirects_full_window(client: Client) -> None:
+    response = client.get("/admin/now/", {"group": "category"}, headers={"HX-Request": "true"})
+    assert response.status_code == 204
+    assert response["HX-Redirect"] == "/admin/login/?next=/admin/now/%3Fgroup%3Dcategory"
+
+
 def test_now_link_in_admin_top_bar(admin_client: Client) -> None:
     assert 'href="/admin/now/"' in admin_client.get("/admin/").content.decode()
     assert 'href="/admin/now/"' in admin_client.get("/admin/now/").content.decode()
@@ -111,8 +120,17 @@ def test_now_link_in_admin_top_bar(admin_client: Client) -> None:
 def test_now_page_empty_state_and_chrome(admin_client: Client) -> None:
     response = admin_client.get("/admin/now/")
     assert response.status_code == 200
+    assert "HX-Request" in response["Vary"]
     content = response.content.decode()
-    assert '<meta http-equiv="refresh" content="60">' in content
+    assert '<meta http-equiv="refresh"' not in content
+    assert "core/vendor/htmx.min.js" in content
+    assert "unpkg.com" not in content
+    assert "jsdelivr.net" not in content
+    assert 'hx-get="/admin/now/?group=owner"' in content
+    assert 'hx-trigger="every 60s [!window.getSelection().toString()]"' in content
+    assert 'hx-swap="innerHTML"' in content
+    assert 'hx-on::send-error="if (navigator.onLine) location.reload()"' in content
+    assert 'hx-on::response-error="location.reload()"' in content
     assert "core/local_times.js" in content
     assert "data-lt-local-only" in content
     assert "data-lt-time-zone" in content
@@ -120,6 +138,14 @@ def test_now_page_empty_state_and_chrome(admin_client: Client) -> None:
     assert "No devices online" in content
     assert "Collector: not started yet." in content
     assert "unacknowledged event" not in content
+
+
+def test_vendored_htmx_static_file_exists() -> None:
+    found = finders.find("core/vendor/htmx.min.js")
+    assert isinstance(found, str)
+    path = Path(found)
+    assert path.is_file()
+    assert path.stat().st_size > 0
 
 
 def test_now_page_filters_online_ignored_and_old_sightings(admin_client: Client) -> None:
@@ -170,12 +196,28 @@ def test_now_page_grouping_modes_and_fallback(admin_client: Client) -> None:
 
     # Group by category.
     cat_content = admin_client.get("/admin/now/", {"group": "category"}).content.decode()
+    assert 'hx-get="/admin/now/?group=category"' in cat_content
     assert cat_content.index("Unnamed (1)") < cat_content.index("computer (1)") < cat_content.index("Uncategorised (1)")
 
-    # Invalid group falls back to owner.
+    # htmx partial preserves category grouping.
+    cat_partial = admin_client.get("/admin/now/", {"group": "category"}, headers={"HX-Request": "true"})
+    assert cat_partial.status_code == 200
+    cat_partial_content = cat_partial.content.decode()
+    assert (
+        cat_partial_content.index("Unnamed (1)")
+        < cat_partial_content.index("computer (1)")
+        < cat_partial_content.index("Uncategorised (1)")
+    )
+
+    # Invalid group falls back to owner for full and partial responses.
     fallback_response = admin_client.get("/admin/now/", {"group": "bogus"})
     assert fallback_response.status_code == 200
     assert fallback_response.context["group_by"] == "owner"
+    assert 'hx-get="/admin/now/?group=owner"' in fallback_response.content.decode()
+
+    fallback_partial = admin_client.get("/admin/now/", {"group": "bogus"}, headers={"HX-Request": "true"})
+    assert fallback_partial.status_code == 200
+    assert fallback_partial.context["group_by"] == "owner"
 
 
 def test_now_page_events_and_heartbeat_banners(admin_client: Client) -> None:
@@ -205,7 +247,31 @@ def test_now_page_events_and_heartbeat_banners(admin_client: Client) -> None:
 
 def test_now_page_refreshes_as_often_as_the_neighbour_table(admin_client: Client, settings: Settings) -> None:
     settings.NETRECON_NEIGH_INTERVAL = timedelta(seconds=30)
-    assert '<meta http-equiv="refresh" content="30">' in admin_client.get("/admin/now/").content.decode()
+    content = admin_client.get("/admin/now/").content.decode()
+    assert '<meta http-equiv="refresh"' not in content
+    assert 'hx-trigger="every 30s [' in content
+
+
+def test_now_page_htmx_partial_response(admin_client: Client) -> None:
+    now = timezone.now()
+    CollectorHeartbeat.objects.create(pk=1, last_alive=now - timedelta(seconds=10))
+    Event.objects.create(kind=Event.Kind.NEW_INTERFACE, created=now, acknowledged=False)
+    iface = make_interface("02:00:5e:00:00:01", first_seen=now, last_seen=now)
+    Device.objects.filter(pk=iface.device.pk).update(friendly_name="Printer", owner="Alice")
+
+    response = admin_client.get("/admin/now/", headers={"HX-Request": "true"})
+    assert response.status_code == 200
+    assert "HX-Request" in response["Vary"]
+    content = response.content.decode()
+    assert "<!DOCTYPE" not in content
+    assert "<html" not in content
+    assert "breadcrumbs" not in content
+    assert "htmx.min.js" not in content
+    assert "1 unacknowledged event" in content
+    assert "Collector: last heartbeat 10s ago." in content
+    assert "1 device online" in content
+    assert "Printer" in content
+    assert "data-lt-local" in content
 
 
 def test_now_page_fallback_times_are_utc(admin_client: Client, settings: Settings) -> None:
@@ -224,11 +290,12 @@ def test_now_page_escapes_untrusted_text(admin_client: Client) -> None:
     Device.objects.filter(pk=iface.device.pk).update(friendly_name="<script>bad</script>", owner="<b>Owner</b>")
     make_fact(iface, "mdns", "hostname", "<img src=x>.local", first_seen=now)
 
-    content = admin_client.get("/admin/now/").content.decode()
-    assert "<script>bad</script>" not in content
-    assert "&lt;script&gt;bad&lt;/script&gt;" in content
-    assert "&lt;b&gt;Owner&lt;/b&gt;" in content
-    assert "&lt;img src=x&gt;.local" in content
+    for headers in ({}, {"HX-Request": "true"}):
+        content = admin_client.get("/admin/now/", headers=headers).content.decode()
+        assert "<script>bad</script>" not in content
+        assert "&lt;script&gt;bad&lt;/script&gt;" in content
+        assert "&lt;b&gt;Owner&lt;/b&gt;" in content
+        assert "&lt;img src=x&gt;.local" in content
 
 
 def test_now_page_bounded_queries(admin_client: Client, django_assert_num_queries: DjangoAssertNumQueries) -> None:
@@ -245,6 +312,10 @@ def test_now_page_bounded_queries(admin_client: Client, django_assert_num_querie
     with django_assert_num_queries(9):
         response = admin_client.get("/admin/now/")
     assert response.status_code == 200
+
+    with django_assert_num_queries(9):
+        partial = admin_client.get("/admin/now/", headers={"HX-Request": "true"})
+    assert partial.status_code == 200
 
 
 def test_events_page_requires_login(client: Client) -> None:
@@ -524,6 +595,7 @@ def test_device_detail_empty_state(admin_client: Client) -> None:
     assert "No interfaces." in content
     assert "No address sightings." in content
     assert "No facts." in content
+    assert "No activity." in content
     assert "No scan runs." in content
     assert f'href="{reverse("admin:inventory_device_change", args=[device.pk])}"' in content
 
@@ -663,10 +735,17 @@ def test_device_detail_bounded_queries(admin_client: Client, django_assert_num_q
         make_fact(iface, "mdns", "hostname", f"r-{i}.local", first_seen=now)
         run = ScanRun.objects.create(source="neigh", started=now, finished=now, status=ScanRun.Status.OK)
         run.interfaces.add(iface)
+        make_activity(
+            device,
+            subject="YouTube",
+            start=now - timedelta(minutes=i * 10),
+            end=now - timedelta(minutes=i * 10 - 5),
+            data={"app_name": "YouTube", "title": f"Clip {i}", "player_state": "PLAYING"},
+        )
 
     # Constant query count: session/user (2) + device + interfaces + sightings
-    # + facts + scan runs + heartbeat + nmap requests.
-    with django_assert_num_queries(9):
+    # + facts + activities + scan runs + heartbeat + nmap requests.
+    with django_assert_num_queries(10):
         response = admin_client.get(reverse("device_detail", args=[device.pk]))
     assert response.status_code == 200
 
@@ -833,8 +912,8 @@ def test_cast_page_ordering_rendering_fallback_and_ignored(
         last_reachable_at=now,
     )
 
-    # Session + user + heartbeat + statuses + prefetched facts + ignored count = 6 queries.
-    with django_assert_num_queries(6):
+    # Session + user + heartbeat + statuses + prefetched facts + ignored count + cast history = 7 queries.
+    with django_assert_num_queries(7):
         response = admin_client.get("/admin/cast/")
 
     assert response.status_code == 200
@@ -1016,3 +1095,209 @@ def test_device_scan_rejects_invalid_target_host_and_down_collector(admin_client
     ok_resp = admin_client.post(scan_url, {})
     assert ok_resp.status_code == 302
     assert ScanRequest.objects.filter(source="nmap", target="192.0.2.20").count() == 1
+
+
+def test_cast_page_play_history(
+    admin_client: Client,
+    monkeypatch: pytest.MonkeyPatch,
+    settings: Settings,
+) -> None:
+    settings.TIME_ZONE = "Australia/Sydney"
+    monkeypatch.setattr(inventory_views, "CAST_HISTORY_PER_DEVICE", 2)
+    now = datetime(2026, 1, 1, 13, 0, tzinfo=UTC)
+    monkeypatch.setattr(timezone, "now", lambda: now)
+
+    tv_iface = make_interface("02:00:5e:00:00:81", first_seen=now, last_seen=now)
+    Device.objects.filter(pk=tv_iface.device.pk).update(friendly_name="Living Room TV")
+    CastStatus.objects.create(
+        interface=tv_iface,
+        reachable=True,
+        app_id="233637DE",
+        app_name="YouTube",
+        player_state=CastStatus.PlayerState.PLAYING,
+        title="Current Video",
+        polled_at=now,
+        last_reachable_at=now,
+    )
+    # Three intervals for TV: only the latest 2 should be shown (cap = 2).
+    make_activity(
+        tv_iface.device,
+        subject="OldApp",
+        start=now - timedelta(hours=3),
+        end=now - timedelta(hours=2, minutes=40),
+        data={"app_name": "OldApp", "title": "Truncated Old Title", "player_state": "PLAYING"},
+    )
+    make_activity(
+        tv_iface.device,
+        subject="Netflix",
+        start=now - timedelta(hours=1),
+        end=now - timedelta(minutes=30),
+        data={
+            "app_name": "Netflix",
+            "title": "Previous Episode",
+            "subtitle": "Series S01E01",
+            "player_state": "PLAYING",
+        },
+    )
+    make_activity(
+        tv_iface.device,
+        subject="<script>app</script>",
+        start=now - timedelta(minutes=10),
+        end=None,
+        data={
+            "app_name": "<script>app</script>",
+            "title": "<b>Current</b>",
+            "subtitle": "<i>Sub</i>",
+            "player_state": "PLAYING",
+        },
+    )
+    # Non-Cast activity on the same device must not appear on the Cast page.
+    make_activity(
+        tv_iface.device,
+        source=Activity.Source.AW,
+        subject="alice:aw-watcher-window",
+        start=now - timedelta(minutes=5),
+        end=now,
+        data={"app": "Firefox", "title": "AW Only Title"},
+    )
+
+    # Ignored device's history must not appear.
+    ignored_iface = make_interface("02:00:5e:00:00:82", first_seen=now, last_seen=now)
+    Device.objects.filter(pk=ignored_iface.device.pk).update(friendly_name="Ignored TV", ignored=True)
+    CastStatus.objects.create(
+        interface=ignored_iface,
+        reachable=True,
+        app_id="233637DE",
+        app_name="YouTube",
+        player_state=CastStatus.PlayerState.IDLE,
+        polled_at=now,
+        last_reachable_at=now,
+    )
+    make_activity(
+        ignored_iface.device,
+        subject="YouTube",
+        start=now - timedelta(minutes=20),
+        end=now - timedelta(minutes=15),
+        data={"app_name": "YouTube", "title": "Ignored History Title", "player_state": "PLAYING"},
+    )
+
+    response = admin_client.get("/admin/cast/")
+    assert response.status_code == 200
+    history = response.context["history"]
+    assert len(history) == 1
+    assert history[0].name == "Living Room TV"
+    assert len(history[0].entries) == 2
+    assert history[0].entries[0].is_ongoing
+    assert history[0].entries[0].duration_label == "10m"
+    assert history[0].entries[1].duration_label == "30m"
+
+    content = response.content.decode()
+    assert "Recent play history" in content
+    assert "Previous Episode" in content
+    assert "Series S01E01" in content
+    assert "Ongoing" in content
+    assert ">2026-01-01 12:00 UTC</time>" in content
+    assert ">2026-01-01 12:50 UTC</time>" in content
+    assert "Truncated Old Title" not in content
+    assert "AW Only Title" not in content
+    assert "Ignored History Title" not in content
+    assert "<script>app</script>" not in content
+    assert "&lt;script&gt;app&lt;/script&gt;" in content
+    assert "&lt;b&gt;Current&lt;/b&gt;" in content
+    assert "&lt;i&gt;Sub&lt;/i&gt;" in content
+
+
+def test_device_detail_recent_activity_truncation_and_escaping(
+    admin_client: Client,
+    monkeypatch: pytest.MonkeyPatch,
+    settings: Settings,
+) -> None:
+    settings.TIME_ZONE = "Australia/Sydney"
+    monkeypatch.setattr(inventory_views, "ACTIVITY_LIMIT", 2)
+    now = datetime(2026, 1, 1, 13, 0, tzinfo=UTC)
+    monkeypatch.setattr(timezone, "now", lambda: now)
+
+    iface = make_interface("02:00:5e:00:00:83", first_seen=now, last_seen=now)
+    device = iface.device
+
+    make_activity(
+        device,
+        source=Activity.Source.CAST,
+        subject="OldApp",
+        start=now - timedelta(hours=3),
+        end=now - timedelta(hours=2),
+        data={"app_name": "OldApp", "title": "Dropped Old Activity", "player_state": "PLAYING"},
+    )
+    make_activity(
+        device,
+        source=Activity.Source.AW,
+        subject="alice:aw-watcher-window",
+        start=now - timedelta(minutes=30),
+        end=now - timedelta(minutes=15),
+        data={"app": "Editor", "title": "main.py"},
+    )
+    make_activity(
+        device,
+        source=Activity.Source.CAST,
+        subject="<script>subj</script>",
+        start=now - timedelta(minutes=5),
+        end=None,
+        data={
+            "app_name": "YouTube",
+            "title": "<img src=x>",
+            "subtitle": "<b>Sub</b>",
+            "player_state": "PAUSED",
+        },
+    )
+
+    response = admin_client.get(reverse("device_detail", args=[device.pk]))
+    assert response.status_code == 200
+    assert response.context["activities_truncated"] is True
+    assert len(response.context["activities"]) == 2
+
+    content = response.content.decode()
+    assert "Recent activity (2+)" in content
+    assert "ActivityWatch" in content
+    assert "alice:aw-watcher-window" in content
+    assert "Editor: main.py" in content
+    assert "Ongoing" in content
+    assert "Paused" in content
+    assert ">2026-01-01 12:30 UTC</time>" in content
+    assert ">2026-01-01 12:45 UTC</time>" in content
+    assert ">2026-01-01 12:55 UTC</time>" in content
+    assert "Latest 2 activities shown." in content
+    assert f"{reverse('admin:inventory_activity_changelist')}?device__id__exact={device.pk}" in content
+    assert "Dropped Old Activity" not in content
+    assert "<script>subj</script>" not in content
+    assert "<img src=x>" not in content
+    assert "&lt;script&gt;subj&lt;/script&gt;" in content
+    assert "&lt;img src=x&gt;" in content
+    assert "&lt;b&gt;Sub&lt;/b&gt;" in content
+
+
+def test_cast_page_history_is_per_device(admin_client: Client, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(inventory_views, "CAST_HISTORY_PER_DEVICE", 2)
+    now = datetime(2026, 1, 1, 13, 0, tzinfo=UTC)
+    monkeypatch.setattr(timezone, "now", lambda: now)
+
+    busy = make_interface("02:00:5e:00:00:91", first_seen=now, last_seen=now)
+    quiet = make_interface("02:00:5e:00:00:92", first_seen=now, last_seen=now)
+    for iface in (busy, quiet):
+        CastStatus.objects.create(interface=iface, reachable=True, polled_at=now, last_reachable_at=now)
+    Activity.objects.bulk_create(
+        Activity(
+            device=busy.device,
+            source=Activity.Source.CAST,
+            subject="YouTube",
+            start=now - timedelta(minutes=i + 1),
+            end=now - timedelta(minutes=i),
+        )
+        for i in range(300)
+    )
+    make_activity(quiet.device, subject="Netflix", start=now - timedelta(days=1), end=now - timedelta(hours=23))
+
+    response = admin_client.get("/admin/cast/")
+    assert response.status_code == 200
+    entries = {group.device_id: group.entries for group in response.context["history"]}
+    assert len(entries[busy.device.pk]) == 2
+    assert [entry.app_name for entry in entries[quiet.device.pk]] == ["Netflix"]

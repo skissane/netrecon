@@ -16,7 +16,7 @@ from django.db import transaction
 from django.db.models import Max, Min, Q
 from django.utils import timezone
 
-from netrecon.inventory.models import Device, Event, Fact, Interface, ScanRequest
+from netrecon.inventory.models import Activity, Device, Event, Fact, Interface, ScanRequest
 
 _IGNORED_HOSTNAMES = frozenset({"localhost"})
 _HOSTKEY_PRIORITY: dict[str, int] = {
@@ -33,6 +33,7 @@ class MergeResult:
     merged_device_ids: tuple[int, ...]
     moved_macs: tuple[str, ...]
     moved_events: int
+    moved_activities: int = 0
 
 
 @dataclasses.dataclass(frozen=True)
@@ -125,6 +126,7 @@ def merge_devices(
 
         Interface.objects.filter(device_id__in=source_ids).update(device=target_obj)
         moved_events = Event.objects.filter(device_id__in=source_ids).update(device=target_obj)
+        moved_activities = Activity.objects.filter(device_id__in=source_ids).update(device=target_obj)
         ScanRequest.objects.filter(device_id__in=source_ids).update(device=target_obj)
 
         bounds = target_obj.interfaces.aggregate(first=Min("first_seen"), last=Max("last_seen"))
@@ -144,6 +146,7 @@ def merge_devices(
         merged_device_ids=tuple(source_ids),
         moved_macs=moved_macs,
         moved_events=moved_events,
+        moved_activities=moved_activities,
     )
 
 

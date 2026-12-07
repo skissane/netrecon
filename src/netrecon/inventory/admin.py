@@ -34,6 +34,7 @@ from netrecon.inventory.merge import (
 )
 from netrecon.inventory.models import (
     SUGGESTED_CATEGORIES,
+    Activity,
     AddressSighting,
     CastStatus,
     CollectorHeartbeat,
@@ -664,3 +665,16 @@ class CastStatusAdmin(ReadOnlyAdmin[CastStatus]):
     list_filter = ("reachable", "player_state")
     list_select_related = ("interface", "interface__device")
     search_fields = ("interface__mac", "interface__device__friendly_name", "app_name", "title")
+
+
+@admin.register(Activity)
+class ActivityAdmin(ReadOnlyAdmin[Activity]):
+    list_display = ("device", "source", "subject", "start", "end", "duration_display")
+    list_filter = ("source",)
+    list_select_related = ("device",)
+    search_fields = ("device__friendly_name", "subject")
+    date_hierarchy = "start"
+
+    @admin.display(description="duration")
+    def duration_display(self, activity: Activity) -> str:
+        return activity.duration_label()

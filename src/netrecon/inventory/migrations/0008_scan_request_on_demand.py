@@ -7,7 +7,7 @@ from django.db import migrations, models
 class Migration(migrations.Migration):
 
     dependencies = [
-        ('inventory', '0006_source_schedule_and_scan_request'),
+        ('inventory', '0007_activity'),
     ]
 
     operations = [

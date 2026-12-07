@@ -109,6 +109,64 @@
           </tbody>
         </table>
       </section>
+      {% if history %}
+        <section class="module now-group">
+          <h2>Recent play history</h2>
+          {% for group in history %}
+            <div class="cast-history-device">
+              <h3>
+                <a href="{% url 'device_detail' group.device_id %}">
+                  {% if group.is_unnamed %}
+                    (unnamed)
+                  {% else %}
+                    {{ group.name }}
+                  {% endif %}
+                </a>
+              </h3>
+              <table class="now-table">
+                <thead>
+                  <tr>
+                    <th scope="col">App</th>
+                    <th scope="col">Title</th>
+                    <th scope="col">Start</th>
+                    <th scope="col">Duration</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {% for entry in group.entries %}
+                    <tr>
+                      <td>{{ entry.app_name|default:"—" }}</td>
+                      <td>
+                        {% if entry.title %}
+                          <div>
+                            {{ entry.title }}
+                            {% if entry.player_state_label %}
+                              <span class="cast-badge cast-badge-quiet">{{ entry.player_state_label }}</span>
+                            {% endif %}
+                          </div>
+                          {% if entry.subtitle %}<div class="now-meta">{{ entry.subtitle }}</div>{% endif %}
+                        {% elif entry.player_state_label %}
+                          <span class="cast-badge cast-badge-quiet">{{ entry.player_state_label }}</span>
+                        {% else %}
+                          —
+                        {% endif %}
+                      </td>
+                      <td>
+                        <time data-lt-local
+                              datetime="{{ entry.start_iso }}">{{ entry.start|utc|date:"Y-m-d H:i" }} UTC</time>
+                      </td>
+                      <td>
+                        {{ entry.duration_label }}
+                        {% if entry.is_ongoing %}<span class="cast-badge cast-badge-active">Ongoing</span>{% endif %}
+                      </td>
+                    </tr>
+                  {% endfor %}
+                </tbody>
+              </table>
+            </div>
+          {% endfor %}
+        </section>
+      {% endif %}
     {% endif %}
   </div>
 {% endblock content %}
