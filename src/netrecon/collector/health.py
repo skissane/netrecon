@@ -23,9 +23,10 @@ from django.db import DatabaseError, connection
 from django.db.migrations.executor import MigrationExecutor
 from django.utils import timezone
 
-from netrecon.collector import oui, runner
+from netrecon.collector import oui, runner, sshkey
 from netrecon.collector.scheduler import OVERRUN_GRACE, Job
 from netrecon.collector.sources import (
+    activitywatch,
     arp_scan,
     cast,
     fingerbank,
@@ -46,6 +47,7 @@ from netrecon.core import cf_access
 from netrecon.core.durations import format_duration
 from netrecon.core.management.commands.ensure_superuser import DEFAULT_USERNAME
 from netrecon.inventory.models import (
+    ActivityWatchTarget,
     AddressSighting,
     CollectorHeartbeat,
     Device,
@@ -65,6 +67,10 @@ RECENT_ERRORS = timedelta(hours=1)
 # The data directory's and the database files' modes and group (PLAN.md section 3).
 DATA_DIR_MODE = 0o2770
 DATABASE_FILE_MODE = 0o660
+# Window events newer than this with no titles mean the GNOME extension isn't
+# working; TITLE_GAP allows for windows that have none.
+TITLE_WINDOW = timedelta(hours=1)
+TITLE_GAP = timedelta(minutes=10)
 APP_GID = 10001
 
 
@@ -92,7 +98,8 @@ class Source:
 
 
 def sources() -> list[Source]:
-    """The collector's sources, with the intervals and timeouts runner.py gives them."""
+    """The collector's sources, with the intervals and timeouts runner.py gives them; ActivityWatch
+    only once a target is set up."""
     result = [
         Source(neigh.SOURCE, settings.NETRECON_NEIGH_INTERVAL, timedelta(seconds=runner.NEIGH_TIMEOUT)),
         Source(arp_scan.SOURCE, settings.NETRECON_ARP_SCAN_INTERVAL, timedelta(seconds=runner.ARP_SCAN_TIMEOUT)),
@@ -108,6 +115,8 @@ def sources() -> list[Source]:
         Source(tuya.SOURCE, settings.NETRECON_TUYA_INTERVAL, timedelta(seconds=runner.TUYA_TIMEOUT)),
         Source(cast.SOURCE, settings.NETRECON_CAST_INTERVAL, timedelta(seconds=runner.CAST_TIMEOUT)),
     ]
+    if activitywatch.due_targets():
+        result.append(Source(activitywatch.SOURCE, settings.NETRECON_AW_INTERVAL, timedelta(seconds=runner.AW_TIMEOUT)))
     if settings.NETRECON_PASSIVE_ENABLED:
         result.append(
             Source(
@@ -283,6 +292,51 @@ def check_fingerbank(key_file: Path, now: datetime) -> Check:
     return Check(name, Status.OK, f"API key set; last lookup {_ago(state.last_lookup_at, now)} OK ({cached} cached)")
 
 
+def check_ssh_client_key(path: Path) -> Check:
+    """netrecon's SSH client key exists, readable only by the collector, with its public key beside it."""
+    name = "SSH client key"
+    try:
+        mode = stat.S_IMODE(path.stat().st_mode)
+    except FileNotFoundError:
+        return Check(name, Status.PENDING, f"{path} not found")
+    except OSError as error:
+        return Check(name, Status.FAILED, f"{path}: {error.strerror or error}")
+    if mode != sshkey.PRIVATE_MODE:
+        return Check(name, Status.FAILED, f"{path}: mode {mode:04o}, expected {sshkey.PRIVATE_MODE:04o}")
+    try:
+        public = sshkey.read_public_key(path)
+    except OSError as error:
+        return Check(name, Status.FAILED, f"{sshkey.public_key_path(path)}: {error.strerror or error}")
+    if public is None:
+        return Check(name, Status.FAILED, f"{sshkey.public_key_path(path)} not found")
+    return Check(name, Status.OK, f"{path}: OK")
+
+
+def check_activitywatch_target(target: ActivityWatchTarget, now: datetime) -> Check:
+    """The target's last pull worked, and its recent window events have titles."""
+    name = f"ActivityWatch {target.os_user}@{target.device}"
+    if target.last_attempt_at is None:
+        return Check(name, Status.PENDING, "no pull yet")
+    if target.last_error and target.last_error != activitywatch.NOT_LISTENING:
+        return Check(
+            name, Status.FAILED, f"last pull failed ({_ago(target.last_attempt_at, now)}): {target.last_error}"
+        )
+    parts = []
+    if target.last_error:
+        parts.append(f"port {target.port} {target.last_error} ({_ago(target.last_attempt_at, now)})")
+    if target.last_success_at is not None:
+        parts.append(f"last pull {_ago(target.last_success_at, now)}")
+    if target.last_window_at is not None:
+        parts.append(f"last window event {_ago(target.last_window_at, now)}")
+        titled = target.last_titled_window_at
+        if now - target.last_window_at <= TITLE_WINDOW and (
+            titled is None or target.last_window_at - titled > TITLE_GAP
+        ):
+            since = f" since {_ago(titled, now)}" if titled is not None else ""
+            return Check(name, Status.FAILED, f"window titles empty{since}; extension not loaded?")
+    return Check(name, Status.OK, "; ".join(parts))
+
+
 def check_errors(now: datetime) -> Check:
     name = "Collector errors"
     errors = Event.objects.filter(
@@ -362,6 +416,10 @@ def run_checks(now: datetime | None = None) -> list[Check]:
     source_checks = [check_source(source, heartbeat, now) for source in sources()]
     checks += source_checks
     checks.append(check_fingerbank(settings.NETRECON_FINGERBANK_API_KEY_FILE, now))
+    targets = list(ActivityWatchTarget.objects.select_related("device").filter(enabled=True).order_by("pk"))
+    if targets:
+        checks.append(check_ssh_client_key(settings.NETRECON_SSH_CLIENT_KEY_FILE))
+        checks += [check_activitywatch_target(target, now) for target in targets]
     checks.append(check_errors(now))
     checks.append(check_sightings(pending=any(check.status == Status.PENDING for check in source_checks)))
     if cf_access.is_enabled():

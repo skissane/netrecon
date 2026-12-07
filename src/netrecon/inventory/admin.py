@@ -1,6 +1,6 @@
 """The admin for the inventory: the working UI (PLAN.md section 7).
 
-Devices are the one thing edited here. Interfaces, sightings, facts, scan runs,
+Devices and ActivityWatch targets are the things edited here. Interfaces, sightings, facts, scan runs,
 events and the heartbeat are what the collector found, so they're read-only.
 """
 
@@ -35,6 +35,7 @@ from netrecon.inventory.merge import (
 from netrecon.inventory.models import (
     SUGGESTED_CATEGORIES,
     Activity,
+    ActivityWatchTarget,
     AddressSighting,
     CastStatus,
     CollectorHeartbeat,
@@ -678,3 +679,20 @@ class ActivityAdmin(ReadOnlyAdmin[Activity]):
     @admin.display(description="duration")
     def duration_display(self, activity: Activity) -> str:
         return activity.duration_label()
+
+
+class ActivityWatchTargetForm(forms.ModelForm[ActivityWatchTarget]):
+    class Meta:
+        model = ActivityWatchTarget
+        fields = ("device", "os_user", "port", "ssh_user", "api_key", "enabled")
+        widgets = {"api_key": forms.PasswordInput(render_value=True, attrs={"autocomplete": "off"})}
+
+
+@admin.register(ActivityWatchTarget)
+class ActivityWatchTargetAdmin(admin.ModelAdmin[ActivityWatchTarget]):
+    form = ActivityWatchTargetForm
+    list_display = ("os_user", "device", "port", "enabled", "last_success_at", "last_error")
+    list_filter = ("enabled",)
+    list_select_related = ("device",)
+    autocomplete_fields = ("device",)
+    readonly_fields = ("last_attempt_at", "last_success_at", "last_error", "last_window_at", "last_titled_window_at")

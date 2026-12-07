@@ -19,9 +19,10 @@ from types import FrameType
 from django.conf import settings
 from django.utils import timezone
 
-from netrecon.collector import events, ingest, lan
+from netrecon.collector import events, ingest, lan, sshkey
 from netrecon.collector.scheduler import MAX_SLEEP, Job, JobSnapshot, Scheduler
 from netrecon.collector.sources import (
+    activitywatch,
     arp_scan,
     cast,
     fingerbank,
@@ -92,6 +93,9 @@ CAST_TIMEOUT = 30.0
 
 # How long Fingerbank API lookups may take in one run.
 FINGERBANK_TIMEOUT = 60.0
+
+# How long pulling every ActivityWatch target over SSH may take.
+AW_TIMEOUT = 120.0
 
 # Retry delay after a passive sniffer failure before exponential backoff.
 PASSIVE_RETRY_INTERVAL = 60.0
@@ -496,6 +500,27 @@ def fingerbank_job() -> Job:
     return Job(name=fingerbank.SOURCE, interval=interval.total_seconds(), timeout=FINGERBANK_TIMEOUT, run=run)
 
 
+def activitywatch_job() -> Job:
+    """Pull desktop usage from ActivityWatch targets over SSH."""
+    interval = settings.NETRECON_AW_INTERVAL
+
+    def run(timeout: float) -> bool:
+        puller = activitywatch.ssh_puller(settings.NETRECON_SSH_CLIENT_KEY_FILE)
+        return activitywatch.run(timeout=timeout, puller=puller)
+
+    return Job(name=activitywatch.SOURCE, interval=interval.total_seconds(), timeout=AW_TIMEOUT, run=run)
+
+
+def ensure_ssh_client_key() -> None:
+    """Create netrecon's SSH client key if it doesn't exist yet."""
+    path = settings.NETRECON_SSH_CLIENT_KEY_FILE
+    try:
+        if sshkey.ensure_key(path):
+            logger.info("Created SSH client key %s", path)
+    except (OSError, ValueError) as e:
+        report_collector_error(f"Could not create SSH client key {path}: {e}")
+
+
 def passive_job(stop: threading.Event) -> Job:
     """Capture broadcast and multicast LAN traffic continuously until ``stop`` is set."""
     flush_interval = settings.NETRECON_PASSIVE_FLUSH_INTERVAL
@@ -680,6 +705,7 @@ def jobs(stop: threading.Event | None = None) -> list[Job]:
         tuya_job(),
         cast_job(),
         fingerbank_job(),
+        activitywatch_job(),
     ]
     if stop is not None:
         if settings.NETRECON_PASSIVE_ENABLED:
@@ -794,6 +820,7 @@ def drop_stale_scan_requests() -> None:
 def run(stop: threading.Event, scheduler: Scheduler | None = None) -> None:
     """Run the jobs on their schedule until ``stop`` is set."""
     record_start()
+    ensure_ssh_client_key()
     mark_unfinished_runs()
     drop_stale_scan_requests()
     if scheduler is None:

@@ -12,6 +12,7 @@ from pytest_django.fixtures import Settings
 
 from netrecon.inventory.admin import DatalistTextInput
 from netrecon.inventory.models import (
+    ActivityWatchTarget,
     CollectorHeartbeat,
     Device,
     Event,
@@ -488,3 +489,27 @@ def test_schedule_and_request_admins_are_read_only(admin_client: Client) -> None
         assert admin_client.get(reverse(f"admin:inventory_{model_name}_add")).status_code == 403
         assert admin_client.post(reverse(f"admin:inventory_{model_name}_change", args=[obj.pk]), {}).status_code == 403
         assert admin_client.post(reverse(f"admin:inventory_{model_name}_delete", args=[obj.pk]), {}).status_code == 403
+
+
+@pytest.mark.django_db
+def test_activitywatch_target_admin(admin_client: Client) -> None:
+    device = make_interface().device
+    response = admin_client.post(
+        reverse("admin:inventory_activitywatchtarget_add"),
+        {
+            "device": device.pk,
+            "os_user": "alice",
+            "port": "5601",
+            "ssh_user": "netrecon-aw",
+            "api_key": "secret-key",
+            "enabled": "on",
+        },
+    )
+    assert response.status_code == 302
+    target = ActivityWatchTarget.objects.get()
+    assert (target.os_user, target.port, target.api_key) == ("alice", 5601, "secret-key")
+    page = admin_client.get(reverse("admin:inventory_activitywatchtarget_change", args=[target.pk])).content.decode()
+    assert 'type="password"' in page
+    assert "Last success at" in page
+    listing = admin_client.get(reverse("admin:inventory_activitywatchtarget_changelist")).content.decode()
+    assert "alice" in listing

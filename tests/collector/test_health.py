@@ -12,11 +12,12 @@ from django.test import Client
 from django.utils import timezone
 from pytest_django.fixtures import Settings
 
-from netrecon.collector import health, runner
+from netrecon.collector import health, runner, sshkey
 from netrecon.collector.health import Check, Source, Status
-from netrecon.collector.sources import fingerbank
+from netrecon.collector.sources import activitywatch, fingerbank
 from netrecon.core import cf_access
 from netrecon.inventory.models import (
+    ActivityWatchTarget,
     CollectorHeartbeat,
     Event,
     FingerbankCache,
@@ -214,8 +215,11 @@ def test_overall() -> None:
     assert health.overall([pending, failed, ok]) == Status.FAILED
 
 
+@pytest.mark.django_db
 def test_sources_follow_settings(settings: Settings) -> None:
     settings.NETRECON_LAN_SUBNETS = SUBNETS
+    assert "activitywatch" not in {source.name for source in health.sources()}
+    ActivityWatchTarget.objects.create(device=make_interface().device, os_user="alice", api_key="k")
     settings.NETRECON_ARP_SCAN_INTERVAL = timedelta(minutes=7)
     settings.NETRECON_PASSIVE_ENABLED = True
     settings.NETRECON_PASSIVE_REPORT_INTERVAL = timedelta(minutes=6)
@@ -602,3 +606,64 @@ def test_run_source_now_and_run_all_endpoints(client: Client) -> None:
     resp = client.post("/admin/health/run-all/", follow=True)
     assert "Nothing to queue" in resp.content.decode()
     assert ScanRequest.objects.count() == 2
+
+
+def test_check_ssh_client_key(tmp_path: Path) -> None:
+    path = tmp_path / "ssh_client_key"
+    check = health.check_ssh_client_key(path)
+    assert (check.status, check.detail) == (Status.PENDING, f"{path} not found")
+    sshkey.ensure_key(path)
+    assert health.check_ssh_client_key(path) == Check("SSH client key", Status.OK, f"{path}: OK")
+    path.chmod(0o640)
+    assert health.check_ssh_client_key(path).detail == f"{path}: mode 0640, expected 0600"
+    path.chmod(0o600)
+    sshkey.public_key_path(path).unlink()
+    assert health.check_ssh_client_key(path).detail == f"{path}.pub not found"
+
+
+@pytest.mark.django_db
+def test_check_activitywatch_target() -> None:
+    device = make_interface().device
+    device.friendly_name = "desk"
+    target = ActivityWatchTarget(device=device, os_user="alice", api_key="k")
+    name = "ActivityWatch alice@desk"
+    assert health.check_activitywatch_target(target, T0) == Check(name, Status.PENDING, "no pull yet")
+
+    target.last_attempt_at = T0 - timedelta(minutes=1)
+    target.last_error = "host key mismatch (ssh-ed25519)"
+    check = health.check_activitywatch_target(target, T0)
+    assert (check.status, check.detail) == (Status.FAILED, "last pull failed (1m ago): host key mismatch (ssh-ed25519)")
+
+    target.last_error = activitywatch.NOT_LISTENING
+    check = health.check_activitywatch_target(target, T0)
+    assert (check.status, check.detail) == (Status.OK, "port 5601 not listening (1m ago)")
+
+    target.last_error = ""
+    target.last_success_at = T0 - timedelta(minutes=1)
+    target.last_window_at = T0 - timedelta(minutes=2)
+    target.last_titled_window_at = T0 - timedelta(minutes=3)
+    check = health.check_activitywatch_target(target, T0)
+    assert (check.status, check.detail) == (Status.OK, "last pull 1m ago; last window event 2m ago")
+
+    target.last_titled_window_at = T0 - timedelta(minutes=30)
+    check = health.check_activitywatch_target(target, T0)
+    assert (check.status, check.detail) == (Status.FAILED, "window titles empty since 30m ago; extension not loaded?")
+    target.last_titled_window_at = None
+    assert health.check_activitywatch_target(target, T0).detail == "window titles empty; extension not loaded?"
+
+    # Old untitled windows don't count.
+    target.last_window_at = T0 - timedelta(hours=2)
+    assert health.check_activitywatch_target(target, T0).status == Status.OK
+
+
+@pytest.mark.django_db
+def test_run_checks_includes_activitywatch_targets(settings: Settings, tmp_path: Path) -> None:
+    settings.NETRECON_SSH_CLIENT_KEY_FILE = tmp_path / "ssh_client_key"
+    device = make_interface().device
+    ActivityWatchTarget.objects.create(device=device, os_user="alice", api_key="k")
+    ActivityWatchTarget.objects.create(device=device, os_user="bob", api_key="k", enabled=False)
+    names = [check.name for check in health.run_checks(T0)]
+    assert "Source activitywatch" in names
+    assert "SSH client key" in names
+    assert f"ActivityWatch alice@{device}" in names
+    assert f"ActivityWatch bob@{device}" not in names

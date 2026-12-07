@@ -11,6 +11,8 @@ __pycache__/
 *.sqlite3-wal
 *.sqlite3-shm
 /secret_key
+/ssh_client_key
+/ssh_client_key.pub
 /staticfiles/
 
 # Distribution / packaging

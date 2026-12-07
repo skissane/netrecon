@@ -13,6 +13,7 @@ from django.contrib.auth.models import User
 from django.test import Client
 from pytest_django.fixtures import Settings
 
+from netrecon.collector import sshkey
 from netrecon.collector.sources import fingerbank
 from netrecon.core import cf_access, views
 
@@ -40,6 +41,9 @@ def test_settings_rows(settings: Settings) -> None:
     settings.NETRECON_SSH_INTERVAL = timedelta(seconds=1800)
     settings.NETRECON_TUYA_INTERVAL = timedelta(seconds=1800)
     settings.NETRECON_FINGERBANK_INTERVAL = timedelta(seconds=900)
+    settings.NETRECON_AW_INTERVAL = timedelta(seconds=300)
+    settings.NETRECON_SSH_CLIENT_KEY_FILE = Path("/data/ssh_client_key")
+    settings.NETRECON_LAN_IP_RANGE = ip_network("192.0.2.250/32")
     settings.NETRECON_FINGERBANK_API_KEY_FILE = Path("/data/fingerbank_api_key")
     settings.NETRECON_FINGERBANK_MAX_PER_HOUR = 500
     settings.NETRECON_PASSIVE_ENABLED = True
@@ -71,6 +75,9 @@ def test_settings_rows(settings: Settings) -> None:
     assert rows["NETRECON_SSH_INTERVAL_SECONDS"] == "1800"
     assert rows["NETRECON_TUYA_INTERVAL_SECONDS"] == "1800"
     assert rows["NETRECON_FINGERBANK_INTERVAL_SECONDS"] == "900"
+    assert rows["NETRECON_AW_INTERVAL_SECONDS"] == "300"
+    assert rows["NETRECON_SSH_CLIENT_KEY_FILE"] == "/data/ssh_client_key"
+    assert rows["NETRECON_LAN_IP_RANGE"] == "192.0.2.250/32"
     assert rows["NETRECON_FINGERBANK_API_KEY_FILE"] == "/data/fingerbank_api_key"
     assert rows["NETRECON_FINGERBANK_MAX_PER_HOUR"] == "500"
     assert rows["NETRECON_PASSIVE_ENABLED"] == "1"
@@ -93,6 +100,32 @@ def test_settings_page(client: Client) -> None:
     assert "NETRECON_PUBLIC_HOSTS" in content
     assert "http://testserver/" in content
     assert 'href="/admin/settings/"' in client.get("/admin/").content.decode()
+    assert "Not created yet." in content
+
+
+@pytest.mark.django_db
+def test_settings_page_ssh_client_key(client: Client, settings: Settings, tmp_path: Path) -> None:
+    settings.NETRECON_SSH_CLIENT_KEY_FILE = tmp_path / "ssh_client_key"
+    settings.NETRECON_LAN_IP_RANGE = ip_network("192.0.2.250/32")
+    settings.NETRECON_LAN_IP6 = IPv6Address("2001:db8:0:1::7")
+    sshkey.ensure_key(settings.NETRECON_SSH_CLIENT_KEY_FILE)
+    public = sshkey.read_public_key(settings.NETRECON_SSH_CLIENT_KEY_FILE)
+    assert public is not None
+    client.force_login(User.objects.create_superuser(username="netadmin", password="x"))
+    content = client.get("/admin/settings/").content.decode()
+    assert public in content
+    assert (
+        f"sudo python3 aw_setup.py --user USER --key &#x27;{public}&#x27; --from 192.0.2.250/32,2001:db8:0:1::7"
+        in content
+    )
+
+
+def test_aw_setup_command(settings: Settings) -> None:
+    settings.NETRECON_LAN_IP_RANGE = None
+    settings.NETRECON_LAN_IP6 = None
+    assert views.aw_setup_command("ssh-ed25519 AAAA netrecon") == (
+        "sudo python3 aw_setup.py --user USER --key 'ssh-ed25519 AAAA netrecon'"
+    )
 
 
 @pytest.mark.django_db

@@ -1,6 +1,7 @@
 """The admin's Settings page, showing the settings this install runs with and
 letting superusers manage the optional Fingerbank API key."""
 
+import shlex
 from collections.abc import Iterable
 from datetime import timedelta
 
@@ -13,6 +14,7 @@ from django.shortcuts import redirect
 from django.template.response import TemplateResponse
 from django.views.decorators.http import require_POST
 
+from netrecon.collector import sshkey
 from netrecon.collector.sources import fingerbank
 from netrecon.core import cf_access
 
@@ -56,6 +58,7 @@ def settings_rows() -> list[tuple[str, str]]:
         ("NETRECON_LAN_SUBNET, NETRECON_LAN_SUBNET6", _show(settings.NETRECON_LAN_SUBNETS)),
         ("NETRECON_LAN_GATEWAY", _show(settings.NETRECON_LAN_GATEWAY)),
         ("NETRECON_LAN_IP6", _show(settings.NETRECON_LAN_IP6)),
+        ("NETRECON_LAN_IP_RANGE", _show(settings.NETRECON_LAN_IP_RANGE)),
         ("NETRECON_RDNS_RESOLVER", _show(settings.NETRECON_RDNS_RESOLVER)),
         ("NETRECON_HOST_MACS", _show(settings.NETRECON_HOST_MACS)),
         ("NETRECON_HOST_IPS", _show(settings.NETRECON_HOST_IPS)),
@@ -73,6 +76,8 @@ def settings_rows() -> list[tuple[str, str]]:
         ("NETRECON_SSH_INTERVAL_SECONDS", _show(settings.NETRECON_SSH_INTERVAL)),
         ("NETRECON_TUYA_INTERVAL_SECONDS", _show(settings.NETRECON_TUYA_INTERVAL)),
         ("NETRECON_FINGERBANK_INTERVAL_SECONDS", _show(settings.NETRECON_FINGERBANK_INTERVAL)),
+        ("NETRECON_AW_INTERVAL_SECONDS", _show(settings.NETRECON_AW_INTERVAL)),
+        ("NETRECON_SSH_CLIENT_KEY_FILE", _show(settings.NETRECON_SSH_CLIENT_KEY_FILE)),
         ("NETRECON_FINGERBANK_API_KEY_FILE", _show(settings.NETRECON_FINGERBANK_API_KEY_FILE)),
         ("NETRECON_FINGERBANK_MAX_PER_HOUR", _show(settings.NETRECON_FINGERBANK_MAX_PER_HOUR)),
         ("NETRECON_PASSIVE_ENABLED", _show(settings.NETRECON_PASSIVE_ENABLED)),
@@ -98,6 +103,20 @@ def _login_method(request: HttpRequest) -> str:
     return str(backend)
 
 
+def collector_sources() -> list[str]:
+    """The collector's LAN addresses, for ``from=`` in a desktop's ``authorized_keys``."""
+    return [_show(value) for value in (settings.NETRECON_LAN_IP_RANGE, settings.NETRECON_LAN_IP6) if value]
+
+
+def aw_setup_command(public_key: str) -> str:
+    """The command that sets an ActivityWatch desktop up (``install/aw_setup.py``), with USER to fill in."""
+    args = ["sudo", "python3", "aw_setup.py", "--user", "USER", "--key", public_key]
+    sources = collector_sources()
+    if sources:
+        args += ["--from", ",".join(sources)]
+    return shlex.join(args)
+
+
 def settings_page(request: HttpRequest) -> HttpResponse:
     fingerbank_key_status = "Not set"
     fingerbank_key_set = False
@@ -110,6 +129,13 @@ def settings_page(request: HttpRequest) -> HttpResponse:
         if key is not None:
             fingerbank_key_set = True
             fingerbank_key_status = f"Set ({fingerbank.mask_api_key(key)})"
+
+    ssh_key_error = ""
+    try:
+        ssh_public_key = sshkey.read_public_key(settings.NETRECON_SSH_CLIENT_KEY_FILE)
+    except OSError as error:
+        ssh_public_key = None
+        ssh_key_error = str(error)
 
     raw_token = request.headers.get(cf_access.HEADER_NAME, "").strip()
     token_info = cf_access.inspect_token(raw_token) if raw_token else None
@@ -134,6 +160,9 @@ def settings_page(request: HttpRequest) -> HttpResponse:
         "fingerbank_key_set": fingerbank_key_set,
         "fingerbank_key_error": fingerbank_key_error,
         "can_edit_fingerbank_key": request.user.is_superuser,
+        "ssh_public_key": ssh_public_key,
+        "ssh_key_error": ssh_key_error,
+        "aw_setup_command": aw_setup_command(ssh_public_key) if ssh_public_key else "",
     }
     return TemplateResponse(request, "admin/settings.html", context)
 

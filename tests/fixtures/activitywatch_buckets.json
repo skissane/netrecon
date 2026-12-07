@@ -1,0 +1,25 @@
+{
+  "aw-watcher-afk_desktop": {
+    "id": "aw-watcher-afk_desktop",
+    "created": "2026-01-01T08:00:00.000000+00:00",
+    "name": null,
+    "type": "afkstatus",
+    "client": "aw-client-rust",
+    "hostname": "desktop",
+    "data": {},
+    "metadata": {"start": "2026-01-01T09:00:00+00:00", "end": "2026-01-01T12:00:00+00:00"},
+    "last_updated": "2026-01-01T12:00:00+00:00"
+  },
+  "aw-watcher-window_desktop": {
+    "id": "aw-watcher-window_desktop",
+    "created": "2026-01-01T08:00:00.000000+00:00",
+    "name": null,
+    "type": "currentwindow",
+    "client": "aw-client-rust",
+    "hostname": "desktop",
+    "data": {},
+    "metadata": {"start": "2026-01-01T09:00:00+00:00", "end": "2026-01-01T12:00:00+00:00"},
+    "last_updated": "2026-01-01T12:00:00+00:00"
+  },
+  "broken": "not a bucket"
+}
