@@ -7,7 +7,7 @@ from pytest_django.fixtures import Settings
 from netrecon.collector.ingest import Observation, ingest
 from netrecon.inventory.merge import can_split, merge_devices, order_devices_for_merge, split_interface, suggest_merges
 from netrecon.inventory.models import Device, Event, Interface
-from tests.inventory.factories import T0, make_fact, make_interface, make_sighting
+from tests.inventory.factories import T0, make_activity, make_fact, make_interface, make_sighting
 
 pytestmark = pytest.mark.django_db
 
@@ -35,6 +35,7 @@ def test_merge_two_devices_moves_interfaces_events_and_keeps_target_metadata() -
     fact = make_fact(source_iface, "mdns", "hostname", "phone.local", first_seen=T0)
     iface_event = Event.objects.create(kind=Event.Kind.NEW_INTERFACE, interface=source_iface, device=source, created=T0)
     device_event = Event.objects.create(kind=Event.Kind.IPV6_ONLY, interface=None, device=source, created=T0)
+    activity = make_activity(source, subject="YouTube", start=T0, end=T0 + timedelta(minutes=10))
 
     source_pk = source.pk
     merge_time = T0 + timedelta(days=1)
@@ -44,6 +45,7 @@ def test_merge_two_devices_moves_interfaces_events_and_keeps_target_metadata() -
     assert result.merged_device_ids == (source_pk,)
     assert result.moved_macs == ("02:00:5e:00:00:02",)
     assert result.moved_events == 2
+    assert result.moved_activities == 1
 
     assert not Device.objects.filter(pk=source_pk).exists()
     target.refresh_from_db()
@@ -67,8 +69,10 @@ def test_merge_two_devices_moves_interfaces_events_and_keeps_target_metadata() -
 
     iface_event.refresh_from_db()
     device_event.refresh_from_db()
+    activity.refresh_from_db()
     assert iface_event.device_id == target.pk
     assert device_event.device_id == target.pk
+    assert activity.device_id == target.pk
 
 
 def test_merge_three_devices_and_deduplicates_sources() -> None:
@@ -158,6 +162,7 @@ def test_split_interface_creates_new_device_repoints_events_and_recomputes_times
         kind=Event.Kind.NEW_INTERFACE, interface=old_iface, device=device, created=T0
     )
     kept_device_event = Event.objects.create(kind=Event.Kind.COLLECTOR_ERROR, interface=None, device=device, created=T0)
+    kept_activity = make_activity(device, subject="Netflix", start=T0, end=T0 + timedelta(minutes=30))
 
     split_time = T0 + timedelta(days=2, minutes=5)
     result = split_interface(online_iface, actor="admin", now=split_time)
@@ -187,9 +192,11 @@ def test_split_interface_creates_new_device_repoints_events_and_recomputes_times
     moved_event.refresh_from_db()
     kept_iface_event.refresh_from_db()
     kept_device_event.refresh_from_db()
+    kept_activity.refresh_from_db()
     assert moved_event.device_id == new_device.pk
     assert kept_iface_event.device_id == device.pk
     assert kept_device_event.device_id == device.pk
+    assert kept_activity.device_id == device.pk
 
 
 def test_split_single_interface_raises() -> None:

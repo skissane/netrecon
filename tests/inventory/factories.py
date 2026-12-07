@@ -5,7 +5,7 @@ import ipaddress
 from datetime import UTC, datetime, timedelta
 
 from netrecon.inventory.addresses import address_scope, is_locally_administered
-from netrecon.inventory.models import AddressSighting, Device, Fact, Interface
+from netrecon.inventory.models import Activity, AddressSighting, Device, Fact, Interface
 
 # A fixed time, so tests don't depend on the clock unless they say so.
 T0 = datetime(2026, 1, 1, 12, 0, tzinfo=UTC)
@@ -43,4 +43,25 @@ def make_sighting(
 def make_fact(interface: Interface, source: str, key: str, value: str, *, first_seen: datetime = T0) -> Fact:
     return Fact.objects.create(
         interface=interface, source=source, key=key, value=value, first_seen=first_seen, last_seen=first_seen
+    )
+
+
+def make_activity(
+    device: Device,
+    *,
+    source: str = Activity.Source.CAST,
+    subject: str = "YouTube",
+    start: datetime = T0,
+    end: datetime | None = None,
+    data: dict[str, object] | None = None,
+    source_key: str | None = None,
+) -> Activity:
+    return Activity.objects.create(
+        device=device,
+        source=source,
+        subject=subject,
+        start=start,
+        end=end,
+        data=dict(data) if data is not None else {},
+        source_key=source_key,
     )

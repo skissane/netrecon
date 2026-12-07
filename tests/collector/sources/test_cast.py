@@ -4,6 +4,8 @@ import time
 from datetime import timedelta
 
 import pytest
+from django.db import connection
+from django.test.utils import CaptureQueriesContext
 from django.utils import timezone
 from pychromecast.error import ChromecastConnectionError, RequestTimeout
 
@@ -11,8 +13,8 @@ from netrecon.collector import lan
 from netrecon.collector.sources import cast, neigh
 from netrecon.collector.tools import ToolError
 from netrecon.inventory.addresses import IPAddress
-from netrecon.inventory.models import CastStatus, Fact, Interface, ScanRun
-from tests.inventory.factories import T0, make_fact, make_interface, make_sighting
+from netrecon.inventory.models import Activity, CastStatus, Fact, Interface, ScanRun
+from tests.inventory.factories import T0, make_activity, make_fact, make_interface, make_sighting
 
 LAN = lan.Link(
     name="eth1",
@@ -379,3 +381,321 @@ def test_run_records_failed_scan_on_unexpected_exception(monkeypatch: pytest.Mon
     assert scan.status == ScanRun.Status.FAILED
     assert scan.error == "db exploded"
     assert Interface.objects.count() == 0
+
+
+def test_cast_activity_payload_and_matching() -> None:
+    playing = cast.CastSnapshot(
+        reachable=True,
+        app_id="233637DE",
+        app_name="YouTube",
+        player_state=CastStatus.PlayerState.PLAYING,
+        title="Video One",
+        subtitle="Channel A",
+    )
+    payload = cast.cast_activity_payload(playing)
+    assert payload == (
+        "YouTube",
+        {
+            "app_id": "233637DE",
+            "app_name": "YouTube",
+            "player_state": CastStatus.PlayerState.PLAYING,
+            "title": "Video One",
+            "subtitle": "Channel A",
+        },
+    )
+    subject, data = payload
+    assert cast.matches_cast_activity(subject, data, playing)
+    assert not cast.matches_cast_activity(
+        subject, data, cast.CastSnapshot(**{**playing.__dict__, "player_state": CastStatus.PlayerState.PAUSED})
+    )
+    assert not cast.matches_cast_activity(subject, data, cast.CastSnapshot(**{**playing.__dict__, "title": "Other"}))
+    assert not cast.matches_cast_activity(subject, data, cast.CastSnapshot(**{**playing.__dict__, "subtitle": "Other"}))
+
+    quiet = cast.CastSnapshot(
+        reachable=True,
+        app_id=CastStatus.BACKDROP_APP_ID,
+        app_name="Backdrop",
+        player_state=CastStatus.PlayerState.IDLE,
+    )
+    unreachable = cast.CastSnapshot(reachable=False, error=cast.NO_RESPONSE)
+    assert cast.cast_activity_payload(quiet) is None
+    assert cast.cast_activity_payload(unreachable) is None
+    assert not cast.matches_cast_activity(subject, data, quiet)
+    assert not cast.matches_cast_activity(subject, data, unreachable)
+
+    assert cast.resolve_device_snapshot([unreachable, quiet, playing]) == playing
+    assert cast.resolve_device_snapshot([unreachable, quiet]) == quiet
+    assert cast.resolve_device_snapshot([unreachable]) == unreachable
+
+
+@pytest.mark.django_db
+def test_run_records_activity_intervals_across_state_transitions(monkeypatch: pytest.MonkeyPatch) -> None:
+    t1 = T0
+    t2 = T0 + timedelta(minutes=1)
+    t3 = T0 + timedelta(minutes=2)
+    t4 = T0 + timedelta(minutes=3)
+    t5 = T0 + timedelta(minutes=4)
+    t6 = T0 + timedelta(minutes=5)
+    t7 = T0 + timedelta(minutes=10)
+    t8 = T0 + timedelta(minutes=15)
+
+    current_time = [t1]
+    monkeypatch.setattr(timezone, "now", lambda: current_time[0])
+
+    tv = make_interface("02:00:5e:00:00:61", first_seen=t1, last_seen=t1)
+    make_sighting(tv, "192.0.2.61", first_seen=t1)
+    make_fact(tv, "mdns", "service", cast.CAST_SERVICE, first_seen=t1)
+
+    neigh_json = '[{"dst": "192.0.2.61", "lladdr": "02:00:5e:00:00:61", "state": ["REACHABLE"]}]'
+    monkeypatch.setattr(neigh, "run", lambda interface, timeout: neigh_json)
+
+    response_box: list[cast.RawCastResponse | Exception] = [
+        cast.RawCastResponse(
+            app_id="233637DE",
+            app_name="YouTube",
+            player_state="PLAYING",
+            title="Episode 1",
+            artist="Creator A",
+        )
+    ]
+
+    def fake_prober(address: IPAddress, *, port: int, timeout: float) -> cast.RawCastResponse:
+        outcome = response_box[0]
+        if isinstance(outcome, Exception):
+            raise outcome
+        return outcome
+
+    # Poll 1 (t1): active playback opens an Activity interval.
+    assert cast.run(LAN, timeout=15.0, gap=timedelta(minutes=3), self_macs=set(), prober=fake_prober)
+    [first] = list(Activity.objects.filter(device=tv.device))
+    assert first.source == Activity.Source.CAST
+    assert first.subject == "YouTube"
+    assert first.start == t1
+    assert first.end is None
+    assert first.source_key is None
+    assert first.data == {
+        "app_id": "233637DE",
+        "app_name": "YouTube",
+        "player_state": "PLAYING",
+        "title": "Episode 1",
+        "subtitle": "Creator A",
+    }
+
+    # Poll 2 (t2): identical state writes nothing to inventory_activity.
+    current_time[0] = t2
+    with CaptureQueriesContext(connection) as queries:
+        assert cast.run(LAN, timeout=15.0, gap=timedelta(minutes=3), self_macs=set(), prober=fake_prober)
+    activity_writes = [
+        q["sql"]
+        for q in queries
+        if "inventory_activity" in q["sql"] and q["sql"].lstrip().upper().startswith(("INSERT", "UPDATE", "DELETE"))
+    ]
+    assert activity_writes == []
+    first.refresh_from_db()
+    assert first.end is None
+    assert Activity.objects.count() == 1
+
+    # Poll 3 (t3): player state changes (PLAYING -> PAUSED) closes first and opens second.
+    current_time[0] = t3
+    response_box[0] = cast.RawCastResponse(
+        app_id="233637DE",
+        app_name="YouTube",
+        player_state="PAUSED",
+        title="Episode 1",
+        artist="Creator A",
+    )
+    assert cast.run(LAN, timeout=15.0, gap=timedelta(minutes=3), self_macs=set(), prober=fake_prober)
+    rows = list(Activity.objects.filter(device=tv.device).order_by("start", "pk"))
+    assert len(rows) == 2
+    assert rows[0].pk == first.pk
+    assert rows[0].end == t3
+    assert rows[1].start == t3
+    assert rows[1].end is None
+    assert rows[1].data["player_state"] == "PAUSED"
+
+    # Poll 4 (t4): title changes -> closes paused interval and opens third.
+    current_time[0] = t4
+    response_box[0] = cast.RawCastResponse(
+        app_id="CA5E8412",
+        app_name="Netflix",
+        player_state="PLAYING",
+        title="Movie Night",
+    )
+    assert cast.run(LAN, timeout=15.0, gap=timedelta(minutes=3), self_macs=set(), prober=fake_prober)
+    rows = list(Activity.objects.filter(device=tv.device).order_by("start", "pk"))
+    assert len(rows) == 3
+    assert rows[1].end == t4
+    assert rows[2].subject == "Netflix"
+    assert rows[2].start == t4
+    assert rows[2].end is None
+
+    # Poll 5 (t5): quiet / Backdrop closes open interval at t5 and opens nothing.
+    current_time[0] = t5
+    response_box[0] = cast.RawCastResponse(
+        app_id=CastStatus.BACKDROP_APP_ID,
+        app_name="Backdrop",
+        player_state="IDLE",
+    )
+    assert cast.run(LAN, timeout=15.0, gap=timedelta(minutes=3), self_macs=set(), prober=fake_prober)
+    rows = list(Activity.objects.filter(device=tv.device).order_by("start", "pk"))
+    assert len(rows) == 3
+    assert rows[2].end == t5
+
+    # Poll 6 (t6): active again -> opens fourth interval.
+    current_time[0] = t6
+    response_box[0] = cast.RawCastResponse(
+        app_id="CC32E753",
+        app_name="Spotify",
+        player_state="PLAYING",
+        title="Track One",
+    )
+    assert cast.run(LAN, timeout=15.0, gap=timedelta(minutes=3), self_macs=set(), prober=fake_prober)
+    fourth = Activity.objects.filter(device=tv.device).order_by("start", "pk").last()
+    assert fourth is not None
+    assert fourth.start == t6
+    assert fourth.end is None
+
+    # Poll 7 (t7): unreachable ("no response") closes interval at last_reachable_at (t6), not t7.
+    current_time[0] = t7
+    response_box[0] = ChromecastConnectionError("timeout")
+    assert cast.run(LAN, timeout=15.0, gap=timedelta(minutes=3), self_macs=set(), prober=fake_prober)
+    fourth.refresh_from_db()
+    assert fourth.end == t6
+
+    # Poll 8 (t8): still unreachable -> writes nothing to Activity.
+    current_time[0] = t8
+    with CaptureQueriesContext(connection) as queries_offline:
+        assert cast.run(LAN, timeout=15.0, gap=timedelta(minutes=3), self_macs=set(), prober=fake_prober)
+    offline_writes = [
+        q["sql"]
+        for q in queries_offline
+        if "inventory_activity" in q["sql"] and q["sql"].lstrip().upper().startswith(("INSERT", "UPDATE", "DELETE"))
+    ]
+    assert offline_writes == []
+    assert CastStatus.objects.filter(interface=tv).count() == 1
+
+
+@pytest.mark.django_db
+def test_run_activity_reassignment_multi_interface_and_ignored(monkeypatch: pytest.MonkeyPatch) -> None:
+    t1 = T0
+    t2 = T0 + timedelta(minutes=2)
+    t3 = T0 + timedelta(minutes=5)
+    current_time = [t1]
+    monkeypatch.setattr(timezone, "now", lambda: current_time[0])
+
+    # Device A (single interface) and Device B (reassigned target).
+    dev_a_iface = make_interface("02:00:5e:00:00:71", first_seen=t1, last_seen=t1)
+    make_sighting(dev_a_iface, "192.0.2.71", first_seen=t1)
+    make_fact(dev_a_iface, "mdns", "service", cast.CAST_SERVICE, first_seen=t1)
+    dev_b_iface = make_interface("02:00:5e:00:00:72", first_seen=t1, last_seen=t1)
+
+    # Device C has two Cast interfaces: one active, one unreachable.
+    dev_c_active = make_interface("02:00:5e:00:00:73", first_seen=t1, last_seen=t1)
+    dev_c_offline = make_interface("02:00:5e:00:00:74", device=dev_c_active.device, first_seen=t1, last_seen=t1)
+    make_sighting(dev_c_active, "192.0.2.73", first_seen=t1)
+    make_sighting(dev_c_offline, "192.0.2.74", first_seen=t1)
+    make_fact(dev_c_active, "mdns", "service", cast.CAST_SERVICE, first_seen=t1)
+    make_fact(dev_c_offline, "mdns", "service", cast.CAST_SERVICE, first_seen=t1)
+    # Seed a duplicate open Cast interval on Device C (as could happen after a merge).
+    stale_open = make_activity(dev_c_active.device, subject="OldApp", start=t1 - timedelta(minutes=5), end=None)
+
+    neigh_state = [
+        '[{"dst": "192.0.2.71", "lladdr": "02:00:5e:00:00:71", "state": ["REACHABLE"]},'
+        ' {"dst": "192.0.2.73", "lladdr": "02:00:5e:00:00:73", "state": ["REACHABLE"]}]'
+    ]
+    monkeypatch.setattr(neigh, "run", lambda interface, timeout: neigh_state[0])
+
+    def fake_prober(address: IPAddress, *, port: int, timeout: float) -> cast.RawCastResponse:
+        if address == ipaddress.ip_address("192.0.2.74"):
+            raise ChromecastConnectionError("offline")
+        return cast.RawCastResponse(app_id="233637DE", app_name="YouTube", player_state="PLAYING", title="Show")
+
+    # Poll 1: Device A and Device C open intervals; Device C's stale open interval is closed
+    # at its own start, since no earlier poll ever reached the device.
+    assert cast.run(LAN, timeout=15.0, gap=timedelta(minutes=3), self_macs=set(), prober=fake_prober)
+    stale_open.refresh_from_db()
+    assert stale_open.end == stale_open.start
+    assert Activity.objects.filter(device=dev_c_active.device, end__isnull=True).count() == 1
+    assert Activity.objects.filter(device=dev_a_iface.device, end__isnull=True).count() == 1
+
+    # Poll 2 (t2): 192.0.2.71 reassigned to Device B -> Device A's interval closes at t1, Device B opens at t2.
+    current_time[0] = t2
+    neigh_state[0] = (
+        '[{"dst": "192.0.2.71", "lladdr": "02:00:5e:00:00:72", "state": ["REACHABLE"]},'
+        ' {"dst": "192.0.2.73", "lladdr": "02:00:5e:00:00:73", "state": ["REACHABLE"]}]'
+    )
+    assert cast.run(LAN, timeout=15.0, gap=timedelta(minutes=3), self_macs=set(), prober=fake_prober)
+    dev_a_act = Activity.objects.get(device=dev_a_iface.device)
+    assert dev_a_act.end == t1
+    dev_b_act = Activity.objects.get(device=dev_b_iface.device)
+    assert dev_b_act.start == t2
+    assert dev_b_act.end is None
+
+    # Poll 3 (t3): Device C is marked ignored -> its open interval is closed at its last_reachable_at (t2).
+    dev_c_active.device.ignored = True
+    dev_c_active.device.save(update_fields=["ignored"])
+    current_time[0] = t3
+    assert cast.run(LAN, timeout=15.0, gap=timedelta(minutes=3), self_macs=set(), prober=fake_prober)
+    dev_c_open = Activity.objects.filter(device=dev_c_active.device, subject="YouTube").get()
+    assert dev_c_open.end == t2
+
+
+@pytest.mark.django_db
+def test_run_closes_intervals_after_collector_downtime(monkeypatch: pytest.MonkeyPatch) -> None:
+    t1 = T0
+    t2 = T0 + timedelta(hours=2)
+    t3 = T0 + timedelta(hours=4)
+    current_time = [t1]
+    monkeypatch.setattr(timezone, "now", lambda: current_time[0])
+
+    tv = make_interface("02:00:5e:00:00:81", first_seen=t1, last_seen=t1)
+    make_sighting(tv, "192.0.2.81", first_seen=t1)
+    make_fact(tv, "mdns", "service", cast.CAST_SERVICE, first_seen=t1)
+    monkeypatch.setattr(neigh, "run", lambda interface, timeout: "[]")
+    response = [cast.RawCastResponse(app_id="233637DE", app_name="YouTube", player_state="PLAYING", title="Show")]
+
+    def fake_prober(address: IPAddress, *, port: int, timeout: float) -> cast.RawCastResponse:
+        return response[0]
+
+    assert cast.run(LAN, timeout=15.0, gap=timedelta(minutes=3), self_macs=set(), prober=fake_prober)
+
+    # Same title after downtime: the interval ends at the last poll before it, and a new one starts.
+    current_time[0] = t2
+    assert cast.run(LAN, timeout=15.0, gap=timedelta(minutes=3), self_macs=set(), prober=fake_prober)
+    first, second = Activity.objects.filter(device=tv.device).order_by("start")
+    assert (first.start, first.end) == (t1, t1)
+    assert (second.start, second.end) == (t2, None)
+
+    # Idle after downtime: the interval ends at the last poll that saw it playing, not at this poll.
+    current_time[0] = t3
+    response[0] = cast.RawCastResponse(app_id=CastStatus.BACKDROP_APP_ID, app_name="Backdrop", player_state="IDLE")
+    assert cast.run(LAN, timeout=15.0, gap=timedelta(minutes=3), self_macs=set(), prober=fake_prober)
+    second.refresh_from_db()
+    assert second.end == t2
+
+
+@pytest.mark.django_db
+def test_run_closes_intervals_of_devices_no_longer_polled(monkeypatch: pytest.MonkeyPatch) -> None:
+    t1 = T0
+    t2 = T0 + timedelta(minutes=1)
+    current_time = [t2]
+    monkeypatch.setattr(timezone, "now", lambda: current_time[0])
+    monkeypatch.setattr(neigh, "run", lambda interface, timeout: "[]")
+
+    # A device left with an open interval but no Cast interface (e.g. after a split).
+    orphan = make_interface("02:00:5e:00:00:82", first_seen=t1, last_seen=t1)
+    orphan_open = make_activity(orphan.device, subject="YouTube", start=t1, end=None)
+    # A device with no address, so it is not a target, but last reached at t1.
+    unaddressed = make_interface("02:00:5e:00:00:83", first_seen=t1, last_seen=t1)
+    CastStatus.objects.create(interface=unaddressed, reachable=True, polled_at=t1, last_reachable_at=t1)
+    unaddressed_open = make_activity(unaddressed.device, subject="Netflix", start=t1 - timedelta(minutes=5), end=None)
+
+    def fake_prober(address: IPAddress, *, port: int, timeout: float) -> cast.RawCastResponse:
+        raise AssertionError("no targets expected")
+
+    assert cast.candidate_targets() == []
+    assert cast.run(LAN, timeout=15.0, gap=timedelta(minutes=3), self_macs=set(), prober=fake_prober)
+    orphan_open.refresh_from_db()
+    unaddressed_open.refresh_from_db()
+    assert orphan_open.end == t1
+    assert unaddressed_open.end == t1
