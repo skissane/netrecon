@@ -232,6 +232,10 @@ NETRECON_FINGERBANK_MAX_PER_HOUR = _env_positive_int("NETRECON_FINGERBANK_MAX_PE
 NETRECON_PASSIVE_ENABLED = _env_bool("NETRECON_PASSIVE_ENABLED", True)
 NETRECON_PASSIVE_FLUSH_INTERVAL = timedelta(seconds=_env_positive_int("NETRECON_PASSIVE_FLUSH_INTERVAL_SECONDS", 10))
 NETRECON_PASSIVE_REPORT_INTERVAL = timedelta(seconds=_env_positive_int("NETRECON_PASSIVE_REPORT_INTERVAL_SECONDS", 300))
+# The sniffer only sees an address when its host sends broadcast or multicast
+# traffic, which can be rare, so its sightings stay open across this long a gap
+# rather than a multiple of the report interval.
+NETRECON_PASSIVE_GAP = timedelta(minutes=_env_positive_int("NETRECON_PASSIVE_GAP_MINUTES", 60))
 
 # An address sighting stays open while a source keeps seeing the address within
 # this many of its intervals (PLAN.md section 5's GAP).

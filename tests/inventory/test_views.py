@@ -15,6 +15,7 @@ from netrecon.inventory.models import HEARTBEAT_MAX_AGE, CastStatus, CollectorHe
 from netrecon.inventory.views import (
     MIN_BAR_WIDTH_PCT,
     DeviceRow,
+    TimelineSegment,
     build_address_timeline,
     format_utc_iso,
     group_devices,
@@ -416,8 +417,8 @@ def test_build_address_timeline_empty_and_single_point() -> None:
     assert timeline.span_end == T0
     assert len(timeline.entries) == 1
     entry = timeline.entries[0]
-    assert entry.left_pct == 0.0
-    assert entry.width_pct == 100.0
+    assert entry.segments == (TimelineSegment(left_pct=0.0, width_pct=100.0),)
+    assert entry.sighting_count == 1
     assert entry.duration_label == "0s"
 
 
@@ -437,16 +438,45 @@ def test_build_address_timeline_mixed_intervals_and_bounds() -> None:
     assert timeline.span_start == T0
     assert timeline.span_end == T0 + timedelta(days=2)
     for entry in timeline.entries:
-        assert 0.0 <= entry.left_pct <= 100.0
-        assert entry.width_pct >= MIN_BAR_WIDTH_PCT
-        assert entry.left_pct + entry.width_pct <= 100.0
+        (segment,) = entry.segments
+        assert 0.0 <= segment.left_pct <= 100.0
+        assert segment.width_pct >= MIN_BAR_WIDTH_PCT
+        assert segment.left_pct + segment.width_pct <= 100.0
     by_addr = {entry.address: entry for entry in timeline.entries}
     assert by_addr["192.0.2.10"].duration_label == "2h"
     assert by_addr["2001:db8::10"].duration_label == "3h 30m"
     assert by_addr["fe80::10"].duration_label == "0s"
-    assert by_addr["fe80::10"].left_pct == 100.0 - MIN_BAR_WIDTH_PCT
+    assert by_addr["fe80::10"].segments[0].left_pct == 100.0 - MIN_BAR_WIDTH_PCT
     assert by_addr["198.51.100.5"].duration_label == "5m"
     assert by_addr["198.51.100.6"].duration_label == "1d 3h"
+
+
+def test_build_address_timeline_groups_sightings_of_one_address() -> None:
+    iface = make_interface("02:00:5e:00:00:01", first_seen=T0)
+    other = make_interface("02:00:5e:00:00:02", first_seen=T0)
+    gaps = [
+        make_sighting(iface, "2001:db8::10", first_seen=T0 + timedelta(hours=h), duration=timedelta(minutes=15))
+        for h in (0, 1, 2)
+    ]
+    gaps[1].sources = ["mld", "ndp"]
+    same_address_other_mac = make_sighting(other, "2001:db8::10", first_seen=T0, duration=timedelta(hours=4))
+    latest = make_sighting(iface, "192.0.2.10", first_seen=T0 + timedelta(hours=3), duration=timedelta(hours=1))
+
+    # The page passes sightings newest first.
+    timeline = build_address_timeline([latest, same_address_other_mac, *reversed(gaps)])
+    assert [(e.mac, e.address) for e in timeline.entries] == [
+        ("02:00:5e:00:00:01", "192.0.2.10"),
+        ("02:00:5e:00:00:02", "2001:db8::10"),
+        ("02:00:5e:00:00:01", "2001:db8::10"),
+    ]
+    grouped = timeline.entries[2]
+    assert grouped.sighting_count == 3
+    assert grouped.first_seen == T0
+    assert grouped.last_seen == T0 + timedelta(hours=2, minutes=15)
+    assert grouped.duration_label == "45m"
+    assert grouped.sources == ("mld", "ndp")
+    assert [segment.left_pct for segment in grouped.segments] == [0.0, 25.0, 50.0]
+    assert all(segment.width_pct == 6.25 for segment in grouped.segments)
 
 
 def test_group_facts_by_source() -> None:
@@ -579,7 +609,7 @@ def test_device_detail_truncates_timeline(admin_client: Client, monkeypatch: pyt
     for i in range(3):
         make_sighting(iface, f"192.0.2.{10 + i}", first_seen=T0 + timedelta(minutes=i))
     content = admin_client.get(reverse("device_detail", args=[iface.device.pk])).content.decode()
-    assert "Latest 2 shown." in content
+    assert "Latest 2 sightings shown." in content
     assert f"interface__device__id__exact={iface.device.pk}" in content
 
 
