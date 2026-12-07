@@ -1064,6 +1064,7 @@ def test_neigh_job_checks_prefix_mismatch_for_interface_and_neighbours(
 def test_passive_job(monkeypatch: pytest.MonkeyPatch, settings: Settings) -> None:
     settings.NETRECON_PASSIVE_FLUSH_INTERVAL = timedelta(seconds=5)
     settings.NETRECON_PASSIVE_REPORT_INTERVAL = timedelta(seconds=120)
+    settings.NETRECON_PASSIVE_GAP = timedelta(minutes=45)
     stop = threading.Event()
     calls: list[tuple[str, timedelta, timedelta, timedelta, set[str]]] = []
 
@@ -1097,7 +1098,7 @@ def test_passive_job(monkeypatch: pytest.MonkeyPatch, settings: Settings) -> Non
             "eth1",
             timedelta(seconds=5),
             timedelta(seconds=120),
-            timedelta(seconds=360),
+            timedelta(minutes=45),
             {"02:00:5e:00:00:01", "02:00:5e:00:00:f8"},
         )
     ]
