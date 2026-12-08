@@ -668,13 +668,56 @@ class CastStatusAdmin(ReadOnlyAdmin[CastStatus]):
     search_fields = ("interface__mac", "interface__device__friendly_name", "app_name", "title")
 
 
+class ActivityStateFilter(admin.SimpleListFilter):
+    title = "state"
+    parameter_name = "state"
+    _CAST = (CastStatus.PlayerState.PLAYING, CastStatus.PlayerState.PAUSED, CastStatus.PlayerState.BUFFERING)
+    _AFK = ("not-afk", "afk")
+
+    @override
+    def lookups(self, request: HttpRequest, model_admin: admin.ModelAdmin[Any]) -> list[tuple[str, str]]:
+        return [(state.value, str(state.label)) for state in self._CAST] + [(status, status) for status in self._AFK]
+
+    @override
+    def queryset(self, request: HttpRequest, queryset: QuerySet[Any]) -> QuerySet[Any]:
+        value = self.value()
+        if value in CastStatus.PlayerState.values:
+            return queryset.filter(source=Activity.Source.CAST, data__player_state=value)
+        if value in self._AFK:
+            return queryset.filter(source=Activity.Source.AW, data__status=value)
+        return queryset
+
+
 @admin.register(Activity)
 class ActivityAdmin(ReadOnlyAdmin[Activity]):
-    list_display = ("device", "source", "subject", "start", "end", "duration_display")
-    list_filter = ("source",)
+    list_display = (
+        "start",
+        "device_link",
+        "source",
+        "subject",
+        "state_display",
+        "detail_display",
+        "end",
+        "duration_display",
+    )
+    list_display_links = ("start",)
+    list_filter = ("source", ActivityStateFilter)
     list_select_related = ("device",)
     search_fields = ("device__friendly_name", "subject")
     date_hierarchy = "start"
+    ordering = ("-start", "-pk")
+
+    @admin.display(description="device", ordering="device__friendly_name")
+    def device_link(self, activity: Activity) -> str:
+        return format_html('<a href="{}">{}</a>', activity.device.get_absolute_url(), activity.device)
+
+    @admin.display(description="state")
+    def state_display(self, activity: Activity) -> str:
+        return activity.state_label()
+
+    @admin.display(description="detail")
+    def detail_display(self, activity: Activity) -> str:
+        return activity.detail()
 
     @admin.display(description="duration")
     def duration_display(self, activity: Activity) -> str:

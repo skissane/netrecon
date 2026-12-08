@@ -677,18 +677,8 @@ class ActivityRow:
 def _activity_row(activity: Activity, now: datetime) -> ActivityRow:
     title = _str_field(activity.data, "title")
     subtitle = _str_field(activity.data, "subtitle")
-    state_label = ""
-    detail = ""
-    if activity.source == Activity.Source.CAST:
-        player_state = _str_field(activity.data, "player_state")
-        state_label = _PLAYER_STATE_LABELS.get(player_state, player_state)
-        detail = title
-    else:
-        app = _str_field(activity.data, "app")
-        if app and title:
-            detail = f"{app}: {title}"
-        else:
-            detail = title or app
+    detail = activity.detail()
+    state_label = activity.state_label()
     return ActivityRow(
         source=activity.source,
         source_label=str(activity.get_source_display()),
