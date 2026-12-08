@@ -665,7 +665,7 @@ class CastStatusAdmin(ReadOnlyAdmin[CastStatus]):
     list_display = ("interface", "reachable", "app_name", "player_state", "title", "polled_at")
     list_filter = ("reachable", "player_state")
     list_select_related = ("interface", "interface__device")
-    search_fields = ("interface__mac", "interface__device__friendly_name", "app_name", "title")
+    search_fields = ("interface__mac", "interface__device__friendly_name", "app_name", "title", "content_id")
 
 
 @admin.register(Activity)

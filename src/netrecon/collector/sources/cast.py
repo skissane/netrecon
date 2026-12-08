@@ -63,6 +63,11 @@ _MAX_APP_NAME = 200
 _MAX_TITLE = 500
 _MAX_SUBTITLE = 500
 _MAX_ERROR = 300
+_MAX_CONTENT_ID = 500
+
+# Shown when the YouTube app plays with no title or content ID, which is what
+# it reports for Shorts. The brackets mark it as not a real title.
+UNKNOWN_YOUTUBE_TITLE = "[Unknown title: possibly YouTube Shorts?]"
 
 
 @dataclasses.dataclass(frozen=True)
@@ -82,6 +87,7 @@ class RawCastResponse:
     app_name: str = ""
     is_stand_by: bool = False
     player_state: str = ""
+    content_id: str = ""
     title: str = ""
     series_title: str = ""
     season: int | None = None
@@ -98,6 +104,7 @@ class CastSnapshot:
     app_id: str = ""
     app_name: str = ""
     player_state: str = CastStatus.PlayerState.UNKNOWN.value
+    content_id: str = ""
     title: str = ""
     subtitle: str = ""
     error: str = ""
@@ -151,8 +158,10 @@ def _format_subtitle(raw: RawCastResponse) -> str:
 def parse_status(raw: RawCastResponse) -> CastSnapshot:
     """Normalize a ``RawCastResponse`` into a ``CastSnapshot``.
 
-    Titles and subtitles are kept only during active playback (playing, paused,
-    or buffering in a non-screensaver app) so stopped titles are never stored.
+    Titles, subtitles and content IDs are kept only during active playback
+    (playing, paused, or buffering in a non-screensaver app) so stopped titles
+    are never stored. YouTube playing with neither a title nor a content ID
+    (Shorts) gets ``UNKNOWN_YOUTUBE_TITLE``.
     """
     app_id = _clean(raw.app_id, _MAX_APP_ID)
     app_name = _clean(raw.app_name, _MAX_APP_NAME)
@@ -165,31 +174,40 @@ def parse_status(raw: RawCastResponse) -> CastSnapshot:
         player_state = CastStatus.PlayerState.UNKNOWN.value
 
     if CastStatus.is_quiet(app_id, app_name, player_state):
+        content_id = ""
         title = ""
         subtitle = ""
     else:
+        content_id = _clean(raw.content_id, _MAX_CONTENT_ID)
         title = _clean(raw.title, _MAX_TITLE)
         subtitle = _format_subtitle(raw)
+        if not title and not content_id and app_name.casefold() == "youtube":
+            title = UNKNOWN_YOUTUBE_TITLE
 
     return CastSnapshot(
         reachable=True,
         app_id=app_id,
         app_name=app_name,
         player_state=player_state,
+        content_id=content_id,
         title=title,
         subtitle=subtitle,
     )
 
 
-def cast_activity_payload(snapshot: CastSnapshot) -> tuple[str, dict[str, str]] | None:
-    """Return ``(subject, data)`` for an active Cast snapshot, or ``None`` if quiet/unreachable."""
+def cast_activity_payload(snapshot: CastSnapshot) -> tuple[str, dict[str, str | None]] | None:
+    """Return ``(subject, data)`` for an active Cast snapshot, or ``None`` if quiet/unreachable.
+
+    ``content_id`` is ``None`` when the app reported none.
+    """
     if not snapshot.reachable or CastStatus.is_quiet(snapshot.app_id, snapshot.app_name, snapshot.player_state):
         return None
     subject = snapshot.app_name or snapshot.app_id
-    data = {
+    data: dict[str, str | None] = {
         "app_id": snapshot.app_id,
         "app_name": snapshot.app_name,
         "player_state": snapshot.player_state,
+        "content_id": snapshot.content_id or None,
         "title": snapshot.title,
         "subtitle": snapshot.subtitle,
     }
@@ -211,6 +229,7 @@ def matches_cast_activity(
         and activity_data.get("app_id", "") == data["app_id"]
         and activity_data.get("app_name", "") == data["app_name"]
         and activity_data.get("player_state", "") == data["player_state"]
+        and activity_data.get("content_id") == data["content_id"]
         and activity_data.get("title", "") == data["title"]
         and activity_data.get("subtitle", "") == data["subtitle"]
     )
@@ -311,6 +330,7 @@ def probe_pychromecast(address: IPAddress, *, port: int = CAST_PORT, timeout: fl
             app_name=app_name,
             is_stand_by=is_stand_by,
             player_state=media.player_state or "",
+            content_id=media.content_id or "",
             title=media.title or "",
             series_title=media.series_title or "",
             season=_positive_int(media.season),
@@ -574,6 +594,7 @@ def run(
                             "app_id": snap.app_id,
                             "app_name": snap.app_name,
                             "player_state": snap.player_state,
+                            "content_id": snap.content_id,
                             "title": snap.title,
                             "subtitle": snap.subtitle,
                             "polled_at": started,
@@ -589,6 +610,7 @@ def run(
                             "app_id": "",
                             "app_name": "",
                             "player_state": CastStatus.PlayerState.UNKNOWN,
+                            "content_id": "",
                             "title": "",
                             "subtitle": "",
                             "polled_at": started,
