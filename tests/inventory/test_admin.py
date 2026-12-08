@@ -12,6 +12,7 @@ from pytest_django.fixtures import Settings
 
 from netrecon.inventory.admin import DatalistTextInput
 from netrecon.inventory.models import (
+    Activity,
     ActivityWatchTarget,
     CollectorHeartbeat,
     Device,
@@ -21,7 +22,7 @@ from netrecon.inventory.models import (
     ScanRun,
     SourceSchedule,
 )
-from tests.inventory.factories import T0, make_fact, make_interface, make_sighting
+from tests.inventory.factories import T0, make_activity, make_fact, make_interface, make_sighting
 
 pytestmark = pytest.mark.django_db
 
@@ -513,3 +514,33 @@ def test_activitywatch_target_admin(admin_client: Client) -> None:
     assert "Last success at" in page
     listing = admin_client.get(reverse("admin:inventory_activitywatchtarget_changelist")).content.decode()
     assert "alice" in listing
+
+
+def test_activity_admin_shows_state_and_links(admin_client: Client) -> None:
+    device = make_interface().device
+    device.friendly_name = "tv"
+    device.save()
+    playing = make_activity(device, start=T0, end=T0 + timedelta(minutes=5), data={"player_state": "PLAYING"})
+    paused = make_activity(
+        device, start=T0 + timedelta(minutes=5), data={"player_state": "PAUSED", "title": "Some video"}
+    )
+    afk = make_activity(device, source=Activity.Source.AW, subject="alice/afk", data={"status": "afk"})
+    window = make_activity(
+        device, source=Activity.Source.AW, subject="alice/window", data={"app": "firefox", "title": "Example"}
+    )
+    url = reverse("admin:inventory_activity_changelist")
+    listing = admin_client.get(url).content.decode()
+    assert f'href="{device.get_absolute_url()}">tv</a>' in listing
+    for activity in (playing, paused, afk, window):
+        assert reverse("admin:inventory_activity_change", args=[activity.pk]) in listing
+    assert "Paused" in listing
+    assert "Some video" in listing
+    assert "firefox: Example" in listing
+
+    def ids(query: str) -> set[int]:
+        response = admin_client.get(f"{url}?{query}")
+        return {obj.pk for obj in response.context["cl"].result_list}
+
+    assert ids("state=PLAYING") == {playing.pk}
+    assert ids("state=PAUSED") == {paused.pk}
+    assert ids("state=afk") == {afk.pk}

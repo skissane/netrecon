@@ -481,6 +481,29 @@ class Activity(models.Model):
             return f"{label} (ongoing)"
         return label
 
+    def _data_str(self, key: str) -> str:
+        value = self.data.get(key) if isinstance(self.data, dict) else None
+        return value.strip() if isinstance(value, str) else ""
+
+    @property
+    def state(self) -> str:
+        """Cast player state (``PLAYING``, ``PAUSED``, ...) or ActivityWatch AFK status; else empty."""
+        return self._data_str("player_state" if self.source == self.Source.CAST else "status")
+
+    def state_label(self) -> str:
+        state = self.state
+        if self.source == self.Source.CAST and state in CastStatus.PlayerState.values:
+            return str(CastStatus.PlayerState(state).label)
+        return state
+
+    def detail(self) -> str:
+        """Cast title, or ActivityWatch "app: title"."""
+        title = self._data_str("title")
+        if self.source == self.Source.CAST:
+            return title
+        app = self._data_str("app")
+        return f"{app}: {title}" if app and title else title or app
+
     @override
     def __str__(self) -> str:
         subject = f" {self.subject}" if self.subject else ""
