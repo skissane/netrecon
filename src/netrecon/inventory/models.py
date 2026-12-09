@@ -390,7 +390,7 @@ class FingerbankState(models.Model):
 class CastStatus(models.Model):
     """Current playback status of a Google Cast interface, overwritten on each poll.
 
-    Titles and subtitles are cleared whenever playback stops or the device
+    Titles, subtitles and content IDs are cleared whenever playback stops or the device
     becomes unreachable; viewing history is kept separately in ``Activity``.
     """
 
@@ -406,6 +406,8 @@ class CastStatus(models.Model):
     app_id = models.CharField(max_length=100, blank=True, default="")
     app_name = models.CharField(max_length=200, blank=True, default="")
     player_state = models.CharField(max_length=20, choices=PlayerState, default=PlayerState.UNKNOWN)
+    # The media's content ID (for YouTube, the video ID), when the app reports one.
+    content_id = models.CharField(max_length=500, blank=True, default="")
     title = models.CharField(max_length=500, blank=True, default="")
     subtitle = models.CharField(max_length=500, blank=True, default="")
     polled_at = models.DateTimeField(db_index=True)

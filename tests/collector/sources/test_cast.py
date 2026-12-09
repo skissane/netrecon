@@ -132,6 +132,63 @@ def test_parse_status_clears_title_when_idle_or_backdrop() -> None:
     assert unknown.title == ""
 
 
+def test_parse_status_keeps_content_id_only_while_active() -> None:
+    playing = cast.parse_status(
+        cast.RawCastResponse(
+            app_id="2C6A6E3D", app_name="YouTube", player_state="PLAYING", content_id=" abcDEF12345 ", title="Video"
+        )
+    )
+    assert playing.content_id == "abcDEF12345"
+    assert playing.title == "Video"
+
+    idle = cast.parse_status(
+        cast.RawCastResponse(app_id="2C6A6E3D", app_name="YouTube", player_state="IDLE", content_id="abcDEF12345")
+    )
+    assert idle.content_id == ""
+
+
+def test_parse_status_marks_untitled_youtube_as_possible_shorts() -> None:
+    shorts = cast.parse_status(cast.RawCastResponse(app_id="2C6A6E3D", app_name="YouTube", player_state="PLAYING"))
+    assert shorts.title == cast.UNKNOWN_YOUTUBE_TITLE
+    assert shorts.content_id == ""
+
+    with_id = cast.parse_status(
+        cast.RawCastResponse(app_id="2C6A6E3D", app_name="YouTube", player_state="PLAYING", content_id="abcDEF12345")
+    )
+    assert with_id.title == ""
+
+    other_app = cast.parse_status(cast.RawCastResponse(app_id="CA5E8412", app_name="Netflix", player_state="PLAYING"))
+    assert other_app.title == ""
+
+    idle = cast.parse_status(cast.RawCastResponse(app_id="2C6A6E3D", app_name="YouTube", player_state="IDLE"))
+    assert idle.title == ""
+
+
+def test_cast_activity_payload_records_content_id() -> None:
+    playing = cast.CastSnapshot(
+        reachable=True,
+        app_id="2C6A6E3D",
+        app_name="YouTube",
+        player_state=CastStatus.PlayerState.PLAYING,
+        content_id="abcDEF12345",
+        title="Video",
+    )
+    payload = cast.cast_activity_payload(playing)
+    assert payload is not None
+    subject, data = payload
+    assert data["content_id"] == "abcDEF12345"
+    assert cast.matches_cast_activity(subject, data, playing)
+    assert not cast.matches_cast_activity(
+        subject, data, cast.CastSnapshot(**{**playing.__dict__, "content_id": "zyxWVU98765"})
+    )
+
+    # Intervals recorded before content IDs were stored still match a snapshot without one.
+    no_id = cast.CastSnapshot(**{**playing.__dict__, "content_id": ""})
+    legacy = {key: value for key, value in data.items() if key != "content_id"}
+    assert cast.matches_cast_activity(subject, legacy, no_id)
+    assert not cast.matches_cast_activity(subject, legacy, playing)
+
+
 def test_correlate_polls_uses_neighbour_table_and_handles_reassignment() -> None:
     ip1 = ipaddress.ip_address("192.0.2.21")
     ip2 = ipaddress.ip_address("192.0.2.22")
@@ -281,6 +338,7 @@ def test_run_overwrites_status_clears_stopped_titles_and_keeps_unreachable(
             app_id="233637DE",
             app_name="YouTube",
             player_state="PLAYING",
+            content_id="abcDEF12345",
             title="Secret Video Title",
             artist="Channel One",
         ),
@@ -306,6 +364,7 @@ def test_run_overwrites_status_clears_stopped_titles_and_keeps_unreachable(
     assert tv_status.app_name == "YouTube"
     assert tv_status.player_state == CastStatus.PlayerState.PLAYING
     assert tv_status.title == "Secret Video Title"
+    assert tv_status.content_id == "abcDEF12345"
     assert tv_status.subtitle == "Channel One"
     assert tv_status.last_reachable_at is not None
     first_reachable_at = tv_status.last_reachable_at
@@ -338,6 +397,7 @@ def test_run_overwrites_status_clears_stopped_titles_and_keeps_unreachable(
     assert not tv_after.reachable
     assert tv_after.app_name == ""
     assert tv_after.title == ""
+    assert tv_after.content_id == ""
     assert tv_after.subtitle == ""
     assert tv_after.player_state == CastStatus.PlayerState.UNKNOWN
     assert tv_after.last_error == "host unreachable"
@@ -399,6 +459,7 @@ def test_cast_activity_payload_and_matching() -> None:
             "app_id": "233637DE",
             "app_name": "YouTube",
             "player_state": CastStatus.PlayerState.PLAYING,
+            "content_id": None,
             "title": "Video One",
             "subtitle": "Channel A",
         },
@@ -477,6 +538,7 @@ def test_run_records_activity_intervals_across_state_transitions(monkeypatch: py
         "app_id": "233637DE",
         "app_name": "YouTube",
         "player_state": "PLAYING",
+        "content_id": None,
         "title": "Episode 1",
         "subtitle": "Creator A",
     }
