@@ -1,5 +1,9 @@
 """The admin's Health page, showing source schedules, "Run now" controls, and health checks."""
 
+from dataclasses import dataclass
+from datetime import datetime
+
+from django.conf import settings
 from django.contrib import admin, messages
 from django.http import HttpRequest, HttpResponse
 from django.shortcuts import redirect
@@ -9,16 +13,58 @@ from django.utils import timezone
 from django.views.decorators.http import require_POST
 
 from netrecon.collector import health
-from netrecon.inventory.models import ScanRequest, SourceSchedule, heartbeat_is_fresh
+from netrecon.core import version
+from netrecon.core.durations import format_duration
+from netrecon.inventory.models import ScanRequest, SourceSchedule, UpdateCheckState, heartbeat_is_fresh
+
+
+@dataclass(frozen=True)
+class UpdateBanner:
+    running_sha: str
+    running_short: str
+    target_sha: str
+    target_short: str
+    ahead_by: int
+    compare_url: str
+    checked_ago: str
+
+
+def update_banner(now: datetime) -> UpdateBanner | None:
+    """Return update details for the Health page banner when a newer published image is ready."""
+    current_sha = version.running_sha().strip().lower()
+    if not current_sha:
+        return None
+    state = UpdateCheckState.objects.filter(pk=1, running_sha=current_sha).first()
+    if (
+        state is None
+        or state.checked_at is None
+        or state.status != UpdateCheckState.Status.UPDATE_AVAILABLE
+        or not state.image_available
+        or state.ahead_by <= 0
+        or not state.target_sha
+        or state.target_sha == current_sha
+    ):
+        return None
+    return UpdateBanner(
+        running_sha=current_sha,
+        running_short=version.short_sha(current_sha),
+        target_sha=state.target_sha,
+        target_short=version.short_sha(state.target_sha),
+        ahead_by=state.ahead_by,
+        compare_url=version.compare_url(settings.NETRECON_GITHUB_REPO, current_sha, state.target_sha),
+        checked_ago=f"{format_duration(now - state.checked_at, whole_seconds=True)} ago",
+    )
 
 
 def health_page(request: HttpRequest) -> HttpResponse:
     checks = health.run_checks()
     db_failed = any(c.name == "Database" and c.status != health.Status.OK for c in checks)
     source_rows: list[health.SourceStatusRow] = []
+    banner: UpdateBanner | None = None
     if not db_failed:
         now = timezone.now()
         source_rows = health.source_schedule_rows(now, collector_alive=heartbeat_is_fresh(now))
+        banner = update_banner(now)
     context = {
         **admin.site.each_context(request),
         "title": "Health",
@@ -26,6 +72,7 @@ def health_page(request: HttpRequest) -> HttpResponse:
         "overall": health.overall(checks),
         "source_rows": source_rows,
         "can_run_any": any(row.can_run_now for row in source_rows),
+        "update_banner": banner,
     }
     return TemplateResponse(request, "admin/health.html", context)
 

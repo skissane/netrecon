@@ -155,9 +155,11 @@ ALLOWED_HOSTS = ["localhost", "127.0.0.1", "[::1]", *NETRECON_PUBLIC_HOSTS]
 CSRF_TRUSTED_ORIGINS = [f"https://{host}" for host in NETRECON_PUBLIC_HOSTS]
 SECURE_PROXY_SSL_HEADER = ("HTTP_X_FORWARDED_PROTO", "https") if NETRECON_PUBLIC_HOSTS else None
 
-# The commit the image was built from, shown in the admin header.
+# The container image this stack runs and the commit it was built from.
+NETRECON_IMAGE = os.environ.get("NETRECON_IMAGE", "").strip()
 NETRECON_COMMIT_ID = os.environ.get("NETRECON_COMMIT_ID", "").strip()
-NETRECON_COMMIT_URL_BASE = "https://github.com/skissane/netrecon/commit/"
+NETRECON_GITHUB_REPO = "skissane/netrecon"
+NETRECON_COMMIT_URL_BASE = f"https://github.com/{NETRECON_GITHUB_REPO}/commit/"
 
 
 def _env_network(name: str) -> ipaddress.IPv4Network | ipaddress.IPv6Network | None:
@@ -251,6 +253,7 @@ NETRECON_TUYA_INTERVAL = timedelta(seconds=_env_positive_int("NETRECON_TUYA_INTE
 NETRECON_CAST_INTERVAL = timedelta(seconds=_env_positive_int("NETRECON_CAST_INTERVAL_SECONDS", 60))
 NETRECON_FINGERBANK_INTERVAL = timedelta(seconds=_env_positive_int("NETRECON_FINGERBANK_INTERVAL_SECONDS", 900))
 NETRECON_AW_INTERVAL = timedelta(seconds=_env_positive_int("NETRECON_AW_INTERVAL_SECONDS", 300))
+NETRECON_UPDATE_CHECK_INTERVAL = timedelta(seconds=_env_positive_int("NETRECON_UPDATE_CHECK_INTERVAL_SECONDS", 3600))
 
 # netrecon's SSH client key (created by the collector; the public key is beside
 # it with ".pub" added), for pulling ActivityWatch data from desktops.

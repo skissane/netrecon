@@ -25,6 +25,7 @@ from netrecon.inventory.models import (
     ScanRequest,
     ScanRun,
     SourceSchedule,
+    UpdateCheckState,
 )
 from tests.collector.test_runner import SUBNETS
 from tests.fixtures import FIXTURES
@@ -226,7 +227,9 @@ def test_sources_follow_settings(settings: Settings) -> None:
     settings.NETRECON_PASSIVE_FLUSH_INTERVAL = timedelta(seconds=15)
     sources = {source.name: source for source in health.sources()}
     periodic = {name: source.timeout.total_seconds() for name, source in sources.items() if name != "passive"}
-    assert periodic == {job.name: job.timeout for job in runner.jobs() if job.name != "fingerbank"}
+    assert periodic == {
+        job.name: job.timeout for job in runner.jobs() if job.name not in ("fingerbank", "update_check")
+    }
     assert sources["arp-scan"].interval == timedelta(minutes=7)
     assert sources["passive"] == Source("passive", timedelta(minutes=6), timedelta(seconds=15))
 
@@ -260,6 +263,7 @@ def test_run_checks() -> None:
         "Source cast",
         "Source passive",
         "Fingerbank",
+        "Version",
         "Collector errors",
         "Devices",
     ]
@@ -667,3 +671,111 @@ def test_run_checks_includes_activitywatch_targets(settings: Settings, tmp_path:
     assert "SSH client key" in names
     assert f"ActivityWatch alice@{device}" in names
     assert f"ActivityWatch bob@{device}" not in names
+
+
+@pytest.mark.django_db
+def test_check_update(settings: Settings) -> None:
+    sha_old = "1111111111111111111111111111111111111111"
+    sha_new = "2222222222222222222222222222222222222222"
+    settings.NETRECON_UPDATE_CHECK_INTERVAL = timedelta(hours=1)
+    heartbeat = CollectorHeartbeat(pk=1, started=T0 - timedelta(minutes=1), last_alive=T0)
+
+    settings.NETRECON_IMAGE = ""
+    settings.NETRECON_COMMIT_ID = ""
+    assert health.check_update(heartbeat, T0) == Check("Version", Status.OK, "unknown commit")
+
+    settings.NETRECON_IMAGE = f"ghcr.io/skissane/netrecon:sha-{sha_old}"
+    assert health.check_update(heartbeat, T0) == Check("Version", Status.PENDING, "1111111; not checked yet")
+    late = T0 + timedelta(hours=2)
+    assert health.check_update(heartbeat, late) == Check(
+        "Version", Status.FAILED, "1111111; no check since the collector started 2h 1m ago"
+    )
+
+    checked = T0 - timedelta(minutes=10)
+    state = UpdateCheckState.objects.create(
+        pk=1,
+        status=UpdateCheckState.Status.UP_TO_DATE,
+        running_sha=sha_old,
+        target_sha=sha_old,
+        checked_at=checked,
+        attempted_at=checked,
+    )
+    assert health.check_update(heartbeat, T0) == Check("Version", Status.OK, "1111111 up to date; checked 10m ago")
+
+    state.status = UpdateCheckState.Status.IMAGE_PENDING
+    state.target_sha = sha_new
+    state.ahead_by = 2
+    state.save()
+    assert health.check_update(heartbeat, T0) == Check(
+        "Version", Status.OK, "1111111; 2 commits behind, image not published; checked 10m ago"
+    )
+
+    state.status = UpdateCheckState.Status.UPDATE_AVAILABLE
+    state.image_available = True
+    state.save()
+    assert health.check_update(heartbeat, T0) == Check(
+        "Version", Status.OK, "1111111 -> 2222222 available (2 commits); checked 10m ago"
+    )
+
+    # A failed check keeps the last good result and doesn't fail.
+    state.attempted_at = T0 - timedelta(minutes=5)
+    state.last_error = "timed out"
+    state.save()
+    assert health.check_update(heartbeat, T0) == Check(
+        "Version", Status.OK, "1111111 -> 2222222 available (2 commits); check failed 5m ago: timed out"
+    )
+
+    state.rate_limited_until = T0 + timedelta(minutes=30)
+    state.last_error = "HTTP 403 rate limited"
+    state.save()
+    assert health.check_update(heartbeat, T0) == Check(
+        "Version", Status.OK, "1111111 -> 2222222 available (2 commits); rate limited for 30 min"
+    )
+
+    # Immediately after upgrading to sha_new, state for sha_old doesn't count.
+    settings.NETRECON_IMAGE = f"ghcr.io/skissane/netrecon:sha-{sha_new}"
+    assert health.check_update(heartbeat, T0) == Check("Version", Status.PENDING, "2222222; not checked yet")
+
+    settings.NETRECON_IMAGE = f"ghcr.io/skissane/netrecon:sha-{sha_old}"
+    state.status = UpdateCheckState.Status.DIVERGED
+    state.rate_limited_until = None
+    state.last_error = ""
+    state.save()
+    assert health.check_update(heartbeat, T0) == Check("Version", Status.OK, "1111111 not on master; checked 10m ago")
+
+    # A check that stopped running fails.
+    assert health.check_update(heartbeat, T0 + timedelta(hours=3)) == Check(
+        "Version", Status.FAILED, "1111111 not on master; checked 3h 10m ago; interval 1h"
+    )
+
+
+@pytest.mark.django_db
+def test_health_page_update_banner(client: Client, settings: Settings) -> None:
+    sha_old = "1111111111111111111111111111111111111111"
+    sha_new = "2222222222222222222222222222222222222222"
+    settings.NETRECON_IMAGE = f"ghcr.io/skissane/netrecon:sha-{sha_old}"
+    client.force_login(User.objects.create_superuser(username="netadmin", password="x"))
+
+    state = UpdateCheckState.objects.create(
+        pk=1,
+        status=UpdateCheckState.Status.IMAGE_PENDING,
+        running_sha=sha_old,
+        target_sha=sha_new,
+        ahead_by=3,
+        image_available=False,
+        checked_at=timezone.now() - timedelta(minutes=5),
+    )
+    # Not shown while image is still pending on GHCR.
+    assert "Update available" not in client.get("/admin/health/").content.decode()
+
+    state.status = UpdateCheckState.Status.UPDATE_AVAILABLE
+    state.image_available = True
+    state.save()
+    html = client.get("/admin/health/").content.decode()
+    assert "Update available" in html
+    assert "3 commits" in html
+    assert f"https://github.com/skissane/netrecon/compare/{sha_old}...{sha_new}" in html
+
+    # Not shown after upgrading to the target SHA.
+    settings.NETRECON_IMAGE = f"ghcr.io/skissane/netrecon:sha-{sha_new}"
+    assert "Update available" not in client.get("/admin/health/").content.decode()

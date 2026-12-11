@@ -19,6 +19,7 @@ from netrecon.core import cf_access, views
 
 
 def test_settings_rows(settings: Settings) -> None:
+    settings.NETRECON_IMAGE = "ghcr.io/skissane/netrecon:sha-0123456789abcdef"
     settings.NETRECON_PUBLIC_HOSTS = ["netrecon.example.com"]
     settings.NETRECON_CF_ACCESS_TEAM_DOMAIN = "https://example.cloudflareaccess.com"
     settings.NETRECON_CF_ACCESS_AUD = "0123456789abcdef"
@@ -42,6 +43,7 @@ def test_settings_rows(settings: Settings) -> None:
     settings.NETRECON_TUYA_INTERVAL = timedelta(seconds=1800)
     settings.NETRECON_FINGERBANK_INTERVAL = timedelta(seconds=900)
     settings.NETRECON_AW_INTERVAL = timedelta(seconds=300)
+    settings.NETRECON_UPDATE_CHECK_INTERVAL = timedelta(seconds=3600)
     settings.NETRECON_SSH_CLIENT_KEY_FILE = Path("/data/ssh_client_key")
     settings.NETRECON_LAN_IP_RANGE = ip_network("192.0.2.250/32")
     settings.NETRECON_FINGERBANK_API_KEY_FILE = Path("/data/fingerbank_api_key")
@@ -53,6 +55,7 @@ def test_settings_rows(settings: Settings) -> None:
     settings.NETRECON_OUI_FILE = None
     settings.DEBUG = False
     rows = dict(views.settings_rows())
+    assert rows["NETRECON_IMAGE"] == "ghcr.io/skissane/netrecon:sha-0123456789abcdef"
     assert rows["NETRECON_PUBLIC_HOSTS"] == "netrecon.example.com"
     assert rows["NETRECON_CF_ACCESS_TEAM_DOMAIN"] == "https://example.cloudflareaccess.com"
     assert rows["NETRECON_CF_ACCESS_AUD"] == "0123456789abcdef"
@@ -76,6 +79,7 @@ def test_settings_rows(settings: Settings) -> None:
     assert rows["NETRECON_TUYA_INTERVAL_SECONDS"] == "1800"
     assert rows["NETRECON_FINGERBANK_INTERVAL_SECONDS"] == "900"
     assert rows["NETRECON_AW_INTERVAL_SECONDS"] == "300"
+    assert rows["NETRECON_UPDATE_CHECK_INTERVAL_SECONDS"] == "3600"
     assert rows["NETRECON_SSH_CLIENT_KEY_FILE"] == "/data/ssh_client_key"
     assert rows["NETRECON_LAN_IP_RANGE"] == "192.0.2.250/32"
     assert rows["NETRECON_FINGERBANK_API_KEY_FILE"] == "/data/fingerbank_api_key"
@@ -93,10 +97,15 @@ def test_show_path() -> None:
 
 
 @pytest.mark.django_db
-def test_settings_page(client: Client) -> None:
+def test_settings_page(client: Client, settings: Settings) -> None:
+    sha = "0123456789abcdef0123456789abcdef01234567"
+    settings.NETRECON_IMAGE = f"ghcr.io/skissane/netrecon:sha-{sha}"
     assert client.get("/admin/settings/").status_code == 302
     client.force_login(User.objects.create_superuser(username="netadmin", password="x"))
     content = client.get("/admin/settings/").content.decode()
+    assert "Running SHA" in content
+    assert f'href="https://github.com/skissane/netrecon/commit/{sha}"' in content
+    assert f"<code>{sha}</code>" in content
     assert "NETRECON_PUBLIC_HOSTS" in content
     assert "http://testserver/" in content
     assert 'href="/admin/settings/"' in client.get("/admin/").content.decode()

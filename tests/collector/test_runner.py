@@ -34,6 +34,7 @@ from netrecon.collector.sources import (
     ssdp,
     ssh,
     tuya,
+    update_check,
     wsd,
 )
 from netrecon.collector.tools import ToolError
@@ -114,6 +115,7 @@ def test_run_schedules_the_jobs(monkeypatch: pytest.MonkeyPatch, settings: Setti
         "cast",
         "fingerbank",
         "activitywatch",
+        "update_check",
         "passive",
         "nmap",
     ]
@@ -172,6 +174,8 @@ def lan_found(monkeypatch: pytest.MonkeyPatch, settings: Settings) -> None:
     monkeypatch.setattr(tuya, "run", lambda interface, targets, *, timeout: "")
     # Cast finds nothing, unless a test says otherwise.
     monkeypatch.setattr(cast, "run", lambda interface, *, timeout, gap, self_macs: True)
+    # Version check is a no-op, unless a test says otherwise.
+    monkeypatch.setattr(update_check, "run", lambda running_sha, *, repo, ghcr_repo, timeout: True)
 
 
 @pytest.mark.django_db
@@ -1764,6 +1768,25 @@ def test_ensure_ssh_client_key_reports_errors(settings: Settings, tmp_path: Path
     settings.NETRECON_SSH_CLIENT_KEY_FILE = tmp_path / "missing" / "ssh_client_key"
     runner.ensure_ssh_client_key()
     assert "Could not create SSH client key" in Event.objects.get().detail
+
+
+@pytest.mark.django_db
+def test_update_check_job(monkeypatch: pytest.MonkeyPatch, settings: Settings) -> None:
+    sha = "0123456789abcdef0123456789abcdef01234567"
+    settings.NETRECON_UPDATE_CHECK_INTERVAL = timedelta(seconds=1800)
+    settings.NETRECON_IMAGE = f"ghcr.io/example/netrecon:sha-{sha}"
+    settings.NETRECON_GITHUB_REPO = "skissane/netrecon"
+    calls: list[tuple[str, str, str, float]] = []
+
+    def fake_run(running_sha: str, *, repo: str, ghcr_repo: str, timeout: float) -> bool:
+        calls.append((running_sha, repo, ghcr_repo, timeout))
+        return True
+
+    monkeypatch.setattr(update_check, "run", fake_run)
+    job = runner.update_check_job()
+    assert (job.name, job.interval, job.timeout) == ("update_check", 1800, runner.UPDATE_CHECK_TIMEOUT)
+    assert job.run(15)
+    assert calls == [(sha, "skissane/netrecon", "example/netrecon", 15)]
 
 
 @pytest.mark.django_db

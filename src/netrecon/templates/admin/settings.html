@@ -139,6 +139,22 @@
           </tr>
         </thead>
         <tbody>
+          <tr>
+            <td>Running SHA</td>
+            <td>
+              {% if running_sha %}
+                {% if running_sha_url %}
+                  <a href="{{ running_sha_url }}"
+                     target="_blank"
+                     rel="noopener noreferrer"><code>{{ running_sha }}</code></a>
+                {% else %}
+                  <code>{{ running_sha }}</code>
+                {% endif %}
+              {% else %}
+                —
+              {% endif %}
+            </td>
+          </tr>
           {% for name, value in rows %}
             <tr>
               <td>

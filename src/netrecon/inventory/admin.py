@@ -46,6 +46,7 @@ from netrecon.inventory.models import (
     ScanRequest,
     ScanRun,
     SourceSchedule,
+    UpdateCheckState,
     heartbeat_is_fresh,
     online_devices_q,
 )
@@ -658,6 +659,20 @@ class EventAdmin(ReadOnlyAdmin[Event]):
 @admin.register(CollectorHeartbeat)
 class CollectorHeartbeatAdmin(ReadOnlyAdmin[CollectorHeartbeat]):
     list_display = ("last_alive", "started")
+
+
+@admin.register(UpdateCheckState)
+class UpdateCheckStateAdmin(ReadOnlyAdmin[UpdateCheckState]):
+    list_display = (
+        "status",
+        "running_sha",
+        "target_sha",
+        "ahead_by",
+        "image_available",
+        "checked_at",
+        "attempted_at",
+        "last_error",
+    )
 
 
 @admin.register(CastStatus)
