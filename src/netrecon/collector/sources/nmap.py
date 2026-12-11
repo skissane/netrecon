@@ -23,6 +23,9 @@ logger = logging.getLogger(__name__)
 
 SOURCE = "nmap"
 PROFILE_STANDARD = "standard"
+# Sentinel ScanRequest.target meaning "scan this machine via its Docker bridge
+# gateway". Not an IP address, so validate_target() can never accept it.
+HOST_TARGET = "host"
 
 MAX_XML_BYTES = 1024 * 1024
 MAX_FACT_VALUE_LENGTH = 200
@@ -188,8 +191,16 @@ def parse(
     *,
     fallback_mac: str | None = None,
     known_macs: Mapping[IPAddress, str] = {},
+    force_mac: str | None = None,
+    drop_addresses: bool = False,
 ) -> NmapResult:
     """Parse ``nmap -oX -`` XML output into observations and a human-readable summary.
+
+    When ``force_mac`` is set, every host observation is attributed to it and
+    any ``<address addrtype="mac">`` in the XML is ignored (used for bridge
+    scans of the host itself, where nmap sees the bridge's MAC). When
+    ``drop_addresses`` is true, observations carry ``address=None`` so the
+    bridge IP is not recorded as an address sighting.
 
     Raises ``ValueError`` if ``xml_text`` is empty, oversized, malformed, or not
     an ``<nmaprun>`` document.
@@ -220,7 +231,10 @@ def parse(
             elif addrtype == "mac" and xml_mac is None:
                 xml_mac = _valid_mac(raw_addr)
 
-        mac = xml_mac or _valid_mac(fallback_mac) or (_valid_mac(known_macs.get(address)) if address else None)
+        if force_mac is not None:
+            mac = _valid_mac(force_mac)
+        else:
+            mac = xml_mac or _valid_mac(fallback_mac) or (_valid_mac(known_macs.get(address)) if address else None)
 
         facts_set: set[tuple[str, str]] = set()
 
@@ -289,7 +303,7 @@ def parse(
                 mac=mac,
                 source=SOURCE,
                 seen=seen,
-                address=address,
+                address=None if drop_addresses else address,
                 facts=tuple(sorted(facts_set)),
             )
         )

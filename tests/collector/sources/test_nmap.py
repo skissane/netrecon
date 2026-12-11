@@ -163,3 +163,25 @@ def test_parse_host_down() -> None:
 def test_parse_rejects_malformed_or_invalid_xml(bad_xml: str) -> None:
     with pytest.raises(ValueError, match="invalid nmap XML"):
         nmap.parse(bad_xml, SEEN)
+
+
+def test_parse_force_mac_and_drop_addresses() -> None:
+    # nmap_ipv4.xml carries <address addr="02:00:5E:00:00:20" addrtype="mac">;
+    # force_mac must override it and drop_addresses must set address=None.
+    result = nmap.parse(
+        read_fixture("nmap_ipv4.xml"),
+        SEEN,
+        force_mac="02:00:5e:00:00:01",
+        drop_addresses=True,
+    )
+    assert result.host_up is True
+    assert len(result.observations) == 1
+    obs = result.observations[0]
+    assert obs.mac == "02:00:5e:00:00:01"
+    assert obs.address is None
+    assert ("service", "22/tcp ssh (OpenSSH 9.6p1 Ubuntu Linux)") in obs.facts
+
+
+def test_validate_target_rejects_host_sentinel() -> None:
+    with pytest.raises(ValueError, match="invalid address"):
+        nmap.validate_target(nmap.HOST_TARGET, [ipaddress.ip_network("192.0.2.0/24")])

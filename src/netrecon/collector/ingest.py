@@ -276,6 +276,12 @@ def ingest(
     )
 
 
+def host_primary_mac(host_macs: Collection[str]) -> str | None:
+    """The normalized primary MAC for the host device, or ``None`` if unset."""
+    normalized = {normalize_mac(mac) for mac in host_macs}
+    return min(normalized) if normalized else None
+
+
 def sync_host(
     host_macs: Collection[str],
     host_ips: Collection[IPAddress] = (),
@@ -292,9 +298,10 @@ def sync_host(
     with its events, and a Device left empty is deleted. Returns the host
     ``Device``, or ``None`` if ``host_macs`` is empty.
     """
-    host = {normalize_mac(mac) for mac in host_macs}
-    if not host:
+    primary_mac = host_primary_mac(host_macs)
+    if primary_mac is None:
         return None
+    host = {normalize_mac(mac) for mac in host_macs}
     macs = sorted(host | {normalize_mac(mac) for mac in extra_macs})
     seen = now or timezone.now()
     if seen.tzinfo is None:
@@ -364,7 +371,7 @@ def sync_host(
             device.save(update_fields=["first_seen", "last_seen"])
 
         if host_ips:
-            primary = interfaces[min(host)]
+            primary = interfaces[primary_mac]
             observation = Observation(mac=primary.mac, source=HOST_SOURCE, seen=seen)
             for address in sorted(set(host_ips), key=lambda ip: (ip.version, ip.packed)):
                 _address(primary, observation, address, address_gap)
