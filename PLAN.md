@@ -121,7 +121,8 @@ Each source has three separate layers: **run** (subprocess or socket I/O), **par
 
 ## 5. Data model (app `inventory`)
 
-- **Device**: `friendly_name`, `owner` (free text, e.g. a family member), `category` (phone, tablet, PC, TV, IoT, infrastructure…), `notes`, `ignored` (bool), and cached `first_seen`/`last_seen`. One row per real-world thing.
+- **Owner**: `name` (unique), `kind` (person, room or household), `notes`, and for rooms `usual_people` (person owners). One list shared by device ownership and activity attribution (#104).
+- **Device**: `friendly_name`, `owner` (FK to Owner, optional), `category` (phone, tablet, PC, TV, IoT, infrastructure…), `notes`, `ignored` (bool), and cached `first_seen`/`last_seen`. One row per real-world thing.
 - **Interface**: `mac` (unique), FK to Device, `vendor` (from the OUI database), `locally_administered` (bool; set means the MAC is probably randomised), `first_seen`, `last_seen`. Every new MAC automatically gets a new Device.
 - **AddressSighting**: FK to Interface, `family` (4 or 6), `address`, `scope` (global, link-local, ULA), `first_seen`, `last_seen`, `sources`. These are **intervals**: a new observation extends the open interval if it comes within `GAP` (default 3 × the scan interval; 60 minutes for the passive sniffer, which has no scan interval) of `last_seen`, and otherwise starts a new row.
 - **Fact**: FK to Interface, `source` (mdns, dhcp, netbios, wsd, ssdp, rdns, nmap…), `key` (hostname, model, friendly_name, service, os…), `value`, `first_seen`, `last_seen`. One generic table for every kind of name or attribute discovered, kept as intervals too.
@@ -275,7 +276,7 @@ Write the findings down in the repo. If anything fails, revisit §3 before build
 2. **License** for the public repo (MIT or Apache-2.0?). The taxtracker code being reused is my own, so either works.
 3. **mDNS:** python-zeroconf (planned) or `avahi-browse` with an avahi daemon inside the container? *Decided: python-zeroconf (#6).*
 4. **Default intervals and windows** (`ONLINE_WINDOW` 10 min, arp-scan every 5 min, `IPV6_ONLY_WINDOW` 24 h): OK as starting values?
-5. **Owner and category:** free text, or a fixed list of family members and categories?
+5. **Owner and category:** free text, or a fixed list of family members and categories? *Decided: owner is a list (`Owner`, #105); category stays free text with suggestions.*
 6. **Notifications** in Phase 4: which channel, if any?
 
 ## 15. Risks

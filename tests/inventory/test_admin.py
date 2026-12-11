@@ -5,7 +5,9 @@ import pytest
 from django.contrib.admin.models import ADDITION, CHANGE, DELETION, LogEntry
 from django.contrib.auth.models import Permission, User
 from django.contrib.contenttypes.models import ContentType
+from django.db import connection
 from django.test import Client
+from django.test.utils import CaptureQueriesContext
 from django.urls import reverse
 from django.utils import timezone
 from pytest_django.fixtures import Settings
@@ -661,3 +663,23 @@ def test_owner_admin_crud_and_validation(admin_client: Client) -> None:
     assert "Household" in listing
     assert admin_client.get(changelist_url, {"kind__exact": Owner.Kind.ROOM}).status_code == 200
     assert admin_client.get(changelist_url, {"q": "Early riser"}).status_code == 200
+
+
+def test_device_list_owner_choices_queried_once(admin_client: Client) -> None:
+    make_owner("Alice")
+    bob = make_owner("Bob")
+    make_interface("02:00:5e:00:01:ff", device=Device.objects.create(first_seen=T0, last_seen=T0, owner=bob))
+    url = reverse("admin:inventory_device_changelist")
+
+    def owner_queries(device_count: int) -> int:
+        for n in range(Device.objects.count(), device_count):
+            make_interface(f"02:00:5e:00:01:{n:02x}")
+        with CaptureQueriesContext(connection) as ctx:
+            response = admin_client.get(url)
+        assert response.status_code == 200
+        assert response.content.count(b">Bob</option>") == device_count
+        assert response.content.count(b" selected>Bob</option>") == 1
+        return sum('FROM "inventory_owner"' in q["sql"] and "ORDER BY" in q["sql"] for q in ctx.captured_queries)
+
+    # One for the list filter, one shared by every row's select.
+    assert owner_queries(2) == owner_queries(5) == 2

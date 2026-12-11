@@ -319,6 +319,24 @@ class DeviceAdmin(admin.ModelAdmin[Device]):
         return queryset
 
     @override
+    def get_changelist_form(self, request: HttpRequest, **kwargs: Any) -> type[forms.ModelForm[Device]]:
+        base = super().get_changelist_form(request, **kwargs)
+        owner_choices: list[Any] | None = None
+
+        class ChangelistForm(base):  # type: ignore[valid-type,misc]
+            """Shares one owner query between the rows' selects."""
+
+            def __init__(self, *args: Any, **form_kwargs: Any) -> None:
+                nonlocal owner_choices
+                super().__init__(*args, **form_kwargs)
+                field = self.fields["owner"]
+                if owner_choices is None:
+                    owner_choices = list(field.widget.choices)
+                field.widget.choices = owner_choices
+
+        return ChangelistForm
+
+    @override
     def get_form(
         self, request: HttpRequest, obj: Device | None = None, change: bool = False, **kwargs: Any
     ) -> type[forms.ModelForm[Device]]:
