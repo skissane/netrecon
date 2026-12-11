@@ -253,7 +253,7 @@ def test_unknown_activity_unknown_owner_and_room_owner_are_errors() -> None:
     assert [(e.line_number, e.message) for e in plan.errors] == [
         (1, "unknown activity id 999999"),
         (2, "unknown owner 'Nonexistent'"),
-        (3, "owner 'Living Room' is a room and cannot be attributed activity"),
+        (3, "owner 'Living Room' is a room"),
     ]
     assert Owner.objects.count() == 1
     assert Activity.objects.count() == 2
@@ -349,4 +349,78 @@ def test_session_row_round_trip() -> None:
         ParsedAttributionRow(line_number=2, activity_id=10, owner_name="Alice", by="ai", note={"reason": "ok"}),
         ParsedAttributionRow(line_number=3, activity_id=11, owner_name="unknown", by="human", note=None),
     ]
+    assert deserialize_parsed_rows(serialize_parsed_rows(rows)) == rows
+
+
+def test_parse_splits_on_newlines_only() -> None:
+    line = json.dumps({"id": 1, "owner": "Alice", "note": "a b c\x85d"}, ensure_ascii=False)
+    rows, errors = parse_attribution_jsonl(line + "\r\n")
+    assert errors == []
+    assert rows == [
+        ParsedAttributionRow(line_number=1, activity_id=1, owner_name="Alice", by="ai", note={"reason": "a b c\x85d"})
+    ]
+
+
+def test_unedited_export_of_all_activities_uploads_as_unchanged() -> None:
+    alice = make_owner("Alice", kind=Owner.Kind.PERSON)
+    bob = make_owner("Bob", kind=Owner.Kind.PERSON)
+    device = Device.objects.create(friendly_name="TV", first_seen=T0, last_seen=T0, owner=alice)
+    unattributed = make_activity(device, start=T0, end=T0 + timedelta(minutes=5))
+    by_rule = make_activity(
+        device,
+        start=T0 + timedelta(minutes=5),
+        end=T0 + timedelta(minutes=10),
+        attributed_to=alice,
+        attribution=Activity.Attribution.OWNER,
+        attributed_by=Activity.AttributedBy.RULE,
+        attributed_at=T0,
+    )
+    edited_rule = make_activity(
+        device,
+        start=T0 + timedelta(minutes=10),
+        end=T0 + timedelta(minutes=15),
+        attributed_to=alice,
+        attribution=Activity.Attribution.OWNER,
+        attributed_by=Activity.AttributedBy.RULE,
+        attributed_at=T0,
+    )
+    by_human = make_activity(
+        device,
+        start=T0 + timedelta(minutes=15),
+        end=T0 + timedelta(minutes=20),
+        attributed_to=bob,
+        attribution=Activity.Attribution.OWNER,
+        attributed_by=Activity.AttributedBy.HUMAN,
+        attributed_at=T0,
+    )
+
+    lines = list(iter_activity_jsonl(ActivityExportFilter(attribution="both")))
+    rows, errors = parse_attribution_jsonl("".join(lines))
+    assert errors == []
+    plan = plan_attribution_import(rows)
+    assert plan.errors == []
+    assert (plan.updated_count, plan.unchanged, plan.skipped_human) == (0, 4, 0)
+
+    edited = []
+    for line in lines:
+        rec = json.loads(line)
+        if rec.get("id") == edited_rule.pk:
+            rec["attribution"]["owner_name"] = bob.name
+        edited.append(json.dumps(rec))
+    rows, errors = parse_attribution_jsonl("\n".join(edited))
+    assert errors == []
+    result = apply_attribution_import(rows)
+    assert result == ImportResult(updated=1, unchanged=3, skipped_human=0)
+
+    edited_rule.refresh_from_db()
+    assert edited_rule.attributed_to == bob
+    assert edited_rule.attributed_by == Activity.AttributedBy.AI
+    for activity in (unattributed, by_rule, by_human):
+        before = activity.attributed_at
+        activity.refresh_from_db()
+        assert activity.attributed_at == before
+
+
+def test_session_round_trip_keeps_unattributed_rows() -> None:
+    rows = [ParsedAttributionRow(line_number=2, activity_id=10, owner_name=None, by="ai", note=None)]
     assert deserialize_parsed_rows(serialize_parsed_rows(rows)) == rows

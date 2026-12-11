@@ -916,14 +916,14 @@ class ActivityUploadForm(forms.Form):
         uploaded: UploadedFile[Any] = self.cleaned_data["file"]
         limit_mb = MAX_UPLOAD_BYTES // (1024 * 1024)
         if uploaded.size is not None and uploaded.size > MAX_UPLOAD_BYTES:
-            raise forms.ValidationError(f"File is too large (limit {limit_mb} MiB).")
+            raise forms.ValidationError(f"file too large (max {limit_mb} MiB)")
         raw = bytes(uploaded.read())
         if len(raw) > MAX_UPLOAD_BYTES:
-            raise forms.ValidationError(f"File is too large (limit {limit_mb} MiB).")
+            raise forms.ValidationError(f"file too large (max {limit_mb} MiB)")
         try:
             return raw.decode("utf-8")
         except UnicodeDecodeError as exc:
-            raise forms.ValidationError("File must be valid UTF-8.") from exc
+            raise forms.ValidationError("file not valid UTF-8") from exc
 
 
 # Maximum number of selected activities shown in the attribution preview table.
@@ -1008,7 +1008,7 @@ class ActivityAdmin(ReadOnlyAdmin[Activity]):
                 or not isinstance(payload.get("rows"), list)
                 or not secrets.compare_digest(payload["token"], submitted_token)
             ):
-                self.message_user(request, "Upload preview expired; upload the file again.", level=messages.WARNING)
+                self.message_user(request, "preview expired; upload again", level=messages.WARNING)
                 return HttpResponseRedirect(reverse("admin:inventory_activity_upload"))
 
             rows = deserialize_parsed_rows(payload["rows"])
@@ -1016,7 +1016,7 @@ class ActivityAdmin(ReadOnlyAdmin[Activity]):
                 result = apply_attribution_import(rows)
             except AttributionImportError:
                 plan = plan_attribution_import(rows)
-                self.message_user(request, "Upload could not be applied; fix the errors below.", level=messages.ERROR)
+                self.message_user(request, "upload has errors", level=messages.ERROR)
                 return self._render_upload(request, form=ActivityUploadForm(), plan=plan)
 
             self.message_user(request, format_result_message(result), level=messages.SUCCESS)

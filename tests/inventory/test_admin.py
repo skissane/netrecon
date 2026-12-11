@@ -1185,7 +1185,7 @@ def test_activity_upload_validation_and_errors(admin_client: Client) -> None:
     bad_utf8 = SimpleUploadedFile("bad.jsonl", b"\xff\xfe", content_type="application/octet-stream")
     resp = admin_client.post(upload_url, {"file": bad_utf8})
     assert resp.status_code == 200
-    assert "valid UTF-8" in resp.content.decode()
+    assert "not valid UTF-8" in resp.content.decode()
 
     # Oversized file rejected at form level.
     too_big = SimpleUploadedFile("big.jsonl", b"a" * (MAX_UPLOAD_BYTES + 1), content_type="application/x-ndjson")

@@ -11,7 +11,7 @@
 {% block content %}
   <div id="content-main">
     <p>
-      One JSON object per line: <code>id</code>, <code>owner</code> (or <code>unknown</code>), optional <code>by</code> (<code>ai</code> or <code>human</code>, default <code>ai</code>), and optional <code>note</code>. Edited exports are accepted.
+      JSONL: <code>id</code>, <code>owner</code> or <code>unknown</code>, optional <code>by</code> (<code>ai</code> default, <code>human</code>), optional <code>note</code>. Edited exports accepted.
     </p>
     {% if form.errors %}<p class="errornote">Correct the errors below.</p>{% endif %}
     {{ form.non_field_errors }}
@@ -51,7 +51,7 @@
         </tbody>
       </table>
       {% if plan.errors %}
-        <p class="errornote">Fix the errors below before applying.</p>
+        <p class="errornote">Fix errors to apply.</p>
         <table>
           <thead>
             <tr>
