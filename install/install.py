@@ -42,6 +42,8 @@ IMAGE_REPOSITORY = "ghcr.io/skissane/netrecon"
 LOCAL_IMAGE_REPOSITORY = "netrecon"
 WEB_PORT = 8000
 SERVICE = "netrecon"
+UPGRADE_SERVICE = f"{SERVICE}-upgrade.service"
+UPGRADE_PATH = f"{SERVICE}-upgrade.path"
 # The netrecon user and group inside the image (see the Dockerfile).
 APP_UID = 10001
 APP_GID = 10001
@@ -72,6 +74,18 @@ class Paths:
     def data_dir(self) -> Path:
         return self.state_dir / "db"
 
+    @property
+    def upgrade_dir(self) -> Path:
+        return self.state_dir / "upgrade"
+
+    @property
+    def upgrade_unit_file(self) -> Path:
+        return self.unit_file.parent / UPGRADE_SERVICE
+
+    @property
+    def upgrade_path_file(self) -> Path:
+        return self.unit_file.parent / UPGRADE_PATH
+
 
 ENV_FILE = Paths().env_file
 
@@ -79,6 +93,7 @@ ENV_FILE = Paths().env_file
 ENV_KEYS = (
     "NETRECON_IMAGE",
     "NETRECON_DATA_DIR",
+    "NETRECON_UPGRADE_DIR",
     "NETRECON_TIME_ZONE",
     "NETRECON_WEB_PORT",
     "NETRECON_LAN_INTERFACE",
@@ -492,6 +507,39 @@ def render_upgrade_script(repo_dir: Path) -> str:
     )
 
 
+def render_upgrade_path(request_file: Path) -> str:
+    """The systemd path unit that triggers netrecon-upgrade.service when the request file changes."""
+    return f"""# Written by netrecon's install.py; it's replaced on every run.
+[Unit]
+Description=Watch for netrecon upgrade requests
+
+[Path]
+PathChanged={request_file}
+Unit={UPGRADE_SERVICE}
+
+[Install]
+WantedBy=multi-user.target
+"""
+
+
+def render_upgrade_service(upgrade_dir: Path, upgrade_script: Path, repo_dir: Path) -> str:
+    """The systemd oneshot service that runs netrecon-upgrade and records its status."""
+    runner = shlex.quote(str(repo_dir / "install" / "upgrade.py"))
+    dir_arg = shlex.quote(str(upgrade_dir))
+    script_arg = shlex.quote(str(upgrade_script))
+    return f"""# Written by netrecon's install.py; it's replaced on every run.
+[Unit]
+Description=Upgrade netrecon
+Requires=docker.service
+Wants=network-online.target
+After=docker.service network-online.target
+
+[Service]
+Type=oneshot
+ExecStart=/usr/bin/env python3 {runner} --service --upgrade-dir {dir_arg} --upgrade-script {script_arg}
+"""
+
+
 @dataclasses.dataclass(frozen=True)
 class Image:
     """One line of ``docker image ls --format '{{json .}}'``."""
@@ -661,6 +709,18 @@ class System:
             self.chown(path, *owner)
         os.chmod(path, mode)
 
+    def ensure_file(self, path: Path, mode: int, owner: tuple[int, int] | None = None) -> None:
+        """Create ``path`` empty if missing, and set its owner and mode only when they differ."""
+        path.parent.mkdir(parents=True, exist_ok=True)
+        if not path.exists():
+            fd = os.open(path, os.O_CREAT | os.O_EXCL | os.O_WRONLY, mode)
+            os.close(fd)
+        st = path.stat()
+        if owner is not None and (st.st_uid, st.st_gid) != owner:
+            self.chown(path, *owner)
+        if (st.st_mode & 0o7777) != mode:
+            os.chmod(path, mode)
+
     def chown(self, path: Path, uid: int, gid: int) -> None:
         os.chown(path, uid, gid)
 
@@ -800,6 +860,7 @@ def build_env(
     dry_run: bool,
     image: str,
     data_dir: Path,
+    upgrade_dir: Path,
 ) -> dict[str, str]:
     """The env file's values.
 
@@ -821,6 +882,8 @@ def build_env(
         match key:
             case "NETRECON_DATA_DIR":
                 values[key] = str(data_dir)
+            case "NETRECON_UPGRADE_DIR":
+                values[key] = str(upgrade_dir)
             case "NETRECON_TIME_ZONE":
                 zone = system.time_zone()
                 if zone is None:
@@ -983,6 +1046,7 @@ def settle(args: argparse.Namespace, system: System, paths: Paths, env_file: Pat
         dry_run=args.dry_run,
         image=image,
         data_dir=paths.data_dir,
+        upgrade_dir=paths.upgrade_dir,
     )
     return Settings(values=values, first_install=existing is None, commit=commit)
 
@@ -1067,11 +1131,28 @@ def install(args: argparse.Namespace, system: System, paths: Paths, env_file: Pa
         database_file = data_dir / f"{DATABASE_NAME}{suffix}"
         if system.chmod_if_exists(database_file, 0o660):
             system.say(f"Set mode 0660 on {database_file}")
+    upgrade_dir = Path(values["NETRECON_UPGRADE_DIR"])
+    system.make_dir(upgrade_dir, 0o755)
+    request_file = upgrade_dir / "request"
+    system.ensure_file(request_file, 0o660, owner=(APP_UID, APP_GID))
+    system.run(
+        [sys.executable, str(REPO_DIR / "install" / "upgrade.py"), "--init-status", "--upgrade-dir", str(upgrade_dir)]
+    )
     changed |= system.write_file(paths.unit_file, render_unit(docker, paths, env_file), 0o644)
     system.write_file(paths.upgrade_script, render_upgrade_script(REPO_DIR), 0o755)
+    system.write_file(
+        paths.upgrade_unit_file,
+        render_upgrade_service(upgrade_dir, paths.upgrade_script, REPO_DIR),
+        0o644,
+    )
+    upgrade_path_changed = system.write_file(paths.upgrade_path_file, render_upgrade_path(request_file), 0o644)
 
     system.run(["systemctl", "daemon-reload"])
     system.run(["systemctl", "enable", "--quiet", SERVICE])
+    upgrade_path_active = system.succeeds(["systemctl", "is-active", "--quiet", UPGRADE_PATH])
+    system.run(["systemctl", "enable", "--now", "--quiet", UPGRADE_PATH])
+    if upgrade_path_changed and upgrade_path_active:
+        system.run(["systemctl", "restart", UPGRADE_PATH])
     running = system.succeeds(["systemctl", "is-active", "--quiet", SERVICE])
     if running and not (changed or args.build):
         system.say(f"{SERVICE} is already running and up to date")
@@ -1112,13 +1193,25 @@ def uninstall(args: argparse.Namespace, system: System, paths: Paths, env_file: 
             yes=args.yes,
             flag="--purge",
         )
+    reload_systemd = False
+    if system.exists(paths.upgrade_path_file):
+        system.say(f"Stopping and disabling {UPGRADE_PATH}")
+        system.run(["systemctl", "disable", "--now", "--quiet", UPGRADE_PATH], timeout=600)
+        system.remove(paths.upgrade_path_file)
+        reload_systemd = True
+    if system.exists(paths.upgrade_unit_file):
+        system.run(["systemctl", "stop", "--quiet", UPGRADE_SERVICE], timeout=600)
+        system.remove(paths.upgrade_unit_file)
+        reload_systemd = True
     if system.exists(paths.unit_file):
         system.say(f"Stopping and disabling {SERVICE}")
         system.run(["systemctl", "disable", "--now", "--quiet", SERVICE], timeout=600)
         system.remove(paths.unit_file)
-        system.run(["systemctl", "daemon-reload"])
+        reload_systemd = True
     elif system.exists(paths.compose_file) and system.exists(env_file):
         system.run([*compose_command(find_docker(system), paths, env_file), "down"], timeout=600)
+    if reload_systemd:
+        system.run(["systemctl", "daemon-reload"])
     for path in (
         paths.compose_dir,
         paths.upgrade_script,
@@ -1126,9 +1219,15 @@ def uninstall(args: argparse.Namespace, system: System, paths: Paths, env_file: 
     ):
         if system.remove(path):
             system.say(f"Removed {path}")
-    data_dir = values.get("NETRECON_DATA_DIR")
-    if args.purge and data_dir and not Path(data_dir).is_relative_to(paths.state_dir) and system.exists(Path(data_dir)):
-        system.warn(f"not removing {data_dir} (outside {paths.state_dir})")
+    for key in ("NETRECON_DATA_DIR", "NETRECON_UPGRADE_DIR"):
+        directory = values.get(key)
+        if (
+            args.purge
+            and directory
+            and not Path(directory).is_relative_to(paths.state_dir)
+            and system.exists(Path(directory))
+        ):
+            system.warn(f"not removing {directory} (outside {paths.state_dir})")
     if not args.purge:
         system.say(f"Kept {paths.config_dir} and {paths.state_dir} (use --purge to remove them)")
     system.say("Kept the Docker images")
