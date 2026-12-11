@@ -1,4 +1,6 @@
+import base64
 import ipaddress
+import json
 import math
 import os
 import signal
@@ -792,7 +794,13 @@ def test_netbios_job(monkeypatch: pytest.MonkeyPatch, settings: Settings) -> Non
     raw = read_fixture("netbios.json")
     calls: list[tuple[str, list[ipaddress.IPv4Address], float]] = []
 
-    def fake_run(interface: lan.Link, targets: list[ipaddress.IPv4Address], *, timeout: float) -> str:
+    def fake_run(
+        interface: lan.Link,
+        targets: list[ipaddress.IPv4Address],
+        *,
+        host: ipaddress.IPv4Address | None = None,
+        timeout: float,
+    ) -> str:
         calls.append((interface.name, list(targets), timeout))
         return raw
 
@@ -830,7 +838,7 @@ def test_netbios_job_uses_recent_sightings(monkeypatch: pytest.MonkeyPatch, age:
     )
     ingest.ingest([sighting], gap=timedelta(minutes=1))
     raw = read_fixture("netbios.json")
-    monkeypatch.setattr(netbios, "run", lambda interface, targets, *, timeout: raw)
+    monkeypatch.setattr(netbios, "run", lambda interface, targets, *, host=None, timeout: raw)
     assert runner.netbios_job().run(15)
     facts = Fact.objects.filter(interface__mac="02:00:5e:00:00:63", source="netbios", key="hostname")
     assert list(facts.values_list("value", flat=True)) == (["UNMAPPED-BOX"] if found else [])
@@ -839,7 +847,13 @@ def test_netbios_job_uses_recent_sightings(monkeypatch: pytest.MonkeyPatch, age:
 @pytest.mark.django_db
 @pytest.mark.usefixtures("lan_found")
 def test_netbios_job_fails_when_its_source_does(monkeypatch: pytest.MonkeyPatch) -> None:
-    def fail(interface: lan.Link, targets: list[ipaddress.IPv4Address], *, timeout: float) -> str:
+    def fail(
+        interface: lan.Link,
+        targets: list[ipaddress.IPv4Address],
+        *,
+        host: ipaddress.IPv4Address | None = None,
+        timeout: float,
+    ) -> str:
         raise OSError("cannot bind UDP socket")
 
     monkeypatch.setattr(netbios, "run", fail)
@@ -1219,7 +1233,13 @@ def test_ssh_job(monkeypatch: pytest.MonkeyPatch, settings: Settings) -> None:
     raw = read_fixture("ssh.json")
     calls: list[tuple[str, set[IPAddress], float]] = []
 
-    def fake_run(interface: lan.Link, targets: list[IPAddress], *, timeout: float) -> str:
+    def fake_run(
+        interface: lan.Link,
+        targets: list[IPAddress],
+        *,
+        host: ipaddress.IPv4Address | None = None,
+        timeout: float,
+    ) -> str:
         calls.append((interface.name, set(targets), timeout))
         return raw
 
@@ -1246,7 +1266,13 @@ def test_ssh_job(monkeypatch: pytest.MonkeyPatch, settings: Settings) -> None:
 @pytest.mark.django_db
 @pytest.mark.usefixtures("lan_found")
 def test_ssh_job_fails_when_its_source_does(monkeypatch: pytest.MonkeyPatch) -> None:
-    def fail(interface: lan.Link, targets: list[IPAddress], *, timeout: float) -> str:
+    def fail(
+        interface: lan.Link,
+        targets: list[IPAddress],
+        *,
+        host: ipaddress.IPv4Address | None = None,
+        timeout: float,
+    ) -> str:
         raise ToolError("ssh-keyscan not found")
 
     monkeypatch.setattr(ssh, "run", fail)
@@ -1299,7 +1325,13 @@ def test_tuya_job(monkeypatch: pytest.MonkeyPatch, settings: Settings) -> None:
     raw = read_fixture("tuya.json")
     calls: list[tuple[str, list[ipaddress.IPv4Address], float]] = []
 
-    def fake_run(interface: lan.Link, targets: list[ipaddress.IPv4Address], *, timeout: float) -> str:
+    def fake_run(
+        interface: lan.Link,
+        targets: list[ipaddress.IPv4Address],
+        *,
+        host: ipaddress.IPv4Address | None = None,
+        timeout: float,
+    ) -> str:
         calls.append((interface.name, list(targets), timeout))
         return raw
 
@@ -1755,3 +1787,190 @@ def test_update_check_job(monkeypatch: pytest.MonkeyPatch, settings: Settings) -
     assert (job.name, job.interval, job.timeout) == ("update_check", 1800, runner.UPDATE_CHECK_TIMEOUT)
     assert job.run(15)
     assert calls == [(sha, "skissane/netrecon", "example/netrecon", 15)]
+
+
+@pytest.mark.django_db
+@pytest.mark.usefixtures("lan_found")
+def test_find_host_gateway_skips_when_unset_and_does_not_raise_collector_error(
+    monkeypatch: pytest.MonkeyPatch,
+    settings: Settings,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    monkeypatch.setattr(runner, "_last_host_gateway_state", None)
+    interface = runner.find_lan_interface()
+    assert interface is not None
+
+    # With NETRECON_HOST_MACS empty, detect_host_gateway is not called at all.
+    settings.NETRECON_HOST_MACS = frozenset()
+    monkeypatch.setattr(
+        lan,
+        "detect_host_gateway",
+        lambda *_args, **_kwargs: (_ for _ in ()).throw(AssertionError("should not be called")),
+    )
+    assert runner.find_host_gateway(interface) is None
+
+    # ToolError logs once on state change and creates no collector_error Event.
+    settings.NETRECON_HOST_MACS = frozenset({"02:00:5e:00:00:01"})
+    monkeypatch.setattr(
+        lan,
+        "detect_host_gateway",
+        lambda *_args, **_kwargs: (_ for _ in ()).throw(ToolError("ip route failed")),
+    )
+    caplog.clear()
+    with caplog.at_level("WARNING"):
+        assert runner.find_host_gateway(interface) is None
+        assert runner.find_host_gateway(interface) is None
+    assert caplog.text.count("host gateway:") == 1
+    assert not Event.objects.exists()
+
+
+@pytest.mark.django_db
+@pytest.mark.usefixtures("lan_found")
+def test_ssh_job_probes_host_via_bridge_gateway(monkeypatch: pytest.MonkeyPatch, settings: Settings) -> None:
+    host_mac = "02:00:5e:00:00:01"
+    settings.NETRECON_HOST_MACS = frozenset({host_mac})
+    settings.NETRECON_HOST_IPS = frozenset({ipaddress.ip_address("192.0.2.10")})
+    ingest.sync_host(settings.NETRECON_HOST_MACS, settings.NETRECON_HOST_IPS)
+
+    bridge_gw = lan.HostGateway(interface="eth0", address=ipaddress.IPv4Address("198.51.100.1"))
+    monkeypatch.setattr(runner, "find_host_gateway", lambda _iface: bridge_gw)
+
+    raw = json.dumps(
+        {
+            "replies": [],
+            "host": {
+                "address": "198.51.100.1",
+                "banner": base64.b64encode(b"SSH-2.0-OpenSSH_9.9\r\n").decode("ascii"),
+                "kexinit": None,
+                "hostkey": None,
+            },
+            "neighbours": [],
+        }
+    )
+    seen_hosts: list[ipaddress.IPv4Address | None] = []
+
+    def fake_run(
+        interface: lan.Link,
+        targets: list[IPAddress],
+        *,
+        host: ipaddress.IPv4Address | None = None,
+        timeout: float,
+    ) -> str:
+        seen_hosts.append(host)
+        return raw
+
+    monkeypatch.setattr(ssh, "run", fake_run)
+    assert runner.ssh_job().run(30)
+    assert seen_hosts == [bridge_gw.address]
+    assert dict(Fact.objects.filter(interface__mac=host_mac, source="ssh").values_list("key", "value")) == {
+        "banner": "SSH-2.0-OpenSSH_9.9"
+    }
+    assert not AddressSighting.objects.filter(address="198.51.100.1").exists()
+    assert not Event.objects.exists()
+
+
+@pytest.mark.django_db
+@pytest.mark.usefixtures("lan_found")
+def test_netbios_job_probes_host_via_bridge_gateway(monkeypatch: pytest.MonkeyPatch, settings: Settings) -> None:
+    host_mac = "02:00:5e:00:00:01"
+    settings.NETRECON_HOST_MACS = frozenset({host_mac})
+    ingest.sync_host(settings.NETRECON_HOST_MACS)
+
+    bridge_gw = lan.HostGateway(interface="eth0", address=ipaddress.IPv4Address("198.51.100.1"))
+    monkeypatch.setattr(runner, "find_host_gateway", lambda _iface: bridge_gw)
+
+    fixture = json.loads(read_fixture("netbios.json"))
+    raw = json.dumps(
+        {
+            "responses": [],
+            "host": {"address": "198.51.100.1", "packet": fixture["responses"][0]["packet"]},
+            "neighbours": [],
+        }
+    )
+    seen_hosts: list[ipaddress.IPv4Address | None] = []
+
+    def fake_run(
+        interface: lan.Link,
+        targets: list[ipaddress.IPv4Address],
+        *,
+        host: ipaddress.IPv4Address | None = None,
+        timeout: float,
+    ) -> str:
+        seen_hosts.append(host)
+        return raw
+
+    monkeypatch.setattr(netbios, "run", fake_run)
+    assert runner.netbios_job().run(15)
+    assert seen_hosts == [bridge_gw.address]
+    assert Fact.objects.filter(interface__mac=host_mac, source="netbios", key="hostname").exists()
+    assert not AddressSighting.objects.filter(address="198.51.100.1").exists()
+    assert not Event.objects.exists()
+
+
+@pytest.mark.django_db
+@pytest.mark.usefixtures("lan_found")
+def test_nmap_job_scans_host_via_bridge_and_ignores_xml_mac(
+    monkeypatch: pytest.MonkeyPatch,
+    settings: Settings,
+) -> None:
+    host_mac = "02:00:5e:00:00:01"
+    settings.NETRECON_HOST_MACS = frozenset({host_mac})
+    host_device = ingest.sync_host(settings.NETRECON_HOST_MACS)
+    assert host_device is not None
+    host_iface = Interface.objects.get(mac=host_mac)
+
+    bridge_gw = lan.HostGateway(interface="eth0", address=ipaddress.IPv4Address("198.51.100.1"))
+    monkeypatch.setattr(runner, "find_host_gateway", lambda _iface: bridge_gw)
+
+    calls: list[tuple[str, IPAddress]] = []
+
+    def fake_nmap_run(interface: str, target: IPAddress, *, profile: str, timeout: float) -> str:
+        calls.append((interface, target))
+        return read_fixture("nmap_ipv4.xml")
+
+    monkeypatch.setattr(nmap, "run", fake_nmap_run)
+    req = ScanRequest.objects.create(
+        source=nmap.SOURCE,
+        target=nmap.HOST_TARGET,
+        profile=ScanRequest.Profile.STANDARD,
+        device=host_device,
+        interface=host_iface,
+        status=ScanRequest.Status.PENDING,
+        created=timezone.now(),
+    )
+
+    assert runner.process_one_nmap_request(180.0)
+    assert calls == [("eth0", ipaddress.IPv4Address("198.51.100.1"))]
+    req.refresh_from_db()
+    assert req.status == ScanRequest.Status.OK
+    assert Fact.objects.filter(interface=host_iface, source="nmap", key="service").exists()
+    # XML MAC (02:00:5e:00:00:20) and bridge/XML IP must NOT be recorded.
+    assert not Interface.objects.filter(mac="02:00:5e:00:00:20").exists()
+    assert not AddressSighting.objects.exists()
+    assert not Event.objects.exists()
+
+
+@pytest.mark.django_db
+@pytest.mark.usefixtures("lan_found")
+def test_nmap_job_host_target_fails_without_bridge_gateway(
+    monkeypatch: pytest.MonkeyPatch,
+    settings: Settings,
+) -> None:
+    settings.NETRECON_HOST_MACS = frozenset({"02:00:5e:00:00:01"})
+    host_device = ingest.sync_host(settings.NETRECON_HOST_MACS)
+    assert host_device is not None
+    monkeypatch.setattr(runner, "find_host_gateway", lambda _iface: None)
+
+    req = ScanRequest.objects.create(
+        source=nmap.SOURCE,
+        target=nmap.HOST_TARGET,
+        profile=ScanRequest.Profile.STANDARD,
+        device=host_device,
+        status=ScanRequest.Status.PENDING,
+        created=timezone.now(),
+    )
+    assert runner.process_one_nmap_request(180.0)
+    req.refresh_from_db()
+    assert req.status == ScanRequest.Status.FAILED
+    assert req.result_summary == "no bridge gateway to this machine"
+    assert not ScanRun.objects.exists()

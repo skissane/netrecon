@@ -97,6 +97,8 @@ class FakeSystem(install.System):
                 return self.links[interface]
             case ["git", "-C", _, "rev-parse", "HEAD"]:
                 return COMMIT + "\n"
+            case [_, script, "--init-status", "--upgrade-dir", _] if script.endswith("upgrade.py"):
+                return ""
             case _:
                 raise AssertionError(command)
 
@@ -481,6 +483,7 @@ def test_dry_run_first_install() -> None:
     assert values == {
         "NETRECON_IMAGE": f"ghcr.io/skissane/netrecon:sha-{COMMIT}",
         "NETRECON_DATA_DIR": "/var/opt/netrecon/db",
+        "NETRECON_UPGRADE_DIR": "/var/opt/netrecon/upgrade",
         "NETRECON_TIME_ZONE": "Etc/UTC",
         "NETRECON_WEB_PORT": "8000",
         "NETRECON_LAN_INTERFACE": "eth0",
@@ -806,6 +809,7 @@ def test_build_env_knows_every_key() -> None:
             dry_run=True,
             image="netrecon:test",
             data_dir=Path("/var/opt/netrecon/db"),
+            upgrade_dir=Path("/var/opt/netrecon/upgrade"),
         )
 
 
@@ -836,6 +840,38 @@ def test_render_upgrade_script() -> None:
     assert 'exec /usr/bin/env python3 /srv/netrecon/install/upgrade.py "$@"\n' in script
     quoted = install.render_upgrade_script(Path("/srv/my repo/netrecon"))
     assert "exec /usr/bin/env python3 '/srv/my repo/netrecon/install/upgrade.py' \"$@\"\n" in quoted
+
+
+def test_render_upgrade_units() -> None:
+    path_unit = install.render_upgrade_path(Path("/var/opt/netrecon/upgrade/request"))
+    assert "PathChanged=/var/opt/netrecon/upgrade/request\n" in path_unit
+    assert "Unit=netrecon-upgrade.service\n" in path_unit
+    assert path_unit.endswith("[Install]\nWantedBy=multi-user.target\n")
+
+    service_unit = install.render_upgrade_service(
+        Path("/var/opt/netrecon/upgrade"),
+        Path("/usr/local/sbin/netrecon-upgrade"),
+        Path("/srv/netrecon"),
+    )
+    assert "Type=oneshot\n" in service_unit
+    assert "TimeoutStartSec=30min\n" in service_unit
+    assert (
+        "ExecStart=/usr/bin/env python3 /srv/netrecon/install/upgrade.py"
+        " --service --upgrade-dir /var/opt/netrecon/upgrade"
+        " --upgrade-script /usr/local/sbin/netrecon-upgrade\n" in service_unit
+    )
+    assert "[Install]" not in service_unit
+
+    quoted = install.render_upgrade_service(
+        Path("/var/my upgrade"),
+        Path("/usr/local/sbin/my upgrade"),
+        Path("/srv/my repo"),
+    )
+    assert (
+        "ExecStart=/usr/bin/env python3 '/srv/my repo/install/upgrade.py'"
+        " --service --upgrade-dir '/var/my upgrade'"
+        " --upgrade-script '/usr/local/sbin/my upgrade'\n" in quoted
+    )
 
 
 def image_line(reference: str, created: str) -> str:
@@ -916,6 +952,7 @@ def test_first_install(tmp_path: Path) -> None:
     values = install.parse_env_file(where.env_file.read_text())
     assert values["NETRECON_IMAGE"] == image
     assert values["NETRECON_DATA_DIR"] == str(where.data_dir)
+    assert values["NETRECON_UPGRADE_DIR"] == str(where.upgrade_dir)
     assert values["NETRECON_LAN_IP_RANGE"] == "192.0.2.200/29"
     password = values[install.PASSWORD_KEY]
     assert f"Admin user: netadmin\nInitial password: {password}\n" in stdout
@@ -923,16 +960,34 @@ def test_first_install(tmp_path: Path) -> None:
     for directory in (where.data_dir, where.data_dir / "backups"):
         assert mode(directory) == 0o2770
         assert (directory, 10001, 10001) in system.chowned
+    assert mode(where.upgrade_dir) == 0o755
+    request_file = where.upgrade_dir / "request"
+    assert request_file.is_file()
+    assert mode(request_file) == 0o660
+    assert (request_file, 10001, 10001) in system.chowned
     assert where.unit_file.read_text() == install.render_unit("/usr/bin/docker", where, where.env_file)
     assert mode(where.unit_file) == 0o644
     assert where.upgrade_script.read_text() == install.render_upgrade_script(install.REPO_DIR)
     assert mode(where.upgrade_script) == 0o755
+    assert where.upgrade_unit_file.read_text() == install.render_upgrade_service(
+        where.upgrade_dir, where.upgrade_script, install.REPO_DIR
+    )
+    assert mode(where.upgrade_unit_file) == 0o644
+    assert where.upgrade_path_file.read_text() == install.render_upgrade_path(request_file)
+    assert mode(where.upgrade_path_file) == 0o644
 
-    assert system.commands[-9:] == [
+    init_status_cmd = (
+        f"{sys.executable} {install.REPO_DIR / 'install' / 'upgrade.py'}"
+        f" --init-status --upgrade-dir {where.upgrade_dir}"
+    )
+    assert system.commands[-12:] == [
         f"docker image inspect {image}",
         f"docker pull {image}",
+        init_status_cmd.removeprefix("/usr/bin/"),
         "systemctl daemon-reload",
         "systemctl enable --quiet netrecon",
+        "systemctl is-active --quiet netrecon-upgrade.path",
+        "systemctl enable --now --quiet netrecon-upgrade.path",
         "systemctl is-active --quiet netrecon",
         "systemctl start netrecon",
         "docker image ls --format {{json .}}",
@@ -948,6 +1003,7 @@ def test_first_install(tmp_path: Path) -> None:
 def upgrade_env(where: install.Paths) -> str:
     values = {key: f"kept-{key}" for key in install.ENV_KEYS if key != "NETRECON_LAN_IP6"}
     values["NETRECON_DATA_DIR"] = str(where.data_dir)
+    values["NETRECON_UPGRADE_DIR"] = str(where.upgrade_dir)
     values["NETRECON_IMAGE"] = "ghcr.io/skissane/netrecon:sha-old"
     values["NETRECON_WEB_PORT"] = "8001"
     return install.render_env_file(values)
@@ -982,15 +1038,20 @@ def test_upgrade(tmp_path: Path) -> None:
     assert "systemctl restart netrecon" in system.commands
     assert "http://127.0.0.1:8001/" in stdout
 
-    # Running it again changes nothing; even rewriting the upgrade wrapper doesn't restart the service.
+    # Running it again changes nothing; even rewriting the upgrade wrapper or upgrade units doesn't restart netrecon.
     where.upgrade_script.write_text("#!/bin/sh\n# outdated\n")
+    where.upgrade_unit_file.write_text("# outdated\n")
+    where.upgrade_path_file.write_text("# outdated\n")
     system = FakeSystem(files=True, active=True, local_images=[image])
     status, stdout, stderr = run_main(system, where)
     assert status == 0, stderr
     assert where.upgrade_script.read_text() == install.render_upgrade_script(install.REPO_DIR)
     assert mode(where.upgrade_script) == 0o755
     assert "netrecon is already running and up to date" in stdout
-    assert not any(command.startswith(("systemctl restart", "systemctl start")) for command in system.commands)
+    assert "systemctl restart netrecon-upgrade.path" in system.commands
+    assert "systemctl restart netrecon" not in system.commands
+    assert "systemctl start netrecon" not in system.commands
+    assert "systemctl restart netrecon-upgrade.service" not in system.commands
 
 
 def test_install_with_an_earlier_image(tmp_path: Path) -> None:
@@ -1092,6 +1153,7 @@ def installed(tmp_path: Path) -> install.Paths:
         where.compose_dir,
         where.config_dir,
         where.data_dir,
+        where.upgrade_dir,
         where.unit_file.parent,
         where.upgrade_script.parent,
     ):
@@ -1099,7 +1161,10 @@ def installed(tmp_path: Path) -> install.Paths:
     where.compose_file.write_text(COMPOSE)
     where.env_file.write_text(upgrade_env(where))
     (where.data_dir / "netrecon.sqlite3").write_text("")
+    (where.upgrade_dir / "request").write_text("")
     where.unit_file.write_text("[Unit]\n")
+    where.upgrade_unit_file.write_text("[Unit]\n")
+    where.upgrade_path_file.write_text("[Path]\n")
     where.upgrade_script.write_text("#!/bin/sh\n")
     return where
 
@@ -1109,8 +1174,15 @@ def test_uninstall(tmp_path: Path) -> None:
     system = FakeSystem(files=True)
     status, stdout, stderr = run_main(system, where, "--uninstall")
     assert status == 0, stderr
-    assert system.commands == ["systemctl disable --now --quiet netrecon", "systemctl daemon-reload"]
+    assert system.commands == [
+        "systemctl disable --now --quiet netrecon-upgrade.path",
+        "systemctl stop --quiet netrecon-upgrade.service",
+        "systemctl disable --now --quiet netrecon",
+        "systemctl daemon-reload",
+    ]
     assert not where.unit_file.exists()
+    assert not where.upgrade_unit_file.exists()
+    assert not where.upgrade_path_file.exists()
     assert not where.compose_dir.exists()
     assert not where.upgrade_script.exists()
     assert f"Removed {where.upgrade_script}" in stdout
@@ -1122,6 +1194,8 @@ def test_uninstall(tmp_path: Path) -> None:
 def test_uninstall_without_the_unit(tmp_path: Path) -> None:
     where = installed(tmp_path)
     where.unit_file.unlink()
+    where.upgrade_unit_file.unlink()
+    where.upgrade_path_file.unlink()
     system = FakeSystem(files=True)
     status, stdout, stderr = run_main(system, where, "--uninstall")
     assert status == 0, stderr
@@ -1148,12 +1222,18 @@ def test_purge_keeps_a_data_dir_elsewhere(tmp_path: Path) -> None:
     where = installed(tmp_path)
     elsewhere = tmp_path / "elsewhere"
     elsewhere.mkdir()
-    where.env_file.write_text(f"NETRECON_DATA_DIR={elsewhere}\n")
+    elsewhere_upgrade = tmp_path / "elsewhere-upgrade"
+    elsewhere_upgrade.mkdir()
+    where.env_file.write_text(f"NETRECON_DATA_DIR={elsewhere}\nNETRECON_UPGRADE_DIR={elsewhere_upgrade}\n")
     system = FakeSystem(files=True)
     status, stdout, stderr = run_main(system, where, "--uninstall", "--purge", "--yes")
     assert status == 0, stderr
-    assert system.warnings == [f"not removing {elsewhere} (outside {where.state_dir})"]
+    assert system.warnings == [
+        f"not removing {elsewhere} (outside {where.state_dir})",
+        f"not removing {elsewhere_upgrade} (outside {where.state_dir})",
+    ]
     assert elsewhere.exists()
+    assert elsewhere_upgrade.exists()
 
 
 @pytest.mark.parametrize(
@@ -1217,6 +1297,32 @@ def test_system_directories(tmp_path: Path) -> None:
     assert system.remove(file) is False
     assert system.remove(tmp_path / "a") is True
     assert not system.exists(tmp_path / "a")
+
+
+def test_system_ensure_file(tmp_path: Path) -> None:
+    system = install.System()
+    request = tmp_path / "upgrade" / "request"
+    uid, gid = os.getuid(), os.getgid()
+    with mock.patch.object(os, "chown") as chown:
+        system.ensure_file(request, 0o660, owner=(10001, 10001))
+    assert request.is_file()
+    assert mode(request) == 0o660
+    chown.assert_called_once_with(request, 10001, 10001)
+
+    # Already matching owner and mode -> no chown and no chmod.
+    with mock.patch.object(os, "chown") as chown, mock.patch.object(os, "chmod") as chmod:
+        system.ensure_file(request, 0o660, owner=(uid, gid))
+    chown.assert_not_called()
+    chmod.assert_not_called()
+
+    # Different mode -> chmod runs, content is preserved.
+    request.write_text("keep")
+    request.chmod(0o600)
+    with mock.patch.object(os, "chown") as chown:
+        system.ensure_file(request, 0o660, owner=(uid, gid))
+    chown.assert_not_called()
+    assert mode(request) == 0o660
+    assert request.read_text() == "keep"
 
 
 def test_system_commands() -> None:

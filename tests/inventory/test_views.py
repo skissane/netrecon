@@ -1345,3 +1345,39 @@ def test_device_scans_poll_requires_login(client: Client) -> None:
     response = client.get(url, headers={"HX-Request": "true"})
     assert response.status_code == 204
     assert response["HX-Redirect"].startswith("/admin/login/")
+
+
+def test_device_scan_host_queues_bridge_target(admin_client: Client, settings: Settings) -> None:
+    settings.NETRECON_LAN_SUBNETS = [ipaddress.ip_network("192.0.2.0/24")]
+    settings.NETRECON_HOST_MACS = frozenset({"02:00:5e:00:00:01"})
+    now = timezone.now()
+    CollectorHeartbeat.objects.create(pk=1, last_alive=now)
+    host_iface = make_interface("02:00:5e:00:00:01", is_self=True, first_seen=now, last_seen=now)
+    make_sighting(host_iface, "192.0.2.10", first_seen=now)
+
+    detail_url = reverse("device_detail", args=[host_iface.device.pk])
+    scan_url = reverse("device_scan", args=[host_iface.device.pk])
+
+    html = admin_client.get(detail_url).content.decode()
+    assert "Scan this machine" in html
+    assert '<input type="hidden" name="target" value="host">' in html
+
+    # Posting the host sentinel queues one ScanRequest.
+    resp = admin_client.post(scan_url, {"target": "host"})
+    assert resp.status_code == 302
+    req = ScanRequest.objects.get()
+    assert (req.source, req.target, req.device_id, req.interface_id) == (
+        "nmap",
+        "host",
+        host_iface.device.pk,
+        host_iface.pk,
+    )
+
+    # Duplicate pending request is rejected.
+    dup_resp = admin_client.post(scan_url, {"target": "host"})
+    assert dup_resp.status_code == 302
+    assert ScanRequest.objects.count() == 1
+
+    # Request table displays "this machine" rather than the raw sentinel.
+    html_after = admin_client.get(detail_url).content.decode()
+    assert ">this machine<" in html_after

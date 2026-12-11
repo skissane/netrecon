@@ -11,16 +11,27 @@ keep working on Python 3.12 (Ubuntu 24.04's): ruff checks it against 3.12.
 """
 
 import argparse
+import contextlib
 import dataclasses
+import fcntl
+import json
 import os
 import pwd
 import subprocess
 import sys
-from collections.abc import Sequence
+from collections.abc import Iterator, Sequence
+from datetime import UTC, datetime
 from pathlib import Path
+from typing import Any
 
 REPO_DIR = Path(__file__).resolve().parent.parent
 BRANCH = "master"
+DEFAULT_UPGRADE_DIR = Path("/var/opt/netrecon/upgrade")
+DEFAULT_UPGRADE_SCRIPT = Path("/usr/local/sbin/netrecon-upgrade")
+STATUS_FILE = "status.json"
+LOG_FILE = "upgrade.log"
+LOCK_FILE = ".lock"
+NON_RUNNING_STATES = ("idle", "ok", "failed")
 
 
 class UpgradeError(Exception):
@@ -36,6 +47,28 @@ class Owner:
     name: str
     home: str
     extra_groups: tuple[int, ...]
+
+
+@dataclasses.dataclass(frozen=True)
+class Preflight:
+    """Whether the checkout is ready to upgrade, recorded in ``status.json``."""
+
+    ok: bool
+    branch: str | None
+    dirty: bool | None
+    head: str | None
+    reason: str | None
+    checked_at: str
+
+    def to_dict(self) -> dict[str, object]:
+        return {
+            "ok": self.ok,
+            "branch": self.branch,
+            "dirty": self.dirty,
+            "head": self.head,
+            "reason": self.reason,
+            "checked_at": self.checked_at,
+        }
 
 
 def resolve_owner(repo_dir: Path) -> Owner:
@@ -105,8 +138,242 @@ class System:
         """Run ``install.py`` in a fresh Python process and return its exit status."""
         return subprocess.run([sys.executable, str(script), *args]).returncode
 
+    def now(self) -> datetime:
+        return datetime.now(UTC)
+
+    def read_text(self, path: Path) -> str | None:
+        try:
+            return path.read_text()
+        except FileNotFoundError:
+            return None
+
+    def write_file(self, path: Path, text: str, mode: int) -> None:
+        """Write ``text`` to ``path`` with ``mode`` atomically via a temporary file and rename."""
+        path.parent.mkdir(parents=True, exist_ok=True)
+        temporary = path.with_name(f".{path.name}.tmp")
+        fd = os.open(temporary, os.O_CREAT | os.O_TRUNC | os.O_WRONLY, mode)
+        with os.fdopen(fd, "w") as file:
+            file.write(text)
+        os.chmod(temporary, mode)
+        os.replace(temporary, path)
+
+    @contextlib.contextmanager
+    def try_lock(self, path: Path) -> Iterator[bool]:
+        """Acquire a non-blocking exclusive lock on ``path``, yielding whether it was acquired."""
+        path.parent.mkdir(parents=True, exist_ok=True)
+        fd = os.open(path, os.O_CREAT | os.O_RDWR, 0o600)
+        try:
+            fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            os.close(fd)
+            yield False
+            return
+        try:
+            os.fchmod(fd, 0o600)
+            yield True
+        finally:
+            try:
+                fcntl.flock(fd, fcntl.LOCK_UN)
+            finally:
+                os.close(fd)
+
+    def run_logged(self, command: Sequence[str], log_path: Path, *, append: bool = False) -> int:
+        """Run ``command`` with combined stdout/stderr streamed to ``log_path`` and return its exit status."""
+        log_path.parent.mkdir(parents=True, exist_ok=True)
+        flags = os.O_CREAT | os.O_WRONLY | (os.O_APPEND if append else os.O_TRUNC)
+        fd = os.open(log_path, flags, 0o644)
+        os.fchmod(fd, 0o644)
+        env = {**os.environ, "PYTHONUNBUFFERED": "1"}
+        with os.fdopen(fd, "w") as log_file:
+            try:
+                result = subprocess.run(
+                    list(command),
+                    stdin=subprocess.DEVNULL,
+                    stdout=log_file,
+                    stderr=subprocess.STDOUT,
+                    env=env,
+                )
+            except OSError as error:
+                log_file.write(f"netrecon-upgrade: error: {error}\n")
+                log_file.flush()
+                return 1
+            return result.returncode
+
     def say(self, message: str) -> None:
         print(message, flush=True)
+
+
+def _run_preflight(system: System, repo_dir: Path) -> tuple[Preflight, Owner | None]:
+    """Inspect the checkout's owner, branch, cleanliness, and HEAD without mutating anything."""
+    checked_at = system.now().isoformat()
+    branch: str | None = None
+    dirty: bool | None = None
+    head: str | None = None
+    try:
+        owner = system.checkout_owner(repo_dir)
+    except UpgradeError as error:
+        return Preflight(ok=False, branch=None, dirty=None, head=None, reason=str(error), checked_at=checked_at), None
+    try:
+        branch = system.run_git(repo_dir, ["branch", "--show-current"], owner).strip() or None
+        dirty = bool(system.run_git(repo_dir, ["status", "--porcelain"], owner).strip())
+        head = system.run_git(repo_dir, ["rev-parse", "HEAD"], owner).strip() or None
+    except UpgradeError as error:
+        return (
+            Preflight(ok=False, branch=branch, dirty=dirty, head=head, reason=str(error), checked_at=checked_at),
+            owner,
+        )
+
+    reason: str | None = None
+    if not branch:
+        reason = f"checkout is on a detached HEAD; must be on {BRANCH}"
+    elif branch != BRANCH:
+        reason = f"checkout is on branch {branch!r}; must be on {BRANCH}"
+    elif dirty:
+        reason = "checkout has uncommitted changes"
+    return (
+        Preflight(
+            ok=reason is None,
+            branch=branch,
+            dirty=dirty,
+            head=head,
+            reason=reason,
+            checked_at=checked_at,
+        ),
+        owner,
+    )
+
+
+def check_preflight(system: System, repo_dir: Path) -> Preflight:
+    """Return the checkout's preflight result."""
+    preflight, _ = _run_preflight(system, repo_dir)
+    return preflight
+
+
+def render_status(
+    *,
+    state: str,
+    from_sha: str | None,
+    to_sha: str | None,
+    started_at: str | None,
+    finished_at: str | None,
+    exit_code: int | None,
+    preflight: Preflight,
+) -> str:
+    """Render ``status.json`` as formatted JSON."""
+    payload = {
+        "state": state,
+        "from_sha": from_sha,
+        "to_sha": to_sha,
+        "started_at": started_at,
+        "finished_at": finished_at,
+        "exit_code": exit_code,
+        "preflight": preflight.to_dict(),
+    }
+    return json.dumps(payload, indent=2) + "\n"
+
+
+def init_status(system: System, repo_dir: Path, upgrade_dir: Path) -> int:
+    """Create or refresh ``status.json`` in ``upgrade_dir``, leaving a running upgrade untouched.
+
+    A ``running`` status whose lock is free was left by an interrupted upgrade, so it becomes ``failed``.
+    """
+    with system.try_lock(upgrade_dir / LOCK_FILE) as acquired:
+        if not acquired:
+            return 0
+        _write_init_status(system, repo_dir, upgrade_dir)
+    return 0
+
+
+def _write_init_status(system: System, repo_dir: Path, upgrade_dir: Path) -> None:
+    status_path = upgrade_dir / STATUS_FILE
+    existing_text = system.read_text(status_path)
+    existing: dict[str, Any] | None = None
+    if existing_text is not None:
+        try:
+            parsed = json.loads(existing_text)
+        except ValueError:
+            parsed = None
+        if isinstance(parsed, dict):
+            existing = parsed
+    preflight = check_preflight(system, repo_dir)
+    if existing is not None and existing.get("state") in (*NON_RUNNING_STATES, "running"):
+        text = render_status(
+            state="failed" if existing["state"] == "running" else existing["state"],
+            from_sha=existing.get("from_sha"),
+            to_sha=existing.get("to_sha"),
+            started_at=existing.get("started_at"),
+            finished_at=existing.get("finished_at"),
+            exit_code=existing.get("exit_code"),
+            preflight=preflight,
+        )
+    else:
+        text = render_status(
+            state="idle",
+            from_sha=None,
+            to_sha=None,
+            started_at=None,
+            finished_at=None,
+            exit_code=None,
+            preflight=preflight,
+        )
+    system.write_file(status_path, text, 0o644)
+
+
+def run_service(system: System, repo_dir: Path, upgrade_dir: Path, upgrade_script: Path) -> int:
+    """Run ``netrecon-upgrade`` then ``install.py --check``, recording ``status.json`` and ``upgrade.log``."""
+    if not system.is_root():
+        raise UpgradeError("must be run as root (use sudo)")
+    lock_path = upgrade_dir / LOCK_FILE
+    status_path = upgrade_dir / STATUS_FILE
+    log_path = upgrade_dir / LOG_FILE
+    with system.try_lock(lock_path) as acquired:
+        if not acquired:
+            system.say("netrecon-upgrade: upgrade already running; request ignored")
+            return 0
+        pre = check_preflight(system, repo_dir)
+        from_sha = pre.head
+        started_at = system.now().isoformat()
+        system.write_file(
+            status_path,
+            render_status(
+                state="running",
+                from_sha=from_sha,
+                to_sha=None,
+                started_at=started_at,
+                finished_at=None,
+                exit_code=None,
+                preflight=pre,
+            ),
+            0o644,
+        )
+        exit_code = 1
+        try:
+            step1 = system.run_logged([str(upgrade_script)], log_path, append=False)
+            if step1 != 0:
+                exit_code = step1
+            else:
+                exit_code = system.run_logged(
+                    [sys.executable, str(repo_dir / "install" / "install.py"), "--check"],
+                    log_path,
+                    append=True,
+                )
+        finally:
+            post = check_preflight(system, repo_dir)
+            finished_at = system.now().isoformat()
+            system.write_file(
+                status_path,
+                render_status(
+                    state="ok" if exit_code == 0 else "failed",
+                    from_sha=from_sha,
+                    to_sha=post.head,
+                    started_at=started_at,
+                    finished_at=finished_at,
+                    exit_code=exit_code,
+                    preflight=post,
+                ),
+                0o644,
+            )
+        return exit_code
 
 
 def parse_args(argv: Sequence[str]) -> tuple[argparse.Namespace, list[str]]:
@@ -117,6 +384,27 @@ def parse_args(argv: Sequence[str]) -> tuple[argparse.Namespace, list[str]]:
         description="Pull master and run install.py. Other options go to install.py.",
     )
     parser.add_argument("--dry-run", action="store_true", help="don't pull; run install.py --dry-run")
+    mode = parser.add_mutually_exclusive_group()
+    mode.add_argument(
+        "--service",
+        action="store_true",
+        help="run as the systemd upgrade service, recording status.json and upgrade.log",
+    )
+    mode.add_argument(
+        "--init-status",
+        action="store_true",
+        help="create or refresh status.json in --upgrade-dir",
+    )
+    parser.add_argument(
+        "--upgrade-dir",
+        type=Path,
+        help=f"directory for status.json, upgrade.log and .lock (default: {DEFAULT_UPGRADE_DIR})",
+    )
+    parser.add_argument(
+        "--upgrade-script",
+        type=Path,
+        help=f"path to the netrecon-upgrade wrapper, with --service (default: {DEFAULT_UPGRADE_SCRIPT})",
+    )
     return parser.parse_known_args(argv)
 
 
@@ -129,17 +417,12 @@ def upgrade(args: argparse.Namespace, rest: Sequence[str], system: System, repo_
     """Validate git state, fast-forward master as the checkout's owner, and run ``install.py``."""
     if not args.dry_run and not system.is_root():
         raise UpgradeError("must be run as root (use sudo)")
-    owner = system.checkout_owner(repo_dir)
-    branch = system.run_git(repo_dir, ["branch", "--show-current"], owner).strip()
-    if not branch:
-        raise UpgradeError(f"checkout is on a detached HEAD; must be on {BRANCH}")
-    if branch != BRANCH:
-        raise UpgradeError(f"checkout is on branch {branch!r}; must be on {BRANCH}")
-    status = system.run_git(repo_dir, ["status", "--porcelain"], owner)
-    if status.strip():
-        raise UpgradeError("checkout has uncommitted changes")
+    preflight, owner = _run_preflight(system, repo_dir)
+    if not preflight.ok:
+        raise UpgradeError(preflight.reason or "preflight failed")
+    assert owner is not None
     if not args.dry_run:
-        before = system.run_git(repo_dir, ["rev-parse", "HEAD"], owner).strip()
+        before = preflight.head
         output = system.run_git(repo_dir, ["pull", "--ff-only"], owner)
         after = system.run_git(repo_dir, ["rev-parse", "HEAD"], owner).strip()
         if after != before and output.strip():
@@ -153,8 +436,22 @@ def main(
     repo_dir: Path | None = None,
 ) -> int:
     args, rest = parse_args(sys.argv[1:] if argv is None else argv)
+    host = system or System()
+    repo = repo_dir or REPO_DIR
+    upgrade_dir = args.upgrade_dir or DEFAULT_UPGRADE_DIR
+    upgrade_script = args.upgrade_script or DEFAULT_UPGRADE_SCRIPT
     try:
-        return upgrade(args, rest, system or System(), repo_dir or REPO_DIR)
+        if args.init_status:
+            if args.dry_run or rest or args.upgrade_script is not None:
+                raise UpgradeError("--init-status takes only --upgrade-dir")
+            return init_status(host, repo, upgrade_dir)
+        if args.service:
+            if args.dry_run or rest:
+                raise UpgradeError("--service takes only --upgrade-dir and --upgrade-script")
+            return run_service(host, repo, upgrade_dir, upgrade_script)
+        if args.upgrade_dir is not None or args.upgrade_script is not None:
+            raise UpgradeError("--upgrade-dir and --upgrade-script need --service or --init-status")
+        return upgrade(args, rest, host, repo)
     except UpgradeError as error:
         print(f"netrecon-upgrade: error: {error}", file=sys.stderr)
         return 1

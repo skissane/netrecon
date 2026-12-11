@@ -43,4 +43,9 @@ Not failures: clients behind a mesh point are untested ([#41](https://github.com
 ## Phase 4
 
 - [ ] On a real LAN device's detail page, click **Scan this device** and confirm the collector runs `nmap --privileged` under `NET_RAW` with a read-only root filesystem, marks the request OK, and records open ports/services and OS facts under **Facts → `nmap`**.
+- [ ] `docker compose exec collector ip -4 route` shows the IPv4 default route going via the Docker bridge interface rather than the macvlan LAN interface.
+- [ ] On **This machine**'s detail page, `ssh` facts show the host's SSH banner, HASSH and host key fingerprint, `netbios` shows a hostname if Samba is running, and clicking **Scan this machine** completes an on-demand nmap scan without recording the bridge IP or bridge MAC.
 - [ ] On an ActivityWatch desktop, after `aw_setup.py`, an admin target and a fresh login, `sudo python3 aw_setup.py --user USER --check` passes and the **Health** page's target check is OK.
+- [ ] `systemctl is-active netrecon-upgrade.path` is active, `/var/opt/netrecon/upgrade/status.json` shows `state: "idle"` with `preflight.ok: true`, and from inside the `web` container `/upgrade/status.json` is readable and read-only while `/upgrade/request` is writable.
+- [ ] `touch /var/opt/netrecon/upgrade/request` triggers `netrecon-upgrade.service`, transitions `status.json` from `running` to `ok`, captures `netrecon-upgrade` and `install.py --check` in `/var/opt/netrecon/upgrade/upgrade.log`, and ignores a second `touch` while running.
+- [ ] `sudo ./install/install.py --uninstall` stops, disables and removes `netrecon-upgrade.path` and `netrecon-upgrade.service`.
