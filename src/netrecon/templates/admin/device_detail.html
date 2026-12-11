@@ -50,12 +50,18 @@
                 </select>
               {% endif %}
               <input type="hidden" name="profile" value="{{ nmap_profiles.0.0 }}">
-              <button type="submit" class="button">Scan this device</button>
+              <button type="submit" class="button">
+                {% if is_host %}
+                  Scan this machine (via Docker bridge, IPv4)
+                {% else %}
+                  Scan this device
+                {% endif %}
+              </button>
             </form>
-          {% elif is_host %}
-            <span class="dd-quiet">Can't scan this machine</span>
           {% elif not collector_alive %}
             <span class="dd-quiet">Collector down</span>
+          {% elif is_host %}
+            <span class="dd-quiet">Can't scan this machine</span>
           {% else %}
             <span class="dd-quiet">No recent LAN address</span>
           {% endif %}

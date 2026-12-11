@@ -111,6 +111,10 @@ services:
     cap_add: [NET_RAW]
     command: ["python", "manage.py", "collector"]
     networks:
+      # Unicast host probes (SSH, NetBIOS and on-demand nmap) reach this machine
+      # via the default bridge network's IPv4 gateway, with no extra capability.
+      # The host sees those probes from the bridge subnet rather than the LAN,
+      # so host firewall rules and ListenAddress settings apply to that subnet.
       default: {}
       lan:
         # Fixed, so the collector stays the same device when it's recreated

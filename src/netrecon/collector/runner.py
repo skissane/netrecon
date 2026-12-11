@@ -108,6 +108,10 @@ REQUEST_POLL_INTERVAL = 2.0
 # on the host's Device, since the collector runs on the host.
 _collector_mac: str | None = None
 
+# Last outcome of find_host_gateway(), used to log changes without repeating
+# the same message on every SSH/NetBIOS run.
+_last_host_gateway_state: tuple[str, object] | None = None
+
 
 def sync_host_device(now: datetime | None = None) -> None:
     """Ensure the host's own Device and interfaces exist and stay fresh."""
@@ -139,6 +143,40 @@ def find_lan_interface() -> lan.Link | None:
     if link.mac:
         _collector_mac = link.mac
     return link
+
+
+def find_host_gateway(interface: lan.Link) -> lan.HostGateway | None:
+    """The host's IPv4 bridge gateway, or ``None`` if unavailable or disabled.
+
+    Best-effort: failures are logged on state change rather than raising a
+    ``collector_error`` or failing the calling job.
+    """
+    global _last_host_gateway_state
+    if not settings.NETRECON_HOST_MACS:
+        return None
+    try:
+        gateway = lan.detect_host_gateway(
+            interface,
+            settings.NETRECON_LAN_SUBNETS,
+            settings.NETRECON_LAN_GATEWAY,
+        )
+    except ToolError as e:
+        state: tuple[str, object] = ("error", str(e))
+        if state != _last_host_gateway_state:
+            logger.warning("Could not detect host bridge gateway: %s", e)
+            _last_host_gateway_state = state
+        return None
+    if gateway is None:
+        state = ("none", None)
+        if state != _last_host_gateway_state:
+            logger.info("No non-LAN IPv4 default gateway found; skipping host bridge probes")
+            _last_host_gateway_state = state
+        return None
+    state = ("ok", gateway)
+    if state != _last_host_gateway_state:
+        logger.info("Using %s via %s to probe this machine", gateway.address, gateway.interface)
+        _last_host_gateway_state = state
+    return gateway
 
 
 def scan(
@@ -326,17 +364,23 @@ def netbios_job() -> Job:
         if interface is None:
             return False
         targets = ingest.recent_ipv4(online_since(timezone.now()))
+        host = find_host_gateway(interface)
         result = scan(
             netbios.SOURCE,
             interface,
             gap,
-            lambda _name: netbios.run(interface, targets, timeout=timeout),
+            lambda _name: netbios.run(interface, targets, host=host.address if host else None, timeout=timeout),
             parse,
         )
         return result.status == ScanRun.Status.OK
 
     def parse(text: str, seen: datetime) -> list[ingest.Observation]:
-        return netbios.parse(text, seen, ingest.recent_macs(online_since(seen)))
+        return netbios.parse(
+            text,
+            seen,
+            ingest.recent_macs(online_since(seen)),
+            host_mac=ingest.host_primary_mac(settings.NETRECON_HOST_MACS),
+        )
 
     return Job(name=netbios.SOURCE, interval=interval.total_seconds(), timeout=NETBIOS_TIMEOUT, run=run)
 
@@ -427,17 +471,23 @@ def ssh_job() -> Job:
         if interface is None:
             return False
         targets = ingest.recent_targets(online_since(timezone.now()))
+        host = find_host_gateway(interface)
         result = scan(
             ssh.SOURCE,
             interface,
             gap,
-            lambda _name: ssh.run(interface, targets, timeout=timeout),
+            lambda _name: ssh.run(interface, targets, host=host.address if host else None, timeout=timeout),
             parse,
         )
         return result.status == ScanRun.Status.OK
 
     def parse(text: str, seen: datetime) -> list[ingest.Observation]:
-        return ssh.parse(text, seen, ingest.recent_macs(online_since(seen)))
+        return ssh.parse(
+            text,
+            seen,
+            ingest.recent_macs(online_since(seen)),
+            host_mac=ingest.host_primary_mac(settings.NETRECON_HOST_MACS),
+        )
 
     return Job(name=ssh.SOURCE, interval=interval.total_seconds(), timeout=SSH_TIMEOUT, run=run)
 
@@ -591,40 +641,64 @@ def process_one_nmap_request(timeout: float) -> bool:
     return True
 
 
+def _fail_nmap_request(req: ScanRequest, summary: str) -> None:
+    req.status = ScanRequest.Status.FAILED
+    req.finished = timezone.now()
+    req.result_summary = summary
+    req.save(update_fields=["status", "finished", "result_summary"])
+
+
 def _run_nmap_request(req: ScanRequest, now: datetime, timeout: float) -> None:
     """Scan ``req``'s target and record the outcome on ``req``."""
-    try:
-        target = nmap.validate_target(
-            req.target,
-            settings.NETRECON_LAN_SUBNETS,
-            host_ips=settings.NETRECON_HOST_IPS,
-        )
-    except ValueError as e:
-        req.status = ScanRequest.Status.FAILED
-        req.finished = timezone.now()
-        req.result_summary = str(e)
-        req.save(update_fields=["status", "finished", "result_summary"])
-        return
+    force_mac: str | None = None
+    drop_addresses = False
+    if req.target == nmap.HOST_TARGET:
+        host_mac = ingest.host_primary_mac(settings.NETRECON_HOST_MACS)
+        if host_mac is None:
+            _fail_nmap_request(req, "NETRECON_HOST_MACS not set")
+            return
+        interface = find_lan_interface()
+        if interface is None:
+            _fail_nmap_request(req, "no LAN interface")
+            return
+        host = find_host_gateway(interface)
+        if host is None:
+            _fail_nmap_request(req, "no bridge gateway to this machine")
+            return
+        scan_interface = host.interface
+        target: IPAddress = host.address
+        force_mac = host_mac
+        drop_addresses = True
+    else:
+        try:
+            target = nmap.validate_target(
+                req.target,
+                settings.NETRECON_LAN_SUBNETS,
+                host_ips=settings.NETRECON_HOST_IPS,
+            )
+        except ValueError as e:
+            _fail_nmap_request(req, str(e))
+            return
 
-    interface = find_lan_interface()
-    if interface is None:
-        req.status = ScanRequest.Status.FAILED
-        req.finished = timezone.now()
-        req.result_summary = "no LAN interface"
-        req.save(update_fields=["status", "finished", "result_summary"])
-        return
+        interface = find_lan_interface()
+        if interface is None:
+            _fail_nmap_request(req, "no LAN interface")
+            return
+        scan_interface = interface.name
 
     scan_run = ScanRun.objects.create(source=nmap.SOURCE, started=now)
     profile = req.profile or nmap.PROFILE_STANDARD
     fallback_mac = req.interface.mac if req.interface is not None else None
     try:
-        raw = nmap.run(interface.name, target, profile=profile, timeout=timeout)
+        raw = nmap.run(scan_interface, target, profile=profile, timeout=timeout)
         scan_run.set_raw_output(raw)
         parsed = nmap.parse(
             raw,
             scan_run.started,
             fallback_mac=fallback_mac,
             known_macs=ingest.recent_macs(online_since(scan_run.started)),
+            force_mac=force_mac,
+            drop_addresses=drop_addresses,
         )
         self_macs = set(settings.NETRECON_HOST_MACS)
         if interface.mac:
