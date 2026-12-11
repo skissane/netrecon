@@ -1,0 +1,101 @@
+/* Styles for the admin Upgrade progress page, using Django admin CSS variables. */
+
+.upgrade-action-box {
+  padding-bottom: 12px;
+}
+
+.upgrade-status-bar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px 12px;
+  padding: 12px 14px;
+  border-bottom: 1px solid var(--hairline-color);
+}
+
+.upgrade-badge {
+  display: inline-block;
+  padding: 2px 8px;
+  border-radius: 3px;
+  font-size: 0.85em;
+  font-weight: 600;
+  text-transform: uppercase;
+  border: 1px solid var(--hairline-color);
+}
+
+.upgrade-badge-idle {
+  background: var(--darkened-bg);
+  color: var(--body-quiet-color);
+}
+
+.upgrade-badge-requested,
+.upgrade-badge-running {
+  background: var(--message-info-bg, var(--darkened-bg));
+  border-color: var(--border-color);
+  color: var(--body-fg);
+}
+
+.upgrade-badge-down {
+  background: var(--message-warning-bg, var(--darkened-bg));
+  border-color: var(--border-color);
+  color: var(--body-fg);
+}
+
+.upgrade-badge-ok {
+  background: var(--message-success-bg, var(--darkened-bg));
+  border-color: var(--border-color);
+  color: var(--body-fg);
+}
+
+.upgrade-badge-failed {
+  background: var(--message-error-bg, var(--darkened-bg));
+  border-color: var(--error-fg);
+  color: var(--body-fg);
+}
+
+.upgrade-summary {
+  font-weight: 600;
+}
+
+.upgrade-meta {
+  display: grid;
+  grid-template-columns: max-content 1fr;
+  gap: 6px 16px;
+  margin: 0;
+  padding: 12px 14px;
+  border-bottom: 1px solid var(--hairline-color);
+}
+
+.upgrade-meta dt {
+  color: var(--body-quiet-color);
+  font-weight: 600;
+}
+
+.upgrade-meta dd {
+  margin: 0;
+}
+
+.upgrade-log-section {
+  padding: 12px 14px;
+}
+
+.upgrade-log-section h3 {
+  margin: 0 0 8px;
+  font-size: 0.95em;
+}
+
+.upgrade-log {
+  margin: 0;
+  padding: 10px 12px;
+  max-height: 28rem;
+  overflow: auto;
+  border: 1px solid var(--hairline-color);
+  border-radius: 4px;
+  background: var(--darkened-bg);
+  color: var(--body-fg);
+  font-family: var(--font-family-monospace);
+  font-size: 0.85em;
+  line-height: 1.4;
+  white-space: pre-wrap;
+  word-break: break-word;
+}

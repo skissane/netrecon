@@ -13,7 +13,7 @@ from django.utils import timezone
 from django.views.decorators.http import require_POST
 
 from netrecon.collector import health
-from netrecon.core import version
+from netrecon.core import upgrade, version
 from netrecon.core.durations import format_duration
 from netrecon.inventory.models import ScanRequest, SourceSchedule, UpdateCheckState, heartbeat_is_fresh
 
@@ -61,10 +61,19 @@ def health_page(request: HttpRequest) -> HttpResponse:
     db_failed = any(c.name == "Database" and c.status != health.Status.OK for c in checks)
     source_rows: list[health.SourceStatusRow] = []
     banner: UpdateBanner | None = None
+    can_upgrade = False
+    upgrade_active = False
+    preflight_reason = ""
     if not db_failed:
         now = timezone.now()
         source_rows = health.source_schedule_rows(now, collector_alive=heartbeat_is_fresh(now))
         banner = update_banner(now)
+        upgrade_dir = settings.NETRECON_UPGRADE_DIR
+        snapshot = upgrade.load_snapshot(upgrade_dir, now=now, include_log=False)
+        availability = upgrade.upgrade_availability(upgrade_dir, has_update=banner is not None, snapshot=snapshot)
+        can_upgrade = availability.can_upgrade
+        upgrade_active = availability.active
+        preflight_reason = availability.reason
     context = {
         **admin.site.each_context(request),
         "title": "Health",
@@ -73,6 +82,9 @@ def health_page(request: HttpRequest) -> HttpResponse:
         "source_rows": source_rows,
         "can_run_any": any(row.can_run_now for row in source_rows),
         "update_banner": banner,
+        "can_upgrade": can_upgrade,
+        "upgrade_active": upgrade_active,
+        "preflight_reason": preflight_reason,
     }
     return TemplateResponse(request, "admin/health.html", context)
 

@@ -573,3 +573,27 @@ class ActivityWatchTarget(models.Model):
     @override
     def __str__(self) -> str:
         return f"{self.os_user}@{self.device} (port {self.port})"
+
+
+class UpgradeRun(models.Model):
+    """Completed host upgrade runs recorded from ``status.json``, used to derive the down timeout."""
+
+    class Status(models.TextChoices):
+        OK = "ok", "OK"
+        FAILED = "failed", "Failed"
+
+    started_at = models.DateTimeField(unique=True)
+    finished_at = models.DateTimeField()
+    duration_seconds = models.FloatField()
+    status = models.CharField(max_length=16, choices=Status.choices)
+    from_sha = models.CharField(max_length=40, blank=True, default="")
+    to_sha = models.CharField(max_length=40, blank=True, default="")
+    exit_code = models.IntegerField(null=True, blank=True)
+
+    class Meta:
+        ordering = ["-started_at"]
+        indexes = [models.Index(fields=["-started_at"])]
+
+    @override
+    def __str__(self) -> str:
+        return f"{self.status} at {self.started_at:%Y-%m-%d %H:%M:%S} ({self.duration_seconds:.1f}s)"

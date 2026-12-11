@@ -1,0 +1,531 @@
+"""Host-triggered upgrade state, file I/O, and duration-based down threshold.
+
+The host's ``netrecon-upgrade.service`` writes ``status.json`` and ``upgrade.log``
+into ``NETRECON_UPGRADE_DIR`` (mounted read-only at ``/upgrade`` in the web container),
+and watches ``/upgrade/request`` (a single-file writable bind mount) via
+``netrecon-upgrade.path``.
+"""
+
+import json
+import os
+import re
+from collections.abc import Sequence
+from dataclasses import dataclass
+from datetime import UTC, datetime, timedelta
+from enum import StrEnum
+from pathlib import Path
+from typing import Any
+
+from netrecon.core import version
+from netrecon.core.durations import format_duration
+from netrecon.inventory.models import UpgradeRun
+
+STATUS_FILE = "status.json"
+LOG_FILE = "upgrade.log"
+REQUEST_FILE = "request"
+
+HOST_STATES = frozenset({"idle", "running", "ok", "failed"})
+
+MAX_LOG_BYTES = 64 * 1024
+MAX_LOG_LINES = 200
+
+REQUEST_PICKUP_TIMEOUT = timedelta(seconds=60)
+REQUEST_MATCH_WINDOW = timedelta(minutes=15)
+
+DEFAULT_DOWN_TIMEOUT_SECONDS = 180
+MIN_DOWN_TIMEOUT_SECONDS = 120
+MAX_DOWN_TIMEOUT_SECONDS = 900
+RECENT_RUNS_WINDOW = 10
+DOWN_TIMEOUT_MULTIPLIER = 2.0
+
+POLL_INTERVAL_SECONDS = 2
+
+_HEX_SHA = re.compile(r"^[0-9a-f]{7,40}$")
+
+
+class UpgradeState(StrEnum):
+    """The six states shown on the upgrade progress page."""
+
+    IDLE = "idle"
+    REQUESTED = "requested"
+    RUNNING = "running"
+    DOWN = "down"
+    OK = "ok"
+    FAILED = "failed"
+
+
+@dataclass(frozen=True)
+class PreflightStatus:
+    """Checkout preflight state from ``status.json``."""
+
+    ok: bool
+    branch: str | None
+    dirty: bool | None
+    head: str | None
+    reason: str | None
+    checked_at: datetime | None
+
+
+@dataclass(frozen=True)
+class HostUpgradeStatus:
+    """Parsed contents of ``status.json`` written by ``install/upgrade.py``."""
+
+    state: str
+    from_sha: str | None
+    to_sha: str | None
+    started_at: datetime | None
+    finished_at: datetime | None
+    exit_code: int | None
+    preflight: PreflightStatus | None
+
+
+@dataclass(frozen=True)
+class UpgradeRequestInfo:
+    """Parsed contents of ``/upgrade/request`` written by the web UI."""
+
+    requested_at: datetime
+    from_sha: str
+    target_sha: str
+    requested_by: str
+
+
+@dataclass(frozen=True)
+class UpgradeSnapshot:
+    """Authoritative server-side view of an upgrade for templates and polling."""
+
+    state: UpgradeState
+    host_state: str
+    summary: str
+    from_sha: str
+    from_short: str
+    target_sha: str
+    target_short: str
+    running_sha: str
+    running_short: str
+    started_at: datetime | None
+    started_at_iso: str
+    finished_at: datetime | None
+    finished_at_iso: str
+    duration_label: str
+    exit_code: int | None
+    preflight: PreflightStatus | None
+    status_error: str
+    log_tail: str
+    log_truncated: bool
+    is_active: bool
+
+
+def format_utc_iso(value: datetime | None) -> str:
+    """UTC timestamp formatted for ``core/static/core/local_times.js``."""
+    if value is None:
+        return ""
+    return value.astimezone(UTC).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+
+def same_commit(left: str, right: str) -> bool:
+    """True when ``left`` and ``right`` name the same commit (handling short vs full SHAs)."""
+    a = left.strip().lower()
+    b = right.strip().lower()
+    if not _HEX_SHA.fullmatch(a) or not _HEX_SHA.fullmatch(b):
+        return False
+    return a.startswith(b) or b.startswith(a)
+
+
+def _parse_iso_datetime(value: object) -> datetime | None:
+    if not isinstance(value, str) or not value.strip():
+        return None
+    try:
+        parsed = datetime.fromisoformat(value.strip())
+    except ValueError:
+        return None
+    if parsed.tzinfo is None:
+        return parsed.replace(tzinfo=UTC)
+    return parsed.astimezone(UTC)
+
+
+def _opt_str(value: object) -> str | None:
+    if not isinstance(value, str):
+        return None
+    stripped = value.strip()
+    return stripped or None
+
+
+def _opt_int(value: object) -> int | None:
+    if isinstance(value, bool) or not isinstance(value, int):
+        return None
+    return value
+
+
+def _opt_bool(value: object) -> bool | None:
+    return value if isinstance(value, bool) else None
+
+
+def _parse_preflight(raw: object) -> PreflightStatus | None:
+    if not isinstance(raw, dict):
+        return None
+    ok = _opt_bool(raw.get("ok"))
+    if ok is None:
+        return None
+    return PreflightStatus(
+        ok=ok,
+        branch=_opt_str(raw.get("branch")),
+        dirty=_opt_bool(raw.get("dirty")),
+        head=_opt_str(raw.get("head")),
+        reason=_opt_str(raw.get("reason")),
+        checked_at=_parse_iso_datetime(raw.get("checked_at")),
+    )
+
+
+def parse_status_json(text: str) -> HostUpgradeStatus | None:
+    """Parse ``status.json`` text into a ``HostUpgradeStatus``, or ``None`` if invalid."""
+    try:
+        data: Any = json.loads(text)
+    except ValueError:
+        return None
+    if not isinstance(data, dict):
+        return None
+    state = data.get("state")
+    if not isinstance(state, str) or state not in HOST_STATES:
+        return None
+    return HostUpgradeStatus(
+        state=state,
+        from_sha=_opt_str(data.get("from_sha")),
+        to_sha=_opt_str(data.get("to_sha")),
+        started_at=_parse_iso_datetime(data.get("started_at")),
+        finished_at=_parse_iso_datetime(data.get("finished_at")),
+        exit_code=_opt_int(data.get("exit_code")),
+        preflight=_parse_preflight(data.get("preflight")),
+    )
+
+
+def read_status(upgrade_dir: Path | None) -> tuple[HostUpgradeStatus | None, str]:
+    """Read ``status.json`` from ``upgrade_dir``, returning ``(status, error_reason)``."""
+    if upgrade_dir is None:
+        return None, "upgrade dir not configured"
+    path = upgrade_dir / STATUS_FILE
+    try:
+        text = path.read_text(encoding="utf-8")
+    except FileNotFoundError:
+        return None, "status.json missing"
+    except OSError as error:
+        return None, f"cannot read status.json: {error.strerror or error}"
+    status = parse_status_json(text)
+    if status is None:
+        return None, "invalid status.json"
+    return status, ""
+
+
+def parse_request_json(text: str) -> UpgradeRequestInfo | None:
+    """Parse ``/upgrade/request`` JSON text, returning ``None`` when empty or malformed."""
+    if not text.strip():
+        return None
+    try:
+        data: Any = json.loads(text)
+    except ValueError:
+        return None
+    if not isinstance(data, dict):
+        return None
+    requested_at = _parse_iso_datetime(data.get("requested_at"))
+    if requested_at is None:
+        return None
+    return UpgradeRequestInfo(
+        requested_at=requested_at,
+        from_sha=(_opt_str(data.get("from_sha")) or "").lower(),
+        target_sha=(_opt_str(data.get("target_sha")) or "").lower(),
+        requested_by=_opt_str(data.get("requested_by")) or "",
+    )
+
+
+def read_request(upgrade_dir: Path | None) -> UpgradeRequestInfo | None:
+    """Read ``/upgrade/request`` tolerantly; returns ``None`` if absent, empty, or invalid."""
+    if upgrade_dir is None:
+        return None
+    path = upgrade_dir / REQUEST_FILE
+    try:
+        text = path.read_text(encoding="utf-8")
+    except OSError:
+        return None
+    return parse_request_json(text)
+
+
+def write_request(
+    upgrade_dir: Path,
+    *,
+    from_sha: str,
+    target_sha: str,
+    requested_by: str,
+    requested_at: datetime,
+) -> None:
+    """Write ``/upgrade/request`` in place (never renaming into the read-only ``/upgrade`` mount)."""
+    payload = {
+        "requested_at": requested_at.astimezone(UTC).isoformat(),
+        "from_sha": from_sha.strip().lower(),
+        "target_sha": target_sha.strip().lower(),
+        "requested_by": requested_by,
+    }
+    encoded = (json.dumps(payload) + "\n").encode("utf-8")
+    path = upgrade_dir / REQUEST_FILE
+    fd = os.open(path, os.O_WRONLY | os.O_TRUNC)
+    try:
+        view = memoryview(encoded)
+        written = 0
+        while written < len(view):
+            written += os.write(fd, view[written:])
+    finally:
+        os.close(fd)
+
+
+def read_log_tail(
+    upgrade_dir: Path | None,
+    *,
+    max_bytes: int = MAX_LOG_BYTES,
+    max_lines: int = MAX_LOG_LINES,
+) -> tuple[str, bool]:
+    """Read a bounded tail of ``upgrade.log``; returns ``(text, truncated)``."""
+    if upgrade_dir is None:
+        return "", False
+    path = upgrade_dir / LOG_FILE
+    try:
+        with path.open("rb") as log_file:
+            log_file.seek(0, os.SEEK_END)
+            size = log_file.tell()
+            if size <= 0:
+                return "", False
+            truncated = False
+            if size > max_bytes:
+                log_file.seek(size - max_bytes)
+                raw = log_file.read(max_bytes)
+                truncated = True
+                newline = raw.find(b"\n")
+                raw = raw[newline + 1 :] if newline != -1 else b""
+            else:
+                log_file.seek(0)
+                raw = log_file.read()
+    except OSError:
+        return "", False
+    lines = raw.decode("utf-8", errors="replace").splitlines()
+    if len(lines) > max_lines:
+        lines = lines[-max_lines:]
+        truncated = True
+    return "\n".join(lines), truncated
+
+
+def record_completed_run(status: HostUpgradeStatus | None) -> UpgradeRun | None:
+    """Persist a completed ``status.json`` run in ``UpgradeRun`` (idempotent on ``started_at``)."""
+    if (
+        status is None
+        or status.state not in (UpgradeRun.Status.OK, UpgradeRun.Status.FAILED)
+        or status.started_at is None
+        or status.finished_at is None
+        or status.finished_at < status.started_at
+    ):
+        return None
+    duration = (status.finished_at - status.started_at).total_seconds()
+    run, _ = UpgradeRun.objects.update_or_create(
+        started_at=status.started_at,
+        defaults={
+            "finished_at": status.finished_at,
+            "duration_seconds": duration,
+            "status": status.state,
+            "from_sha": (status.from_sha or "")[:40],
+            "to_sha": (status.to_sha or "")[:40],
+            "exit_code": status.exit_code,
+        },
+    )
+    return run
+
+
+def down_timeout_seconds(past_durations: Sequence[float]) -> int:
+    """Derive the down-time failure threshold from past successful upgrade durations."""
+    valid = [value for value in past_durations if value >= 0]
+    if not valid:
+        return DEFAULT_DOWN_TIMEOUT_SECONDS
+    scaled = round(max(valid) * DOWN_TIMEOUT_MULTIPLIER)
+    return max(MIN_DOWN_TIMEOUT_SECONDS, min(MAX_DOWN_TIMEOUT_SECONDS, scaled))
+
+
+def current_down_timeout_seconds() -> int:
+    """Compute the down threshold from the most recent successful ``UpgradeRun`` rows."""
+    durations = list(
+        UpgradeRun.objects.filter(status=UpgradeRun.Status.OK)
+        .order_by("-started_at")
+        .values_list("duration_seconds", flat=True)[:RECENT_RUNS_WINDOW]
+    )
+    return down_timeout_seconds(durations)
+
+
+def _request_matches_run(request_info: UpgradeRequestInfo | None, host_status: HostUpgradeStatus | None) -> bool:
+    if request_info is None or host_status is None or host_status.started_at is None:
+        return False
+    if request_info.requested_at > host_status.started_at:
+        return False
+    if (host_status.started_at - request_info.requested_at) <= REQUEST_MATCH_WINDOW:
+        return True
+    return bool(
+        host_status.from_sha and request_info.from_sha and same_commit(host_status.from_sha, request_info.from_sha)
+    )
+
+
+def build_snapshot(
+    host_status: HostUpgradeStatus | None,
+    request_info: UpgradeRequestInfo | None,
+    *,
+    running_sha: str,
+    now: datetime,
+    status_error: str = "",
+    log_tail: str = "",
+    log_truncated: bool = False,
+) -> UpgradeSnapshot:
+    """Derive the server-side upgrade snapshot from ``status.json``, ``request``, and running SHA."""
+    running = running_sha.strip().lower()
+    host_state = host_status.state if host_status is not None else "idle"
+    preflight = host_status.preflight if host_status is not None else None
+    request_is_newer = request_info is not None and (
+        host_status is None or host_status.started_at is None or request_info.requested_at > host_status.started_at
+    )
+    request_matches = _request_matches_run(request_info, host_status)
+
+    state = UpgradeState.IDLE
+    summary = status_error or "idle"
+    from_sha = running
+    target_sha = ""
+    started_at: datetime | None = None
+    finished_at: datetime | None = None
+    duration_label = ""
+    exit_code: int | None = None
+
+    if host_status is not None and host_status.state == "running":
+        state = UpgradeState.RUNNING
+        from_sha = (host_status.from_sha or (request_info.from_sha if request_matches and request_info else "")).lower()
+        target_sha = (
+            (request_info.target_sha if request_matches and request_info else "") or (host_status.to_sha or "")
+        ).lower()
+        started_at = host_status.started_at
+        if started_at is not None:
+            duration_label = format_duration(now - started_at, whole_seconds=True)
+            summary = f"running ({duration_label})"
+        else:
+            summary = "running"
+    elif request_is_newer and request_info is not None:
+        from_sha = request_info.from_sha
+        target_sha = request_info.target_sha
+        started_at = request_info.requested_at
+        elapsed = now - request_info.requested_at
+        duration_label = format_duration(elapsed, whole_seconds=True)
+        if elapsed > REQUEST_PICKUP_TIMEOUT:
+            state = UpgradeState.FAILED
+            summary = "request not picked up"
+        else:
+            state = UpgradeState.REQUESTED
+            summary = f"requested ({duration_label})"
+    elif host_status is not None and host_status.state == "ok":
+        from_sha = (host_status.from_sha or "").lower()
+        target_sha = (
+            (request_info.target_sha if request_matches and request_info and request_info.target_sha else "")
+            or (host_status.to_sha or "")
+        ).lower()
+        started_at = host_status.started_at
+        finished_at = host_status.finished_at
+        exit_code = host_status.exit_code
+        if started_at is not None and finished_at is not None:
+            duration_label = format_duration(finished_at - started_at, whole_seconds=True)
+        if target_sha:
+            if running and same_commit(running, target_sha):
+                state = UpgradeState.OK
+                summary = f"ok ({version.short_sha(running)})"
+            elif running:
+                state = UpgradeState.FAILED
+                summary = f"status ok, still on {version.short_sha(running)}"
+            else:
+                state = UpgradeState.FAILED
+                summary = "status ok, unknown running sha"
+        else:
+            state = UpgradeState.OK
+            summary = "ok"
+    elif host_status is not None and host_status.state == "failed":
+        state = UpgradeState.FAILED
+        from_sha = (host_status.from_sha or "").lower()
+        target_sha = (
+            (request_info.target_sha if request_matches and request_info and request_info.target_sha else "")
+            or (host_status.to_sha or "")
+        ).lower()
+        started_at = host_status.started_at
+        finished_at = host_status.finished_at
+        exit_code = host_status.exit_code
+        if started_at is not None and finished_at is not None:
+            duration_label = format_duration(finished_at - started_at, whole_seconds=True)
+        summary = f"failed (exit {exit_code})" if exit_code is not None else "failed"
+
+    return UpgradeSnapshot(
+        state=state,
+        host_state=host_state,
+        summary=summary,
+        from_sha=from_sha,
+        from_short=version.short_sha(from_sha),
+        target_sha=target_sha,
+        target_short=version.short_sha(target_sha),
+        running_sha=running,
+        running_short=version.short_sha(running),
+        started_at=started_at,
+        started_at_iso=format_utc_iso(started_at),
+        finished_at=finished_at,
+        finished_at_iso=format_utc_iso(finished_at),
+        duration_label=duration_label,
+        exit_code=exit_code,
+        preflight=preflight,
+        status_error=status_error,
+        log_tail=log_tail,
+        log_truncated=log_truncated,
+        is_active=state in (UpgradeState.REQUESTED, UpgradeState.RUNNING),
+    )
+
+
+@dataclass(frozen=True)
+class UpgradeAvailability:
+    """Whether the UI should show the Upgrade button, a preflight reason, or an active link."""
+
+    can_upgrade: bool
+    active: bool
+    reason: str
+
+
+def upgrade_availability(
+    upgrade_dir: Path | None,
+    *,
+    has_update: bool,
+    snapshot: UpgradeSnapshot,
+) -> UpgradeAvailability:
+    """Compute upgrade button/status visibility for the Health and Upgrade pages."""
+    if snapshot.is_active:
+        return UpgradeAvailability(can_upgrade=False, active=True, reason="")
+    if upgrade_dir is None:
+        return UpgradeAvailability(can_upgrade=False, active=False, reason="")
+    if snapshot.status_error:
+        return UpgradeAvailability(can_upgrade=False, active=False, reason=snapshot.status_error)
+    if snapshot.preflight is None:
+        return UpgradeAvailability(can_upgrade=False, active=False, reason="preflight missing")
+    if not snapshot.preflight.ok:
+        return UpgradeAvailability(
+            can_upgrade=False,
+            active=False,
+            reason=snapshot.preflight.reason or "preflight failed",
+        )
+    return UpgradeAvailability(can_upgrade=has_update, active=False, reason="")
+
+
+def load_snapshot(upgrade_dir: Path | None, *, now: datetime, include_log: bool = True) -> UpgradeSnapshot:
+    """Read host upgrade files, record any completed run, and build an ``UpgradeSnapshot``."""
+    host_status, status_error = read_status(upgrade_dir)
+    if host_status is not None:
+        record_completed_run(host_status)
+    request_info = read_request(upgrade_dir)
+    log_tail, log_truncated = read_log_tail(upgrade_dir) if include_log else ("", False)
+    return build_snapshot(
+        host_status,
+        request_info,
+        running_sha=version.running_sha(),
+        now=now,
+        status_error=status_error,
+        log_tail=log_tail,
+        log_truncated=log_truncated,
+    )

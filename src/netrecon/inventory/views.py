@@ -3,11 +3,9 @@
 import contextlib
 import ipaddress
 from collections import defaultdict
-from collections.abc import Callable, Iterable, Mapping, Sequence
+from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
-from functools import wraps
-from typing import Concatenate
 from urllib.parse import urlencode
 
 from django.conf import settings
@@ -26,6 +24,7 @@ from django.views.decorators.http import require_POST
 from netrecon.collector import health, ingest
 from netrecon.collector.sources import nmap
 from netrecon.core.durations import format_duration
+from netrecon.core.htmx import htmx_admin_view as htmx_admin_view
 from netrecon.inventory.addresses import Scope, address_scope, address_sort_key
 from netrecon.inventory.models import (
     Activity,
@@ -222,24 +221,6 @@ def get_events_banner() -> EventsBanner:
         if count:
             by_kind.append((raw_kind, count))
     return EventsBanner(total=sum(count for _, count in by_kind), by_kind=tuple(by_kind))
-
-
-def htmx_admin_view[**P](
-    view: Callable[Concatenate[HttpRequest, P], HttpResponse],
-) -> Callable[Concatenate[HttpRequest, P], HttpResponse]:
-    """Wrap an admin view so unauthenticated htmx polls get ``HX-Redirect``."""
-    admin_wrapped = admin.site.admin_view(view)
-
-    @wraps(view)
-    def inner(request: HttpRequest, /, *args: P.args, **kwargs: P.kwargs) -> HttpResponse:
-        if request.headers.get("HX-Request") == "true" and not admin.site.has_permission(request):
-            login_url = f"{reverse('admin:login')}?{urlencode({'next': request.get_full_path()}, safe='/')}"
-            response = HttpResponse(status=204, headers={"HX-Redirect": login_url})
-            add_never_cache_headers(response)
-            return response
-        return admin_wrapped(request, *args, **kwargs)
-
-    return inner
 
 
 def now_page(request: HttpRequest) -> HttpResponse:

@@ -44,6 +44,7 @@ ENV PYTHONDONTWRITEBYTECODE=1
 ENV NETRECON_STATIC_ROOT=/app/staticfiles
 ENV NETRECON_COMMIT_ID="${NETRECON_COMMIT_ID}"
 ENV NETRECON_DATA_DIR=/data
+ENV NETRECON_UPGRADE_DIR=/upgrade
 ENV NETRECON_DEBUG=0
 
 # The user and group the web and migrate services run as, and the group the

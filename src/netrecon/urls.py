@@ -4,6 +4,8 @@ from django.views.generic import RedirectView
 
 from netrecon.collector.views import health_page, run_all_sources_now, run_source_now
 from netrecon.core.health import healthz
+from netrecon.core.htmx import htmx_admin_view
+from netrecon.core.upgrade_views import start_upgrade, upgrade_page, upgrade_status_partial
 from netrecon.core.views import set_fingerbank_api_key, settings_page
 from netrecon.inventory.views import (
     acknowledge_all_events,
@@ -12,7 +14,6 @@ from netrecon.inventory.views import (
     device_detail_page,
     device_scans_partial,
     events_page,
-    htmx_admin_view,
     now_page,
     request_device_scan,
 )
@@ -40,6 +41,9 @@ urlpatterns = [
     path("admin/health/", admin.site.admin_view(health_page), name="health"),
     path("admin/health/run-all/", admin.site.admin_view(run_all_sources_now), name="health_run_all"),
     path("admin/health/run/<str:source>/", admin.site.admin_view(run_source_now), name="health_run_source"),
+    path("admin/upgrade/", admin.site.admin_view(upgrade_page), name="upgrade"),
+    path("admin/upgrade/status/", htmx_admin_view(upgrade_status_partial), name="upgrade_status"),
+    path("admin/upgrade/start/", admin.site.admin_view(start_upgrade), name="upgrade_start"),
     path("admin/settings/", admin.site.admin_view(settings_page), name="settings"),
     path(
         "admin/settings/fingerbank-key/",

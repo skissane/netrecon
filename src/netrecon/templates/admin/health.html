@@ -44,6 +44,27 @@
              target="_blank"
              rel="noopener noreferrer">compare</a>
         </p>
+        {% if upgrade_active %}
+          <p>
+            <a href="{% url 'upgrade' %}">Upgrade in progress</a>
+          </p>
+        {% elif can_upgrade %}
+          <form method="post"
+                action="{% url 'upgrade_start' %}"
+                class="events-inline-form">
+            {% csrf_token %}
+            <button type="submit" class="button">Upgrade</button>
+          </form>
+        {% elif preflight_reason %}
+          <p class="now-meta">Upgrade unavailable: {{ preflight_reason }}</p>
+        {% endif %}
+      </section>
+    {% elif upgrade_active %}
+      <section class="module">
+        <h2>Upgrade in progress</h2>
+        <p>
+          <a href="{% url 'upgrade' %}">View upgrade progress</a>
+        </p>
       </section>
     {% endif %}
     {% if source_rows %}

@@ -53,9 +53,11 @@ def test_settings_rows(settings: Settings) -> None:
     settings.NETRECON_PASSIVE_REPORT_INTERVAL = timedelta(seconds=300)
     settings.NETRECON_PASSIVE_GAP = timedelta(minutes=60)
     settings.NETRECON_OUI_FILE = None
+    settings.NETRECON_UPGRADE_DIR = Path("/upgrade")
     settings.DEBUG = False
     rows = dict(views.settings_rows())
     assert rows["NETRECON_IMAGE"] == "ghcr.io/skissane/netrecon:sha-0123456789abcdef"
+    assert rows["NETRECON_UPGRADE_DIR"] == "/upgrade"
     assert rows["NETRECON_PUBLIC_HOSTS"] == "netrecon.example.com"
     assert rows["NETRECON_CF_ACCESS_TEAM_DOMAIN"] == "https://example.cloudflareaccess.com"
     assert rows["NETRECON_CF_ACCESS_AUD"] == "0123456789abcdef"

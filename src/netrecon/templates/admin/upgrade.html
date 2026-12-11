@@ -1,0 +1,54 @@
+{% extends "admin/base_site.html" %}
+
+{% load static %}
+
+{% block extrahead %}
+  {{ block.super }}
+  <script src="{% static 'core/vendor/htmx.min.js' %}" defer></script>
+  <script src="{% static 'core/local_times.js' %}" defer></script>
+  <script src="{% static 'core/upgrade.js' %}" defer></script>
+{% endblock extrahead %}
+{% block extrastyle %}
+  {{ block.super }}
+  <link rel="stylesheet" href="{% static 'inventory/now.css' %}">
+  <link rel="stylesheet" href="{% static 'core/upgrade.css' %}">
+{% endblock extrastyle %}
+{% block breadcrumbs %}
+  <div class="breadcrumbs">
+    <a href="{% url 'admin:index' %}">Home</a>
+    › <a href="{% url 'health' %}">Health</a>
+    › Upgrade
+  </div>
+{% endblock breadcrumbs %}
+{% block content %}
+  <div id="content-main">
+    {% if update_banner and not snapshot.is_active %}
+      <section class="module upgrade-action-box">
+        <h2>Update available</h2>
+        <p>
+          <code title="{{ update_banner.running_sha }}">{{ update_banner.running_short }}</code> -&gt;
+          <code title="{{ update_banner.target_sha }}">{{ update_banner.target_short }}</code>:
+          {{ update_banner.ahead_by }} commit{{ update_banner.ahead_by|pluralize }} (checked {{ update_banner.checked_ago }}).
+          <a href="{{ update_banner.compare_url }}"
+             target="_blank"
+             rel="noopener noreferrer">compare</a>
+        </p>
+        {% if can_upgrade %}
+          <form method="post"
+                action="{% url 'upgrade_start' %}"
+                class="events-inline-form">
+            {% csrf_token %}
+            <button type="submit" class="button">Upgrade</button>
+          </form>
+        {% elif preflight_reason %}
+          <p class="now-meta">Upgrade unavailable: {{ preflight_reason }}</p>
+        {% endif %}
+      </section>
+    {% endif %}
+    <div id="upgrade-live"
+         data-healthz-url="{{ healthz_url }}"
+         data-status-url="{% url 'upgrade_status' %}"
+         data-down-threshold="{{ down_timeout_seconds }}"
+         data-poll-seconds="{{ poll_interval_seconds }}">{% include "admin/_upgrade_status.html" %}</div>
+  </div>
+{% endblock content %}
