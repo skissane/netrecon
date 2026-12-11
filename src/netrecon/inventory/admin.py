@@ -5,7 +5,7 @@ events and the heartbeat are what the collector found, so they're read-only.
 """
 
 from collections.abc import Iterable, Sequence
-from datetime import datetime
+from datetime import date, datetime
 from typing import Any, override
 
 from django import forms
@@ -18,7 +18,7 @@ from django.db.models import Case, Count, DurationField, ExpressionWrapper, F, M
 from django.db.models.functions import Concat
 from django.forms.renderers import BaseRenderer
 from django.forms.widgets import TextInput
-from django.http import HttpRequest, HttpResponse, HttpResponseRedirect
+from django.http import HttpRequest, HttpResponse, HttpResponseBase, HttpResponseRedirect, StreamingHttpResponse
 from django.shortcuts import get_object_or_404
 from django.template.response import TemplateResponse
 from django.urls import URLPattern, path, reverse
@@ -26,6 +26,13 @@ from django.utils import timezone
 from django.utils.html import format_html, format_html_join
 from django.utils.safestring import SafeString, mark_safe
 
+from netrecon.inventory.activity_export import (
+    ActivityExportFilter,
+    AttributionFilter,
+    default_date_range,
+    export_filename,
+    iter_activity_jsonl,
+)
 from netrecon.inventory.addresses import address_sort_key
 from netrecon.inventory.merge import (
     can_split,
@@ -846,6 +853,49 @@ class AttributeActivitiesForm(forms.Form):
         return self.owners.get(value, value)
 
 
+class ActivityExportForm(forms.Form):
+    attribution = forms.ChoiceField(
+        choices=[
+            ("unattributed", "Unattributed"),
+            ("attributed", "Attributed"),
+            ("both", "Both"),
+        ],
+        initial="unattributed",
+    )
+    start_date = forms.DateField(
+        required=False,
+        widget=forms.DateInput(format="%Y-%m-%d", attrs={"type": "date"}),
+        label="From date",
+    )
+    end_date = forms.DateField(
+        required=False,
+        widget=forms.DateInput(format="%Y-%m-%d", attrs={"type": "date"}),
+        label="To date",
+    )
+    source = forms.ChoiceField(
+        required=False,
+        choices=[("", "All sources"), *Activity.Source.choices],
+    )
+
+    @override
+    def clean(self) -> dict[str, Any]:
+        cleaned = super().clean() or {}
+        start_date: date | None = cleaned.get("start_date")
+        end_date: date | None = cleaned.get("end_date")
+        if start_date is not None and end_date is not None and start_date > end_date:
+            raise forms.ValidationError("from date after to date")
+        return cleaned
+
+    def to_filter(self) -> ActivityExportFilter:
+        attribution: AttributionFilter = self.cleaned_data["attribution"]
+        return ActivityExportFilter(
+            attribution=attribution,
+            start_date=self.cleaned_data["start_date"],
+            end_date=self.cleaned_data["end_date"],
+            source=self.cleaned_data["source"],
+        )
+
+
 # Maximum number of selected activities shown in the attribution preview table.
 _ATTRIBUTE_PREVIEW_LIMIT = 50
 
@@ -873,6 +923,46 @@ class ActivityAdmin(ReadOnlyAdmin[Activity]):
 
     def has_attribute_permission(self, request: HttpRequest) -> bool:
         return request.user.has_perm("inventory.change_activity")
+
+    @override
+    def get_urls(self) -> list[URLPattern]:
+        custom = [
+            path("export/", self.admin_site.admin_view(self.export_view), name="inventory_activity_export"),
+        ]
+        return custom + super().get_urls()
+
+    def export_view(self, request: HttpRequest) -> HttpResponseBase:
+        if not self.has_view_permission(request):
+            raise PermissionDenied
+        if "download" in request.GET:
+            form = ActivityExportForm(request.GET)
+            if form.is_valid():
+                export_filter = form.to_filter()
+                response = StreamingHttpResponse(
+                    iter_activity_jsonl(export_filter),
+                    content_type="application/x-ndjson; charset=utf-8",
+                )
+                response["Content-Disposition"] = f'attachment; filename="{export_filename(export_filter)}"'
+                response["Cache-Control"] = "no-store"
+                return response
+        else:
+            start_date, end_date = default_date_range()
+            form = ActivityExportForm(
+                initial={
+                    "attribution": "unattributed",
+                    "start_date": start_date,
+                    "end_date": end_date,
+                    "source": "",
+                }
+            )
+        context = {
+            **self.admin_site.each_context(request),
+            "opts": self.opts,
+            "title": "Download activities (JSONL)",
+            "form": form,
+            "time_zone": timezone.get_current_timezone_name(),
+        }
+        return TemplateResponse(request, "admin/inventory/activity/export.html", context)
 
     @admin.display(description="device", ordering="device__friendly_name")
     def device_link(self, activity: Activity) -> str:
