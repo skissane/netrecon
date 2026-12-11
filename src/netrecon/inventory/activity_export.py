@@ -15,6 +15,8 @@ from netrecon.inventory.models import Activity, CastStatus, Device, Owner
 type AttributionFilter = Literal["unattributed", "attributed", "both"]
 
 EXPORT_VERSION = 1
+# ActivityWatch's AFK bucket type: it overlaps the window rows and says nothing about who.
+_AW_AFK_BUCKET_TYPE = "afkstatus"
 _ITERATOR_CHUNK_SIZE = 500
 
 
@@ -36,7 +38,10 @@ def default_date_range(now: datetime | None = None) -> tuple[date, date]:
 
 
 def build_activity_queryset(filters: ActivityExportFilter, *, tz: tzinfo | None = None) -> QuerySet[Activity]:
-    """Build the ordered queryset of completed, non-paused activities matching ``filters``."""
+    """Build the ordered queryset of completed, non-paused activities matching ``filters``.
+
+    The date range selects activities that overlap it, not only those that start in it.
+    """
     active_tz = tz if tz is not None else timezone.get_current_timezone()
     qs: QuerySet[Activity] = (
         Activity.objects.select_related("device", "device__owner", "attributed_to")
@@ -45,6 +50,11 @@ def build_activity_queryset(filters: ActivityExportFilter, *, tz: tzinfo | None 
             ~Q(source=Activity.Source.CAST)
             | Q(data__player_state__isnull=True)
             | ~Q(data__player_state=CastStatus.PlayerState.PAUSED)
+        )
+        .filter(
+            ~Q(source=Activity.Source.AW)
+            | Q(data__bucket_type__isnull=True)
+            | ~Q(data__bucket_type=_AW_AFK_BUCKET_TYPE)
         )
     )
     if filters.attribution == "unattributed":
@@ -55,7 +65,7 @@ def build_activity_queryset(filters: ActivityExportFilter, *, tz: tzinfo | None 
         qs = qs.filter(source=filters.source)
     if filters.start_date is not None:
         start_dt = datetime.combine(filters.start_date, time.min, tzinfo=active_tz)
-        qs = qs.filter(start__gte=start_dt)
+        qs = qs.filter(end__gt=start_dt)
     if filters.end_date is not None:
         end_dt = datetime.combine(filters.end_date + timedelta(days=1), time.min, tzinfo=active_tz)
         qs = qs.filter(start__lt=end_dt)
@@ -119,7 +129,9 @@ def extract_useful_data(activity: Activity) -> dict[str, Any]:
         if subject:
             result.pop("app_id", None)
     elif activity.source == Activity.Source.AW:
-        result.pop("status", None)
+        # In state and detail already.
+        for key in ("status", "app", "title"):
+            result.pop(key, None)
 
     return result
 

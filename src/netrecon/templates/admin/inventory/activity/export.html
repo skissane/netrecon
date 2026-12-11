@@ -10,10 +10,7 @@
 {% endblock breadcrumbs %}
 {% block content %}
   <div id="content-main">
-    <p>
-      Download activities as JSONL for offline attribution. Dates use the configured time zone ({{ time_zone }}).
-      Paused Cast rows and open intervals are skipped.
-    </p>
+    <p>Time zone: {{ time_zone }}. Skips open, paused Cast and ActivityWatch AFK rows.</p>
     {% if form.errors %}<p class="errornote">Correct the errors below.</p>{% endif %}
     {{ form.non_field_errors }}
     <form method="get">

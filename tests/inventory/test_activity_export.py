@@ -125,15 +125,16 @@ def test_skips_open_intervals_and_paused_cast_rows() -> None:
         end=None,
         data={"player_state": CastStatus.PlayerState.PLAYING},
     )
-    # Kept: ActivityWatch afk and window rows.
-    aw_afk = make_activity(
+    # Skipped: ActivityWatch AFK bucket rows.
+    make_activity(
         device,
         source=Activity.Source.AW,
         subject="alice/afk",
         start=T0 + timedelta(minutes=25),
         end=T0 + timedelta(minutes=30),
-        data={"status": "afk"},
+        data={"bucket_type": "afkstatus", "status": "afk"},
     )
+    # Kept: ActivityWatch window rows.
     aw_window = make_activity(
         device,
         source=Activity.Source.AW,
@@ -145,7 +146,7 @@ def test_skips_open_intervals_and_paused_cast_rows() -> None:
 
     records = _collect_jsonl(ActivityExportFilter(attribution="both"))
     exported_ids = [record["id"] for record in records[1:]]
-    assert exported_ids == [playing.pk, buffering.pk, aw_afk.pk, aw_window.pk]
+    assert exported_ids == [playing.pk, buffering.pk, aw_window.pk]
 
 
 def test_filters_by_attribution_and_source() -> None:
@@ -202,6 +203,11 @@ def test_local_date_boundaries_and_weekday() -> None:
     # 2026-01-02 12:59 UTC == 2026-01-02 23:59+11:00 (Friday)
     # 2026-01-02 13:00 UTC == 2026-01-03 00:00+11:00 (Saturday)
     device = Device.objects.create(friendly_name="TV", first_seen=T0, last_seen=T0)
+    ends_at_start = make_activity(
+        device,
+        start=datetime(2026, 1, 1, 12, 50, tzinfo=UTC),
+        end=datetime(2026, 1, 1, 13, 0, tzinfo=UTC),
+    )
     before = make_activity(
         device,
         start=datetime(2026, 1, 1, 12, 59, tzinfo=UTC),
@@ -232,10 +238,11 @@ def test_local_date_boundaries_and_weekday() -> None:
             )
         )
 
-    assert [r["id"] for r in records[1:]] == [at_start.pk, before_end.pk]
-    assert before.pk not in {r["id"] for r in records[1:]}
+    # ``before`` starts before the range but overlaps it.
+    assert [r["id"] for r in records[1:]] == [before.pk, at_start.pk, before_end.pk]
+    assert ends_at_start.pk not in {r["id"] for r in records[1:]}
     assert after_end.pk not in {r["id"] for r in records[1:]}
-    first = records[1]
+    first = records[2]
     assert first["start_utc"] == "2026-01-01T13:00:00+00:00"
     assert first["start_local"] == "2026-01-02T00:00:00+11:00"
     assert first["end_utc"] == "2026-01-01T13:10:00+00:00"
@@ -335,7 +342,7 @@ def test_activity_record_schema_data_pruning_and_attribution() -> None:
     assert records[2]["state"] == "not-afk"
     assert records[2]["duration_seconds"] == 45
     assert records[2]["duration"] == "45s"
-    assert records[2]["data"] == {"app": "firefox", "title": "Example", "url": "https://example.com"}
+    assert records[2]["data"] == {"url": "https://example.com"}
     assert records[2]["attribution"] == {
         "status": "unknown",
         "owner_id": None,

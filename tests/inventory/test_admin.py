@@ -1033,7 +1033,7 @@ def test_activity_export_link_form_and_download(admin_client: Client) -> None:
     )
     assert invalid_resp.status_code == 200
     assert not invalid_resp.streaming
-    assert "From date must be on or before To date." in invalid_resp.content.decode()
+    assert "from date after to date" in invalid_resp.content.decode()
 
     # Valid download streams JSONL with expected headers and filtered content.
     download_resp = admin_client.get(

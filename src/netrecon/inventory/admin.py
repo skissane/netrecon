@@ -883,7 +883,7 @@ class ActivityExportForm(forms.Form):
         start_date: date | None = cleaned.get("start_date")
         end_date: date | None = cleaned.get("end_date")
         if start_date is not None and end_date is not None and start_date > end_date:
-            raise forms.ValidationError("From date must be on or before To date.")
+            raise forms.ValidationError("from date after to date")
         return cleaned
 
     def to_filter(self) -> ActivityExportFilter:
