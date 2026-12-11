@@ -1,4 +1,5 @@
 import ipaddress
+import json
 from datetime import timedelta
 
 import pytest
@@ -13,6 +14,7 @@ from django.urls import reverse
 from django.utils import timezone
 from pytest_django.fixtures import Settings
 
+from netrecon.inventory.activity_export import default_date_range
 from netrecon.inventory.admin import ActivityAdmin, DatalistTextInput
 from netrecon.inventory.models import (
     Activity,
@@ -962,3 +964,128 @@ def test_owner_admin_blocks_room_kind_when_activities_attributed(admin_client: C
     assert "Clear activities attributed to this owner before changing kind to room." in response.content.decode()
     alice.refresh_from_db()
     assert alice.kind == Owner.Kind.PERSON
+
+
+def test_activity_export_link_form_and_download(admin_client: Client) -> None:
+    alice = make_owner("Alice", kind=Owner.Kind.PERSON, notes="Likes nature docs")
+    device = make_interface().device
+    device.friendly_name = "Living Room TV"
+    device.save()
+
+    kept = make_activity(
+        device,
+        source=Activity.Source.CAST,
+        subject="YouTube",
+        start=T0,
+        end=T0 + timedelta(minutes=5),
+        data={"player_state": "PLAYING", "title": "Birds"},
+    )
+    # Paused row should be skipped.
+    make_activity(
+        device,
+        source=Activity.Source.CAST,
+        subject="YouTube",
+        start=T0 + timedelta(minutes=5),
+        end=T0 + timedelta(minutes=10),
+        data={"player_state": "PAUSED", "title": "Birds"},
+    )
+    # Attributed row should be excluded when filtering for unattributed.
+    make_activity(
+        device,
+        source=Activity.Source.AW,
+        subject="alice/window",
+        start=T0 + timedelta(minutes=10),
+        end=T0 + timedelta(minutes=15),
+        data={"app": "firefox", "title": "News"},
+        attributed_to=alice,
+        attribution=Activity.Attribution.OWNER,
+        attributed_by=Activity.AttributedBy.HUMAN,
+        attributed_at=T0 + timedelta(hours=1),
+    )
+
+    changelist_url = reverse("admin:inventory_activity_changelist")
+    export_url = reverse("admin:inventory_activity_export")
+
+    # Activity changelist links to the JSONL export page.
+    changelist_html = admin_client.get(changelist_url).content.decode()
+    assert f'href="{export_url}"' in changelist_html
+    assert "Download JSONL" in changelist_html
+
+    # Initial GET renders the form with default 7-day range and unattributed selected.
+    form_resp = admin_client.get(export_url)
+    assert form_resp.status_code == 200
+    start_default, end_default = default_date_range()
+    form_html = form_resp.content.decode()
+    assert 'value="unattributed" selected' in form_html
+    assert f'value="{start_default.isoformat()}"' in form_html
+    assert f'value="{end_default.isoformat()}"' in form_html
+
+    # Invalid date range re-renders the form with errors instead of downloading.
+    invalid_resp = admin_client.get(
+        export_url,
+        {
+            "download": "1",
+            "attribution": "both",
+            "start_date": "2026-01-10",
+            "end_date": "2026-01-01",
+            "source": "",
+        },
+    )
+    assert invalid_resp.status_code == 200
+    assert not invalid_resp.streaming
+    assert "From date must be on or before To date." in invalid_resp.content.decode()
+
+    # Valid download streams JSONL with expected headers and filtered content.
+    download_resp = admin_client.get(
+        export_url,
+        {
+            "download": "1",
+            "attribution": "unattributed",
+            "start_date": "2026-01-01",
+            "end_date": "2026-01-01",
+            "source": "cast",
+        },
+    )
+    assert download_resp.status_code == 200
+    assert download_resp.streaming
+    assert download_resp["Content-Type"] == "application/x-ndjson; charset=utf-8"
+    assert download_resp["Content-Disposition"] == 'attachment; filename="activities-2026-01-01-to-2026-01-01.jsonl"'
+    assert "no-store" in download_resp["Cache-Control"]
+
+    body = download_resp.getvalue().decode("utf-8")
+    records = [json.loads(line) for line in body.splitlines()]
+    assert len(records) == 2
+    assert records[0]["type"] == "header"
+    assert records[0]["people"] == [{"id": alice.pk, "name": "Alice", "notes": "Likes nature docs"}]
+    assert records[1]["type"] == "activity"
+    assert records[1]["id"] == kept.pk
+    assert records[1]["detail"] == "Birds"
+
+
+def test_activity_export_permissions(client: Client) -> None:
+    export_url = reverse("admin:inventory_activity_export")
+
+    # Anonymous user redirects to login.
+    anon_resp = client.get(export_url)
+    assert anon_resp.status_code == 302
+    assert "/login/" in anon_resp["Location"]
+
+    # Staff user without view_activity gets 403.
+    staff = User.objects.create_user(username="no_perm_staff", password="x", is_staff=True)
+    client.force_login(staff)
+    assert client.get(export_url).status_code == 403
+    assert client.get(export_url, {"download": "1", "attribution": "both"}).status_code == 403
+
+    # Staff user with read-only view_activity can view the form and download.
+    activity_ct = ContentType.objects.get_for_model(Activity)
+    staff.user_permissions.add(Permission.objects.get(content_type=activity_ct, codename="view_activity"))
+    staff = User.objects.get(pk=staff.pk)
+    client.force_login(staff)
+
+    assert client.get(export_url).status_code == 200
+    download = client.get(export_url, {"download": "1", "attribution": "both"})
+    assert download.status_code == 200
+    assert download.streaming
+    lines = download.getvalue().decode("utf-8").splitlines()
+    assert len(lines) == 1
+    assert json.loads(lines[0])["type"] == "header"

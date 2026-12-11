@@ -1,0 +1,50 @@
+{% extends "admin/base_site.html" %}
+
+{% block breadcrumbs %}
+  <div class="breadcrumbs">
+    <a href="{% url 'admin:index' %}">Home</a>
+    › <a href="{% url 'admin:app_list' app_label=opts.app_label %}">{{ opts.app_config.verbose_name }}</a>
+    › <a href="{% url 'admin:inventory_activity_changelist' %}">{{ opts.verbose_name_plural|capfirst }}</a>
+    › Download JSONL
+  </div>
+{% endblock breadcrumbs %}
+{% block content %}
+  <div id="content-main">
+    <p>
+      Download activities as JSONL for offline attribution. Dates use the configured time zone ({{ time_zone }}).
+      Paused Cast rows and open intervals are skipped.
+    </p>
+    {% if form.errors %}<p class="errornote">Correct the errors below.</p>{% endif %}
+    {{ form.non_field_errors }}
+    <form method="get">
+      <input type="hidden" name="download" value="1">
+      <fieldset class="module aligned">
+        <div class="form-row">
+          {{ form.attribution.errors }}
+          <label for="{{ form.attribution.id_for_label }}">{{ form.attribution.label }}:</label>
+          {{ form.attribution }}
+        </div>
+        <div class="form-row">
+          {{ form.start_date.errors }}
+          <label for="{{ form.start_date.id_for_label }}">{{ form.start_date.label }}:</label>
+          {{ form.start_date }}
+        </div>
+        <div class="form-row">
+          {{ form.end_date.errors }}
+          <label for="{{ form.end_date.id_for_label }}">{{ form.end_date.label }}:</label>
+          {{ form.end_date }}
+        </div>
+        <div class="form-row">
+          {{ form.source.errors }}
+          <label for="{{ form.source.id_for_label }}">{{ form.source.label }}:</label>
+          {{ form.source }}
+        </div>
+      </fieldset>
+      <div class="submit-row">
+        <input type="submit" value="Download JSONL" class="default">
+        <a href="{% url 'admin:inventory_activity_changelist' %}"
+           class="button cancel-link">Cancel</a>
+      </div>
+    </form>
+  </div>
+{% endblock content %}
