@@ -18,9 +18,9 @@ from django.utils import timezone
 
 from netrecon.collector import sshkey
 from netrecon.collector.sources import activitywatch as aw
-from netrecon.inventory.models import Activity, ActivityWatchTarget, Device, ScanRun
+from netrecon.inventory.models import Activity, ActivityWatchTarget, Device, Owner, ScanRun
 from tests.fixtures import read_fixture
-from tests.inventory.factories import T0, make_activity, make_fact, make_interface, make_sighting
+from tests.inventory.factories import T0, make_activity, make_fact, make_interface, make_owner, make_sighting
 
 BUCKETS = read_fixture("activitywatch_buckets.json")
 WINDOW_EVENTS = read_fixture("activitywatch_events_window.json")
@@ -241,6 +241,54 @@ def test_store_tracks_untitled_windows() -> None:
     result = aw.store(target, window_pull(untitled))
     assert result.last_window_at == T0 + timedelta(minutes=1)
     assert result.last_titled_window_at is None
+
+
+@pytest.mark.django_db
+def test_store_attributes_by_target_and_device_owner_and_preserves_human() -> None:
+    alice = make_owner("Alice", kind=Owner.Kind.PERSON)
+    bob = make_owner("Bob", kind=Owner.Kind.PERSON)
+    target = make_target(os_user="alice")
+    target.owner = alice
+    target.save(update_fields=["owner"])
+
+    events = aw.parse_events(WINDOW_EVENTS)
+    run_at = T0 + timedelta(hours=1)
+    aw.store(target, window_pull(events), now=run_at)
+
+    for row in Activity.objects.filter(device=target.device):
+        assert (row.attributed_to, row.attributed_by, row.attributed_at, row.attribution_note) == (
+            alice,
+            Activity.AttributedBy.RULE,
+            run_at,
+            {"rule": "activitywatch_target", "os_user": "alice"},
+        )
+
+    # Human attribution on an event is preserved when a heartbeat extends it.
+    row_103 = Activity.objects.get(device=target.device, source_key="103")
+    row_103.attribute_to(bob, by=Activity.AttributedBy.HUMAN, at=run_at, note={"reason": "pair programming"})
+    row_103.save()
+
+    extended = [aw.AwEvent(e.id, e.start, e.end + timedelta(minutes=1), e.data) if e.id == 103 else e for e in events]
+    aw.store(target, window_pull(extended), now=run_at + timedelta(minutes=5))
+    row_103.refresh_from_db()
+    assert row_103.end == datetime(2026, 1, 1, 11, 53, 0, 500000, tzinfo=UTC)
+    assert (row_103.attributed_to, row_103.attributed_by, row_103.attribution_note) == (
+        bob,
+        Activity.AttributedBy.HUMAN,
+        {"reason": "pair programming"},
+    )
+
+    # When target.owner is None, store() falls back to a person device.owner.
+    dev_target = make_target(os_user="bob")
+    dev_target.device.owner = bob
+    dev_target.device.save(update_fields=["owner"])
+    aw.store(dev_target, window_pull(events[:1]), now=run_at)
+    fallback_row = Activity.objects.get(device=dev_target.device)
+    assert (fallback_row.attributed_to, fallback_row.attributed_by, fallback_row.attribution_note) == (
+        bob,
+        Activity.AttributedBy.RULE,
+        {"rule": "device_owner"},
+    )
 
 
 # --- Running -----------------------------------------------------------------

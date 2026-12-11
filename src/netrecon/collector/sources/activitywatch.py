@@ -39,6 +39,7 @@ from django.utils import timezone
 
 from netrecon.collector import events, sshkey
 from netrecon.collector.sources import ssh
+from netrecon.inventory.activity_rules import apply_owner_rules
 from netrecon.inventory.addresses import IPAddress
 from netrecon.inventory.models import Activity, ActivityWatchTarget, AddressSighting, Device, Fact, ScanRun
 
@@ -423,7 +424,7 @@ def _later(a: datetime | None, b: datetime | None) -> datetime | None:
     return max(a, b)
 
 
-def store(target: ActivityWatchTarget, result: Pull) -> StoreResult:
+def store(target: ActivityWatchTarget, result: Pull, *, now: datetime | None = None) -> StoreResult:
     """Upsert the pulled events as ``Activity`` rows keyed by event id."""
     created = updated = 0
     last_window_at: datetime | None = None
@@ -472,6 +473,7 @@ def store(target: ActivityWatchTarget, result: Pull) -> StoreResult:
         Activity.objects.bulk_update(to_update, ["start", "end", "data"], batch_size=500)
         created += len(to_create)
         updated += len(to_update)
+    apply_owner_rules(device_ids=[target.device_id], now=now)
     return StoreResult(created, updated, last_window_at, last_titled_window_at)
 
 
@@ -565,7 +567,7 @@ def run(*, timeout: float, puller: Puller) -> bool:
                 errors.append(f"{label}: {message}")
                 continue
             with transaction.atomic():
-                stored = store(target, result)
+                stored = store(target, result, now=now)
                 _record(target, now, "", stored)
             pulled = sum(len(events) for events in result.events.values())
             count += pulled

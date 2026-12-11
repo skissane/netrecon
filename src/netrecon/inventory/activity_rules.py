@@ -1,0 +1,200 @@
+"""Rule-based automatic attribution of closed ``Activity`` intervals.
+
+Rules attribute unattributed, closed intervals (``attributed_by="rule"``)
+whenever ownership already identifies a single person:
+
+1. An ``ActivityWatchTarget`` with a person ``owner`` (highest precedence for
+   ``source="aw"`` matching ``(device_id, os_user)``).
+2. A ``Device`` whose ``owner`` is a person (fallback for all sources).
+
+Existing attributions (``human``, ``ai``, or ``rule``) and open intervals are
+never modified.
+"""
+
+import dataclasses
+from collections.abc import Collection, Mapping
+from datetime import datetime
+from typing import Any
+
+from django.db import transaction
+from django.db.models import Q
+from django.utils import timezone
+
+from netrecon.inventory.models import Activity, ActivityWatchTarget, Owner
+
+_CHUNK_SIZE = 500
+_ATTRIBUTION_FIELDS = ["attributed_to", "attribution", "attributed_by", "attributed_at", "attribution_note"]
+
+
+@dataclasses.dataclass(frozen=True)
+class RuleMatch:
+    """The owner and structured audit note produced by a matching owner rule."""
+
+    owner: Owner
+    note: dict[str, Any]
+
+
+@dataclasses.dataclass(frozen=True)
+class RuleAttributionResult:
+    """Outcome counts from running owner rules over ``Activity`` rows."""
+
+    attributed: int
+    by_device_owner: int
+    by_aw_target: int
+
+
+def aw_os_user(subject: str) -> str | None:
+    """Extract the OS username prefix from an ActivityWatch subject (``<os_user>/<bucket_id>``)."""
+    os_user, sep, _bucket = subject.partition("/")
+    if not sep or not os_user:
+        return None
+    return os_user
+
+
+def resolve_owner_rule(
+    activity: Activity,
+    *,
+    aw_target_owners: Mapping[tuple[int, str], Owner | None],
+) -> RuleMatch | None:
+    """Return the matching owner rule for ``activity``, or ``None`` if no rule applies."""
+    if activity.end is None or activity.attribution is not None or activity.attributed_by is not None:
+        return None
+
+    if activity.source == Activity.Source.AW:
+        os_user = aw_os_user(activity.subject)
+        if os_user is not None:
+            key = (activity.device_id, os_user)
+            if key in aw_target_owners:
+                target_owner = aw_target_owners[key]
+                if target_owner is None or target_owner.kind != Owner.Kind.PERSON:
+                    return None
+                return RuleMatch(
+                    owner=target_owner,
+                    note={"rule": "activitywatch_target", "os_user": os_user},
+                )
+
+    device_owner = activity.device.owner
+    if device_owner is not None and device_owner.kind == Owner.Kind.PERSON:
+        return RuleMatch(
+            owner=device_owner,
+            note={"rule": "device_owner"},
+        )
+
+    return None
+
+
+def _load_aw_target_owners(device_ids: Collection[int] | None) -> dict[tuple[int, str], Owner | None]:
+    """Map ``(device_id, os_user)`` to its unambiguous person owner, or ``None`` on conflict.
+
+    Enabled targets take precedence over disabled targets for the same
+    ``(device_id, os_user)``; disabled targets are still considered when no
+    enabled target exists so historical activities can be backfilled.
+    """
+    qs = ActivityWatchTarget.objects.filter(owner__isnull=False, owner__kind=Owner.Kind.PERSON).select_related("owner")
+    if device_ids is not None:
+        qs = qs.filter(device_id__in=device_ids)
+
+    enabled_owners: dict[tuple[int, str], dict[int, Owner]] = {}
+    disabled_owners: dict[tuple[int, str], dict[int, Owner]] = {}
+    for target in qs:
+        owner = target.owner
+        if owner is None:
+            continue
+        key = (target.device_id, target.os_user)
+        bucket = enabled_owners if target.enabled else disabled_owners
+        bucket.setdefault(key, {})[owner.pk] = owner
+
+    resolved: dict[tuple[int, str], Owner | None] = {}
+    for key in enabled_owners.keys() | disabled_owners.keys():
+        owners = enabled_owners[key] if key in enabled_owners else disabled_owners[key]
+        if len(owners) == 1:
+            resolved[key] = next(iter(owners.values()))
+        else:
+            resolved[key] = None
+    return resolved
+
+
+def apply_owner_rules(
+    *,
+    activity_ids: Collection[int] | None = None,
+    device_ids: Collection[int] | None = None,
+    now: datetime | None = None,
+) -> RuleAttributionResult:
+    """Attribute unattributed closed activities matching owner rules atomically."""
+    if (activity_ids is not None and not activity_ids) or (device_ids is not None and not device_ids):
+        return RuleAttributionResult(attributed=0, by_device_owner=0, by_aw_target=0)
+
+    by_device_owner = 0
+    by_aw_target = 0
+
+    with transaction.atomic():
+        applied_at = now if now is not None else timezone.now()
+        aw_target_owners = _load_aw_target_owners(device_ids)
+        aw_device_ids = {device_id for device_id, _ in aw_target_owners}
+
+        owner_filter = Q(device__owner__kind=Owner.Kind.PERSON)
+        if aw_device_ids:
+            owner_filter |= Q(source=Activity.Source.AW, device_id__in=aw_device_ids)
+
+        base_qs = (
+            Activity.objects.filter(end__isnull=False, attribution__isnull=True)
+            .filter(owner_filter)
+            .select_related("device", "device__owner")
+        )
+        if device_ids is not None:
+            base_qs = base_qs.filter(device_id__in=device_ids)
+
+        def process_batch(activities: list[Activity]) -> None:
+            nonlocal by_device_owner, by_aw_target
+            to_update: list[Activity] = []
+            for activity in activities:
+                match = resolve_owner_rule(activity, aw_target_owners=aw_target_owners)
+                if match is None:
+                    continue
+                activity.attribute_to(
+                    match.owner,
+                    by=Activity.AttributedBy.RULE,
+                    at=applied_at,
+                    note=match.note,
+                )
+                to_update.append(activity)
+                if match.note.get("rule") == "activitywatch_target":
+                    by_aw_target += 1
+                else:
+                    by_device_owner += 1
+            if to_update:
+                Activity.objects.bulk_update(to_update, _ATTRIBUTION_FIELDS, batch_size=_CHUNK_SIZE)
+
+        if activity_ids is not None:
+            unique_ids = list(dict.fromkeys(activity_ids))
+            for start in range(0, len(unique_ids), _CHUNK_SIZE):
+                chunk = unique_ids[start : start + _CHUNK_SIZE]
+                process_batch(list(base_qs.filter(pk__in=chunk)))
+        else:
+            last_pk = 0
+            while True:
+                batch = list(base_qs.filter(pk__gt=last_pk).order_by("pk")[:_CHUNK_SIZE])
+                if not batch:
+                    break
+                last_pk = batch[-1].pk
+                process_batch(batch)
+
+    return RuleAttributionResult(
+        attributed=by_device_owner + by_aw_target,
+        by_device_owner=by_device_owner,
+        by_aw_target=by_aw_target,
+    )
+
+
+def format_rule_result_message(result: RuleAttributionResult) -> str:
+    """Return a terse summary message for the admin flash banner."""
+    if result.attributed == 0:
+        return "no activities matched owner rules"
+    noun = "activity" if result.attributed == 1 else "activities"
+    if result.by_aw_target and result.by_device_owner:
+        detail = f"{result.by_aw_target} from ActivityWatch target, {result.by_device_owner} from device owner"
+    elif result.by_aw_target:
+        detail = "from ActivityWatch target"
+    else:
+        detail = "from device owner"
+    return f"attributed {result.attributed} {noun} by rule ({detail})"

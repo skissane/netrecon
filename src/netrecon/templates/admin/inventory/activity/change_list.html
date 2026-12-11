@@ -8,6 +8,13 @@
     <li>
       <a href="{% url 'admin:inventory_activity_upload' %}">Upload JSONL</a>
     </li>
+    <li>
+      <form method="post"
+            action="{% url 'admin:inventory_activity_apply_rules' %}">
+        {% csrf_token %}
+        <button type="submit" class="button">Apply owner rules</button>
+      </form>
+    </li>
   {% endif %}
   {{ block.super }}
 {% endblock object-tools-items %}

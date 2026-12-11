@@ -13,8 +13,8 @@ from netrecon.collector import lan
 from netrecon.collector.sources import cast, neigh
 from netrecon.collector.tools import ToolError
 from netrecon.inventory.addresses import IPAddress
-from netrecon.inventory.models import Activity, CastStatus, Fact, Interface, ScanRun
-from tests.inventory.factories import T0, make_activity, make_fact, make_interface, make_sighting
+from netrecon.inventory.models import Activity, CastStatus, Fact, Interface, Owner, ScanRun
+from tests.inventory.factories import T0, make_activity, make_fact, make_interface, make_owner, make_sighting
 
 LAN = lan.Link(
     name="eth1",
@@ -761,3 +761,62 @@ def test_run_closes_intervals_of_devices_no_longer_polled(monkeypatch: pytest.Mo
     unaddressed_open.refresh_from_db()
     assert orphan_open.end == t1
     assert unaddressed_open.end == t1
+
+
+@pytest.mark.django_db
+def test_run_attributes_closed_cast_interval_on_person_owned_device(monkeypatch: pytest.MonkeyPatch) -> None:
+    t1 = T0
+    t2 = T0 + timedelta(minutes=1)
+    t3 = T0 + timedelta(minutes=2)
+    current_time = [t1]
+    monkeypatch.setattr(timezone, "now", lambda: current_time[0])
+
+    alice = make_owner("Alice", kind=Owner.Kind.PERSON)
+    bob = make_owner("Bob", kind=Owner.Kind.PERSON)
+    tv = make_interface("02:00:5e:00:00:91", first_seen=t1, last_seen=t1)
+    tv.device.owner = alice
+    tv.device.save(update_fields=["owner"])
+    make_sighting(tv, "192.0.2.91", first_seen=t1)
+    make_fact(tv, "mdns", "service", cast.CAST_SERVICE, first_seen=t1)
+    monkeypatch.setattr(neigh, "run", lambda interface, timeout: "[]")
+
+    response_box = [
+        cast.RawCastResponse(app_id="233637DE", app_name="YouTube", player_state="PLAYING", title="Video 1")
+    ]
+
+    def fake_prober(address: IPAddress, *, port: int, timeout: float) -> cast.RawCastResponse:
+        return response_box[0]
+
+    # Poll 1: open interval stays unattributed while playing.
+    assert cast.run(LAN, timeout=15.0, gap=timedelta(minutes=3), self_macs=set(), prober=fake_prober)
+    [first] = list(Activity.objects.filter(device=tv.device))
+    assert first.end is None
+    assert first.attribution is None
+
+    # Poll 2: title changes -> first closes and gets attributed by rule; second stays open and unattributed.
+    current_time[0] = t2
+    response_box[0] = cast.RawCastResponse(
+        app_id="233637DE", app_name="YouTube", player_state="PLAYING", title="Video 2"
+    )
+    assert cast.run(LAN, timeout=15.0, gap=timedelta(minutes=3), self_macs=set(), prober=fake_prober)
+    first, second = list(Activity.objects.filter(device=tv.device).order_by("start", "pk"))
+    assert first.end == t2
+    assert (first.attributed_to, first.attributed_by, first.attributed_at, first.attribution_note) == (
+        alice,
+        Activity.AttributedBy.RULE,
+        t2,
+        {"rule": "device_owner"},
+    )
+    assert second.end is None
+    assert second.attribution is None
+
+    # Manually attribute the open interval as human before it closes; closing must preserve it.
+    second.attribute_to(bob, by=Activity.AttributedBy.HUMAN, at=t2)
+    second.save()
+
+    current_time[0] = t3
+    response_box[0] = cast.RawCastResponse(app_id=CastStatus.BACKDROP_APP_ID, app_name="Backdrop", player_state="IDLE")
+    assert cast.run(LAN, timeout=15.0, gap=timedelta(minutes=3), self_macs=set(), prober=fake_prober)
+    second.refresh_from_db()
+    assert second.end == t3
+    assert (second.attributed_to, second.attributed_by) == (bob, Activity.AttributedBy.HUMAN)

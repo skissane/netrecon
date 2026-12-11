@@ -6,7 +6,7 @@ from pytest_django.fixtures import Settings
 
 from netrecon.collector.ingest import Observation, ingest
 from netrecon.inventory.merge import can_split, merge_devices, order_devices_for_merge, split_interface, suggest_merges
-from netrecon.inventory.models import ActivityWatchTarget, Device, Event, Interface, ScanRequest
+from netrecon.inventory.models import Activity, ActivityWatchTarget, Device, Event, Interface, Owner, ScanRequest
 from tests.inventory.factories import T0, make_activity, make_fact, make_interface, make_owner, make_sighting
 
 pytestmark = pytest.mark.django_db
@@ -75,6 +75,47 @@ def test_merge_two_devices_moves_interfaces_events_and_keeps_target_metadata() -
     assert iface_event.device_id == target.pk
     assert device_event.device_id == target.pk
     assert activity.device_id == target.pk
+    assert activity.attributed_to == alex
+    assert activity.attributed_by == Activity.AttributedBy.RULE
+    assert activity.attributed_at == merge_time
+    assert activity.attribution_note == {"rule": "device_owner"}
+
+
+def test_merge_attributes_moved_closed_activities_and_preserves_open_and_human() -> None:
+    alice = make_owner("Alice", kind=Owner.Kind.PERSON)
+    bob = make_owner("Bob", kind=Owner.Kind.PERSON)
+    target = make_interface("02:00:5e:00:00:11").device
+    target.owner = alice
+    target.save(update_fields=["owner"])
+
+    source = make_interface("02:00:5e:00:00:12").device
+    t1 = T0 + timedelta(minutes=10)
+    closed = make_activity(source, subject="YouTube", start=T0, end=t1)
+    ongoing = make_activity(source, subject="Netflix", start=t1, end=None)
+    human = make_activity(
+        source,
+        subject="Spotify",
+        start=T0 + timedelta(minutes=1),
+        end=t1,
+        attributed_to=bob,
+        attribution=Activity.Attribution.OWNER,
+        attributed_by=Activity.AttributedBy.HUMAN,
+        attributed_at=t1,
+    )
+
+    merge_time = T0 + timedelta(hours=1)
+    merge_devices(target, [source], now=merge_time)
+
+    closed.refresh_from_db()
+    ongoing.refresh_from_db()
+    human.refresh_from_db()
+    assert (closed.attributed_to, closed.attributed_by, closed.attributed_at) == (
+        alice,
+        Activity.AttributedBy.RULE,
+        merge_time,
+    )
+    assert ongoing.attribution is None
+    assert (human.attributed_to, human.attributed_by) == (bob, Activity.AttributedBy.HUMAN)
 
 
 def test_merge_three_devices_and_deduplicates_sources() -> None:
