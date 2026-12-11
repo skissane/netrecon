@@ -1027,7 +1027,7 @@ def settle(args: argparse.Namespace, system: System, paths: Paths, env_file: Pat
     )
     preflight(system)
     network = find_network(system, overrides)
-    commit = system.run(["git", "-C", str(REPO_DIR), "rev-parse", "HEAD"]).strip()
+    commit = head_commit(system, REPO_DIR)
     if args.image:
         image = args.image
     elif args.build:
@@ -1439,6 +1439,15 @@ def check(args: argparse.Namespace, system: System, paths: Paths, env_file: Path
     if bad:
         raise InstallError(f"{len(bad)} of {len(results)} checks failed")
     system.say(f"All {len(results)} checks passed")
+
+
+def head_commit(system: System, repo_dir: Path) -> str:
+    """Return the checkout's HEAD commit.
+
+    As root without sudo (the upgrade service), git's ownership check rejects a checkout owned by another user,
+    so trust this one for this command only rather than changing anyone's git config.
+    """
+    return system.run(["git", "-c", f"safe.directory={repo_dir}", "-C", str(repo_dir), "rev-parse", "HEAD"]).strip()
 
 
 def run(args: argparse.Namespace, system: System, paths: Paths) -> None:
