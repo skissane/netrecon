@@ -4,6 +4,7 @@ Owners, devices and ActivityWatch targets are the things edited here. Interfaces
 events and the heartbeat are what the collector found, so they're read-only.
 """
 
+import secrets
 from collections.abc import Iterable, Sequence
 from datetime import date, datetime
 from typing import Any, override
@@ -13,6 +14,7 @@ from django.conf import settings
 from django.contrib import admin, messages
 from django.contrib.admin.helpers import ACTION_CHECKBOX_NAME
 from django.core.exceptions import PermissionDenied
+from django.core.files.uploadedfile import UploadedFile
 from django.db import transaction
 from django.db.models import Case, Count, DurationField, ExpressionWrapper, F, Model, Prefetch, QuerySet, Value, When
 from django.db.models.functions import Concat
@@ -32,6 +34,17 @@ from netrecon.inventory.activity_export import (
     default_date_range,
     export_filename,
     iter_activity_jsonl,
+)
+from netrecon.inventory.activity_import import (
+    MAX_UPLOAD_BYTES,
+    AttributionImportError,
+    ImportPlan,
+    apply_attribution_import,
+    deserialize_parsed_rows,
+    format_result_message,
+    parse_attribution_jsonl,
+    plan_attribution_import,
+    serialize_parsed_rows,
 )
 from netrecon.inventory.addresses import address_sort_key
 from netrecon.inventory.merge import (
@@ -896,12 +909,30 @@ class ActivityExportForm(forms.Form):
         )
 
 
+class ActivityUploadForm(forms.Form):
+    file = forms.FileField(label="JSONL file")
+
+    def clean_file(self) -> str:
+        uploaded: UploadedFile[Any] = self.cleaned_data["file"]
+        limit_mb = MAX_UPLOAD_BYTES // (1024 * 1024)
+        if uploaded.size is not None and uploaded.size > MAX_UPLOAD_BYTES:
+            raise forms.ValidationError(f"File is too large (limit {limit_mb} MiB).")
+        raw = bytes(uploaded.read())
+        if len(raw) > MAX_UPLOAD_BYTES:
+            raise forms.ValidationError(f"File is too large (limit {limit_mb} MiB).")
+        try:
+            return raw.decode("utf-8")
+        except UnicodeDecodeError as exc:
+            raise forms.ValidationError("File must be valid UTF-8.") from exc
+
+
 # Maximum number of selected activities shown in the attribution preview table.
 _ATTRIBUTE_PREVIEW_LIMIT = 50
 
 
 @admin.register(Activity)
 class ActivityAdmin(ReadOnlyAdmin[Activity]):
+    _UPLOAD_SESSION_KEY = "inventory_activity_upload"
     actions = ("attribute_activities_action",)
     list_display = (
         "start",
@@ -928,8 +959,89 @@ class ActivityAdmin(ReadOnlyAdmin[Activity]):
     def get_urls(self) -> list[URLPattern]:
         custom = [
             path("export/", self.admin_site.admin_view(self.export_view), name="inventory_activity_export"),
+            path("upload/", self.admin_site.admin_view(self.upload_view), name="inventory_activity_upload"),
         ]
         return custom + super().get_urls()
+
+    @override
+    def changelist_view(self, request: HttpRequest, extra_context: dict[str, Any] | None = None) -> HttpResponse:
+        context = dict(extra_context or {})
+        context["can_upload_attribution"] = self.has_attribute_permission(request)
+        return super().changelist_view(request, extra_context=context)
+
+    def _render_upload(
+        self,
+        request: HttpRequest,
+        *,
+        form: ActivityUploadForm,
+        plan: ImportPlan | None = None,
+        token: str = "",
+    ) -> TemplateResponse:
+        preview_updates = plan.updates[:_ATTRIBUTE_PREVIEW_LIMIT] if plan is not None else []
+        remaining_updates = max(0, plan.updated_count - len(preview_updates)) if plan is not None else 0
+        preview_errors = plan.errors[:_ATTRIBUTE_PREVIEW_LIMIT] if plan is not None else []
+        remaining_errors = max(0, plan.error_count - len(preview_errors)) if plan is not None else 0
+        context = {
+            **self.admin_site.each_context(request),
+            "opts": self.opts,
+            "title": "Upload attribution (JSONL)",
+            "form": form,
+            "plan": plan,
+            "token": token,
+            "preview_updates": preview_updates,
+            "remaining_updates": remaining_updates,
+            "preview_errors": preview_errors,
+            "remaining_errors": remaining_errors,
+        }
+        return TemplateResponse(request, "admin/inventory/activity/upload.html", context)
+
+    def upload_view(self, request: HttpRequest) -> HttpResponse:
+        if not self.has_attribute_permission(request):
+            raise PermissionDenied
+
+        if request.method == "POST" and "apply" in request.POST:
+            payload = request.session.pop(self._UPLOAD_SESSION_KEY, None)
+            submitted_token = request.POST.get("token", "")
+            if (
+                not isinstance(payload, dict)
+                or not isinstance(payload.get("token"), str)
+                or not isinstance(payload.get("rows"), list)
+                or not secrets.compare_digest(payload["token"], submitted_token)
+            ):
+                self.message_user(request, "Upload preview expired; upload the file again.", level=messages.WARNING)
+                return HttpResponseRedirect(reverse("admin:inventory_activity_upload"))
+
+            rows = deserialize_parsed_rows(payload["rows"])
+            try:
+                result = apply_attribution_import(rows)
+            except AttributionImportError:
+                plan = plan_attribution_import(rows)
+                self.message_user(request, "Upload could not be applied; fix the errors below.", level=messages.ERROR)
+                return self._render_upload(request, form=ActivityUploadForm(), plan=plan)
+
+            self.message_user(request, format_result_message(result), level=messages.SUCCESS)
+            return HttpResponseRedirect(reverse("admin:inventory_activity_changelist"))
+
+        if request.method == "POST":
+            form = ActivityUploadForm(request.POST, request.FILES)
+            if form.is_valid():
+                text: str = form.cleaned_data["file"]
+                rows, parse_errors = parse_attribution_jsonl(text)
+                plan = plan_attribution_import(rows, parse_errors)
+                token = ""
+                if plan.can_apply:
+                    token = secrets.token_urlsafe(16)
+                    request.session[self._UPLOAD_SESSION_KEY] = {
+                        "token": token,
+                        "rows": serialize_parsed_rows(rows),
+                    }
+                else:
+                    request.session.pop(self._UPLOAD_SESSION_KEY, None)
+                return self._render_upload(request, form=form, plan=plan, token=token)
+            request.session.pop(self._UPLOAD_SESSION_KEY, None)
+            return self._render_upload(request, form=form)
+
+        return self._render_upload(request, form=ActivityUploadForm())
 
     def export_view(self, request: HttpRequest) -> HttpResponseBase:
         if not self.has_view_permission(request):
