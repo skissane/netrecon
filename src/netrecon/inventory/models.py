@@ -8,9 +8,10 @@ the open interval while observations keep arriving within a gap of its
 
 import zlib
 from datetime import datetime, timedelta
-from typing import override
+from typing import Any, override
 
 from django.conf import settings
+from django.core.exceptions import ValidationError
 from django.core.validators import MaxValueValidator, MinValueValidator
 from django.db import models
 from django.urls import reverse
@@ -513,6 +514,15 @@ class Activity(models.Model):
         CAST = "cast", "Cast"
         AW = "aw", "ActivityWatch"
 
+    class Attribution(models.TextChoices):
+        OWNER = "owner", "Owner"
+        UNKNOWN = "unknown", "Unknown"
+
+    class AttributedBy(models.TextChoices):
+        HUMAN = "human", "Human"
+        AI = "ai", "AI"
+        RULE = "rule", "Rule"
+
     device = models.ForeignKey(Device, on_delete=models.CASCADE, related_name="activities")
     source = models.CharField(max_length=20, choices=Source)
     # Cast app name (or app_id fallback); OS user + bucket for ActivityWatch.
@@ -522,20 +532,125 @@ class Activity(models.Model):
     data = models.JSONField(default=dict, blank=True)
     # Optional upsert key from the source (e.g. ActivityWatch event id); NULL for Cast.
     source_key = models.CharField(max_length=200, null=True, blank=True)
+    attributed_to = models.ForeignKey(
+        Owner,
+        on_delete=models.PROTECT,
+        null=True,
+        blank=True,
+        related_name="attributed_activities",
+        limit_choices_to={"kind__in": [Owner.Kind.PERSON, Owner.Kind.HOUSEHOLD]},
+    )
+    attribution = models.CharField(max_length=16, choices=Attribution, null=True, blank=True, default=None)
+    attributed_by = models.CharField(max_length=16, choices=AttributedBy, null=True, blank=True, default=None)
+    attributed_at = models.DateTimeField(null=True, blank=True)
+    attribution_note = models.JSONField(null=True, blank=True, default=None)
 
     class Meta:
         verbose_name_plural = "activities"
         indexes = [
             models.Index(fields=["device", "start"]),
             models.Index(fields=["source", "subject", "start"]),
+            models.Index(fields=["attribution", "start"]),
+            models.Index(fields=["attributed_to", "start"]),
         ]
         constraints = [
             models.UniqueConstraint(
                 fields=["device", "source", "subject", "source_key"],
                 condition=models.Q(source_key__isnull=False),
                 name="unique_activity_source_key",
-            )
+            ),
+            models.CheckConstraint(
+                condition=(
+                    models.Q(
+                        attribution__isnull=True,
+                        attributed_to__isnull=True,
+                        attributed_by__isnull=True,
+                        attributed_at__isnull=True,
+                        attribution_note__isnull=True,
+                    )
+                    | models.Q(
+                        attribution__isnull=False,
+                        attribution="owner",
+                        attributed_to__isnull=False,
+                        attributed_by__isnull=False,
+                        attributed_by__in=["human", "ai", "rule"],
+                        attributed_at__isnull=False,
+                    )
+                    | models.Q(
+                        attribution__isnull=False,
+                        attribution="unknown",
+                        attributed_to__isnull=True,
+                        attributed_by__isnull=False,
+                        attributed_by__in=["human", "ai", "rule"],
+                        attributed_at__isnull=False,
+                    )
+                ),
+                name="activity_attribution_consistent",
+            ),
         ]
+
+    @override
+    def clean(self) -> None:
+        super().clean()
+        errors: dict[str, str] = {}
+        any_set = any(
+            value is not None
+            for value in (
+                self.attribution,
+                self.attributed_to_id,
+                self.attributed_by,
+                self.attributed_at,
+                self.attribution_note,
+            )
+        )
+        if not any_set:
+            return
+        if self.attribution not in self.Attribution.values:
+            errors["attribution"] = "Attribution outcome must be set when attribution fields are populated."
+        if self.attributed_by not in self.AttributedBy.values:
+            errors["attributed_by"] = "Attribution method must be set when attribution is populated."
+        if self.attributed_at is None:
+            errors["attributed_at"] = "Attribution timestamp must be set when attribution is populated."
+        if self.attribution == self.Attribution.OWNER:
+            if self.attributed_to_id is None:
+                errors["attributed_to"] = "An owner must be set when attribution is 'owner'."
+        elif self.attribution == self.Attribution.UNKNOWN and self.attributed_to_id is not None:
+            errors["attributed_to"] = "Owner must be empty when attribution is 'unknown'."
+        if self.attributed_to_id is not None:
+            owner = self.attributed_to
+            if owner is not None and owner.kind not in (Owner.Kind.PERSON, Owner.Kind.HOUSEHOLD):
+                errors["attributed_to"] = "Room owners cannot be attribution targets; choose a person or household."
+        if errors:
+            raise ValidationError(errors)
+
+    def attribute_to(
+        self,
+        owner: Owner | None,
+        *,
+        by: str,
+        at: datetime | None = None,
+        note: dict[str, Any] | None = None,
+    ) -> None:
+        """Populate attribution fields for ``owner`` (or ``unknown`` when ``owner`` is ``None``)."""
+        if by not in self.AttributedBy.values:
+            raise ValidationError({"attributed_by": f"Invalid attribution method: {by!r}."})
+        if owner is not None and owner.kind not in (Owner.Kind.PERSON, Owner.Kind.HOUSEHOLD):
+            raise ValidationError(
+                {"attributed_to": "Room owners cannot be attribution targets; choose a person or household."}
+            )
+        self.attributed_to = owner
+        self.attribution = self.Attribution.OWNER if owner is not None else self.Attribution.UNKNOWN
+        self.attributed_by = by
+        self.attributed_at = at if at is not None else timezone.now()
+        self.attribution_note = note
+
+    def clear_attribution(self) -> None:
+        """Reset all attribution fields to ``None``."""
+        self.attributed_to = None
+        self.attribution = None
+        self.attributed_by = None
+        self.attributed_at = None
+        self.attribution_note = None
 
     def duration(self, now: datetime | None = None) -> timedelta:
         """How long the interval lasted, or elapsed time while still open."""

@@ -4,8 +4,10 @@ from datetime import UTC, datetime, timedelta
 import pytest
 from django.apps import apps
 from django.contrib.auth.models import User
+from django.core.exceptions import ValidationError
 from django.db import IntegrityError, connection, transaction
 from django.db.migrations.executor import MigrationExecutor
+from django.db.models import ProtectedError
 from django.test import Client
 from django.urls import reverse
 from pytest_django.fixtures import Settings
@@ -277,7 +279,219 @@ def test_migration_0013_owner() -> None:
         assert RevertedDevice.objects.get(pk=bob.pk).owner == "Bob"
     finally:
         executor.loader.build_graph()
+        executor.migrate(executor.loader.graph.leaf_nodes())
+
+
+def test_activity_attribution_valid_states(interface: Interface) -> None:
+    device = interface.device
+    alice = Owner.objects.create(name="Alice", kind=Owner.Kind.PERSON)
+    household = Owner.objects.create(name="Household", kind=Owner.Kind.HOUSEHOLD)
+
+    unattributed = Activity(device=device, source=Activity.Source.CAST, subject="YouTube", start=T0)
+    unattributed.full_clean()
+    unattributed.save()
+
+    for idx, (owner, by, note) in enumerate(
+        [
+            (alice, Activity.AttributedBy.HUMAN, None),
+            (alice, Activity.AttributedBy.AI, {"confidence": 0.9, "reason": "viewing pattern"}),
+            (household, Activity.AttributedBy.RULE, {"reason": "shared TV"}),
+            (None, Activity.AttributedBy.HUMAN, None),
+            (None, Activity.AttributedBy.AI, {"confidence": 0.2, "reason": "ambiguous"}),
+        ],
+        start=1,
+    ):
+        activity = Activity(
+            device=device, source=Activity.Source.CAST, subject="YouTube", start=T0 + timedelta(minutes=idx)
+        )
+        activity.attribute_to(owner, by=by, at=T0, note=note)
+        activity.full_clean()
+        activity.save()
+        activity.refresh_from_db()
+        expected_outcome = Activity.Attribution.OWNER if owner is not None else Activity.Attribution.UNKNOWN
+        assert activity.attribution == expected_outcome
+        assert activity.attributed_to == owner
+        assert activity.attributed_by == by
+        assert activity.attributed_at == T0
+        assert activity.attribution_note == note
+
+    # Default timestamp uses UTC now, and clear_attribution resets all five fields.
+    helper_row = Activity(device=device, source=Activity.Source.CAST, subject="YouTube", start=T0 + timedelta(hours=1))
+    helper_row.attribute_to(alice, by=Activity.AttributedBy.RULE, note={"reason": "single-user device"})
+    assert helper_row.attributed_at is not None
+    assert helper_row.attributed_at.tzinfo == UTC
+    helper_row.full_clean()
+    helper_row.save()
+
+    helper_row.clear_attribution()
+    helper_row.full_clean()
+    helper_row.save()
+    cleared = Activity.objects.get(pk=helper_row.pk)
+    assert (
+        cleared.attributed_to,
+        cleared.attribution,
+        cleared.attributed_by,
+        cleared.attributed_at,
+        cleared.attribution_note,
+    ) == (None, None, None, None, None)
+
+
+def test_activity_attribution_invalid_states_rejected(interface: Interface) -> None:
+    device = interface.device
+    alice = Owner.objects.create(name="Alice", kind=Owner.Kind.PERSON)
+
+    invalid_cases: list[dict[str, object]] = [
+        {
+            "attribution": Activity.Attribution.OWNER,
+            "attributed_to": None,
+            "attributed_by": Activity.AttributedBy.HUMAN,
+            "attributed_at": T0,
+        },
+        {
+            "attribution": Activity.Attribution.UNKNOWN,
+            "attributed_to": alice,
+            "attributed_by": Activity.AttributedBy.HUMAN,
+            "attributed_at": T0,
+        },
+        {
+            "attribution": Activity.Attribution.OWNER,
+            "attributed_to": alice,
+            "attributed_by": None,
+            "attributed_at": T0,
+        },
+        {
+            "attribution": Activity.Attribution.OWNER,
+            "attributed_to": alice,
+            "attributed_by": Activity.AttributedBy.HUMAN,
+            "attributed_at": None,
+        },
+        {
+            "attribution": None,
+            "attributed_to": alice,
+            "attributed_by": None,
+            "attributed_at": None,
+        },
+        {
+            "attribution": None,
+            "attributed_to": None,
+            "attributed_by": Activity.AttributedBy.RULE,
+            "attributed_at": T0,
+        },
+        {
+            "attribution": None,
+            "attributed_to": None,
+            "attributed_by": None,
+            "attributed_at": None,
+            "attribution_note": {"reason": "stale"},
+        },
+        {
+            "attribution": "",
+            "attributed_to": alice,
+            "attributed_by": Activity.AttributedBy.HUMAN,
+            "attributed_at": T0,
+        },
+        {
+            "attribution": Activity.Attribution.OWNER,
+            "attributed_to": alice,
+            "attributed_by": "",
+            "attributed_at": T0,
+        },
+    ]
+
+    for idx, fields in enumerate(invalid_cases):
+        activity = Activity(
+            device=device,
+            source=Activity.Source.CAST,
+            subject="YouTube",
+            start=T0 + timedelta(minutes=idx),
+            **fields,
+        )
+        with pytest.raises(ValidationError):
+            activity.full_clean()
+        with pytest.raises(IntegrityError), transaction.atomic():
+            activity.save()
+
+
+def test_activity_attribution_rejects_room_owner(interface: Interface) -> None:
+    room = Owner.objects.create(name="Living Room", kind=Owner.Kind.ROOM)
+    activity = Activity(
+        device=interface.device,
+        source=Activity.Source.CAST,
+        subject="YouTube",
+        start=T0,
+        attribution=Activity.Attribution.OWNER,
+        attributed_to=room,
+        attributed_by=Activity.AttributedBy.HUMAN,
+        attributed_at=T0,
+    )
+    with pytest.raises(ValidationError) as exc_info:
+        activity.full_clean()
+    assert "attributed_to" in exc_info.value.message_dict
+
+    with pytest.raises(ValidationError) as helper_exc:
+        Activity(device=interface.device, source=Activity.Source.CAST, subject="YouTube", start=T0).attribute_to(
+            room, by=Activity.AttributedBy.HUMAN
+        )
+    assert "attributed_to" in helper_exc.value.message_dict
+
+    with pytest.raises(ValidationError) as bad_by_exc:
+        Activity(device=interface.device, source=Activity.Source.CAST, subject="YouTube", start=T0).attribute_to(
+            None, by="invalid"
+        )
+    assert "attributed_by" in bad_by_exc.value.message_dict
+
+
+def test_owner_delete_protected_when_activities_attributed(interface: Interface) -> None:
+    alice = Owner.objects.create(name="Alice", kind=Owner.Kind.PERSON)
+    activity = Activity(device=interface.device, source=Activity.Source.CAST, subject="YouTube", start=T0)
+    activity.attribute_to(alice, by=Activity.AttributedBy.HUMAN, at=T0)
+    activity.save()
+
+    with pytest.raises(ProtectedError):
+        alice.delete()
+
+    activity.clear_attribution()
+    activity.save()
+    alice.delete()
+    assert not Owner.objects.filter(pk=alice.pk).exists()
+
+
+@pytest.mark.django_db(transaction=True)
+def test_migration_0014_activity_attribution() -> None:
+    executor = MigrationExecutor(connection)
+    before: list[tuple[str, str]] = [("inventory", "0013_owner")]
+    after: list[tuple[str, str]] = [("inventory", "0014_activity_attribution")]
+
+    executor.migrate(before)
+    try:
+        old_apps = executor.loader.project_state(before).apps
+        OldDevice = old_apps.get_model("inventory", "Device")
+        OldActivity = old_apps.get_model("inventory", "Activity")
+        device = OldDevice.objects.create(first_seen=T0, last_seen=T0)
+        row = OldActivity.objects.create(device=device, source="cast", subject="YouTube", start=T0)
+
+        executor.loader.build_graph()
         executor.migrate(after)
+
+        new_apps = executor.loader.project_state(after).apps
+        NewActivity = new_apps.get_model("inventory", "Activity")
+        migrated = NewActivity.objects.get(pk=row.pk)
+        assert (
+            migrated.attributed_to_id,
+            migrated.attribution,
+            migrated.attributed_by,
+            migrated.attributed_at,
+            migrated.attribution_note,
+        ) == (None, None, None, None, None)
+
+        executor.loader.build_graph()
+        executor.migrate(before)
+        reverted_apps = executor.loader.project_state(before).apps
+        RevertedActivity = reverted_apps.get_model("inventory", "Activity")
+        assert RevertedActivity.objects.filter(pk=row.pk).exists()
+    finally:
+        executor.loader.build_graph()
+        executor.migrate(executor.loader.graph.leaf_nodes())
 
 
 def test_admin_pages(client: Client, interface: Interface) -> None:

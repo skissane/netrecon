@@ -683,3 +683,255 @@ def test_device_list_owner_choices_queried_once(admin_client: Client) -> None:
 
     # One for the list filter, one shared by every row's select.
     assert owner_queries(2) == owner_queries(5) == 2
+
+
+def test_activity_admin_attribution_display_and_filters(admin_client: Client) -> None:
+    device = make_interface().device
+    alice = make_owner("Alice", kind=Owner.Kind.PERSON)
+    household = make_owner("Household", kind=Owner.Kind.HOUSEHOLD)
+    living_room = make_owner("Living Room", kind=Owner.Kind.ROOM)
+
+    unattributed = make_activity(device, start=T0)
+    alice_human = make_activity(
+        device,
+        start=T0 + timedelta(minutes=1),
+        attributed_to=alice,
+        attribution=Activity.Attribution.OWNER,
+        attributed_by=Activity.AttributedBy.HUMAN,
+        attributed_at=T0,
+    )
+    household_rule = make_activity(
+        device,
+        start=T0 + timedelta(minutes=2),
+        attributed_to=household,
+        attribution=Activity.Attribution.OWNER,
+        attributed_by=Activity.AttributedBy.RULE,
+        attributed_at=T0,
+    )
+    unknown_ai = make_activity(
+        device,
+        start=T0 + timedelta(minutes=3),
+        attribution=Activity.Attribution.UNKNOWN,
+        attributed_by=Activity.AttributedBy.AI,
+        attributed_at=T0,
+        attribution_note={"confidence": 0.4, "reason": "ambiguous"},
+    )
+
+    url = reverse("admin:inventory_activity_changelist")
+    with CaptureQueriesContext(connection) as ctx:
+        response = admin_client.get(url)
+    assert response.status_code == 200
+    html = response.content.decode()
+    assert "Alice (Human)" in html
+    assert "Household (Rule)" in html
+    assert "Unknown (AI)" in html
+    assert "—" in html
+    # Room owners are excluded from the attributed_to filter choices.
+    assert f"attributed_to__id__exact={alice.pk}" in html
+    assert f"attributed_to__id__exact={household.pk}" in html
+    assert f"attributed_to__id__exact={living_room.pk}" not in html
+    # Owner is fetched via select_related, not N+1 per row.
+    owner_selects = sum('FROM "inventory_owner"' in q["sql"] for q in ctx.captured_queries)
+    assert owner_selects <= 1
+
+    def ids(params: dict[str, str]) -> set[int]:
+        resp = admin_client.get(url, params)
+        assert resp.status_code == 200
+        return {obj.pk for obj in resp.context["cl"].result_list}
+
+    assert ids({"attribution": "attributed"}) == {alice_human.pk, household_rule.pk, unknown_ai.pk}
+    assert ids({"attribution": "unattributed"}) == {unattributed.pk}
+    assert ids({"attribution": "owner"}) == {alice_human.pk, household_rule.pk}
+    assert ids({"attribution": "unknown"}) == {unknown_ai.pk}
+    assert ids({"attributed_to__id__exact": str(alice.pk)}) == {alice_human.pk}
+    assert ids({"attributed_by__exact": Activity.AttributedBy.HUMAN}) == {alice_human.pk}
+    assert ids({"attributed_by__exact": Activity.AttributedBy.RULE}) == {household_rule.pk}
+    assert ids({"attributed_by__exact": Activity.AttributedBy.AI}) == {unknown_ai.pk}
+    assert ids({"q": "Alice"}) == {alice_human.pk}
+
+
+def test_activity_admin_bulk_attribution_action(admin_client: Client) -> None:
+    device = make_interface().device
+    alice = make_owner("Alice", kind=Owner.Kind.PERSON)
+    household = make_owner("Household", kind=Owner.Kind.HOUSEHOLD)
+    living_room = make_owner("Living Room", kind=Owner.Kind.ROOM)
+
+    first = make_activity(device, start=T0, subject="YouTube")
+    second = make_activity(
+        device,
+        start=T0 + timedelta(minutes=5),
+        subject="Netflix",
+        attributed_to=household,
+        attribution=Activity.Attribution.OWNER,
+        attributed_by=Activity.AttributedBy.AI,
+        attributed_at=T0,
+        attribution_note={"confidence": 0.7, "reason": "ai guess"},
+    )
+    untouched = make_activity(device, start=T0 + timedelta(minutes=10), subject="Spotify")
+
+    changelist = reverse("admin:inventory_activity_changelist")
+
+    # Step 1: Initial POST shows intermediate confirmation page without room owners.
+    preview = admin_client.post(
+        changelist,
+        {
+            "action": "attribute_activities_action",
+            "_selected_action": [str(first.pk), str(second.pk)],
+        },
+    )
+    assert preview.status_code == 200
+    preview_html = preview.content.decode()
+    assert "YouTube" in preview_html
+    assert "Netflix" in preview_html
+    assert "Alice (Person)" in preview_html
+    assert "Household (Household)" in preview_html
+    assert "Living Room" not in preview_html
+
+    # Step 2: Apply attribution to Alice with a reason.
+    apply_owner = admin_client.post(
+        changelist,
+        {
+            "action": "attribute_activities_action",
+            "apply": "1",
+            "_selected_action": [str(first.pk), str(second.pk)],
+            "target": f"owner:{alice.pk}",
+            "reason": "  Watched together  ",
+        },
+    )
+    assert apply_owner.status_code == 302
+    for row in (first, second):
+        row.refresh_from_db()
+        assert row.attribution == Activity.Attribution.OWNER
+        assert row.attributed_to == alice
+        assert row.attributed_by == Activity.AttributedBy.HUMAN
+        assert row.attributed_at is not None
+        assert row.attribution_note == {"reason": "Watched together"}
+    untouched.refresh_from_db()
+    assert untouched.attribution is None
+
+    # Step 3: Overwrite with unknown and blank reason clears stale attribution_note.
+    apply_unknown = admin_client.post(
+        changelist,
+        {
+            "action": "attribute_activities_action",
+            "apply": "1",
+            "_selected_action": [str(second.pk)],
+            "target": "unknown",
+            "reason": "",
+        },
+    )
+    assert apply_unknown.status_code == 302
+    second.refresh_from_db()
+    assert second.attribution == Activity.Attribution.UNKNOWN
+    assert second.attributed_to is None
+    assert second.attributed_by == Activity.AttributedBy.HUMAN
+    assert second.attributed_at is not None
+    assert second.attribution_note is None
+
+    # Step 4: Clear attribution resets all five columns to None.
+    apply_clear = admin_client.post(
+        changelist,
+        {
+            "action": "attribute_activities_action",
+            "apply": "1",
+            "_selected_action": [str(first.pk), str(second.pk)],
+            "target": "clear",
+            "reason": "ignored",
+        },
+    )
+    assert apply_clear.status_code == 302
+    for row in (first, second):
+        row.refresh_from_db()
+        assert (
+            row.attributed_to,
+            row.attribution,
+            row.attributed_by,
+            row.attributed_at,
+            row.attribution_note,
+        ) == (None, None, None, None, None)
+
+    # Step 5: Submitting a room owner PK is rejected by form validation.
+    bad_room = admin_client.post(
+        changelist,
+        {
+            "action": "attribute_activities_action",
+            "apply": "1",
+            "_selected_action": [str(first.pk)],
+            "target": f"owner:{living_room.pk}",
+            "reason": "",
+        },
+    )
+    assert bad_room.status_code == 200
+    first.refresh_from_db()
+    assert first.attribution is None
+
+
+def test_activity_admin_attribution_permissions(client: Client) -> None:
+    device = make_interface().device
+    alice = make_owner("Alice")
+    activity = make_activity(device, start=T0)
+    changelist = reverse("admin:inventory_activity_changelist")
+
+    viewer = User.objects.create_user(username="activity_viewer", password="x", is_staff=True)
+    activity_ct = ContentType.objects.get_for_model(Activity)
+    viewer.user_permissions.add(Permission.objects.get(content_type=activity_ct, codename="view_activity"))
+    client.force_login(viewer)
+
+    listing = client.get(changelist)
+    assert listing.status_code == 200
+    assert "attribute_activities_action" not in listing.content.decode()
+
+    denied = client.post(
+        changelist,
+        {
+            "action": "attribute_activities_action",
+            "apply": "1",
+            "_selected_action": [str(activity.pk)],
+            "target": f"owner:{alice.pk}",
+            "reason": "",
+        },
+    )
+    assert denied.status_code == 403
+    activity.refresh_from_db()
+    assert activity.attribution is None
+
+    # Granting change_activity enables the action while keeping Activity read-only.
+    viewer.user_permissions.add(Permission.objects.get(content_type=activity_ct, codename="change_activity"))
+    viewer = User.objects.get(pk=viewer.pk)
+    client.force_login(viewer)
+    assert "attribute_activities_action" in client.get(changelist).content.decode()
+    allowed = client.post(
+        changelist,
+        {
+            "action": "attribute_activities_action",
+            "apply": "1",
+            "_selected_action": [str(activity.pk)],
+            "target": f"owner:{alice.pk}",
+            "reason": "",
+        },
+    )
+    assert allowed.status_code == 302
+    activity.refresh_from_db()
+    assert activity.attributed_to == alice
+    assert activity.attributed_by == Activity.AttributedBy.HUMAN
+
+
+def test_owner_admin_blocks_room_kind_when_activities_attributed(admin_client: Client) -> None:
+    device = make_interface().device
+    alice = make_owner("Alice", kind=Owner.Kind.PERSON)
+    make_activity(
+        device,
+        start=T0,
+        attributed_to=alice,
+        attribution=Activity.Attribution.OWNER,
+        attributed_by=Activity.AttributedBy.HUMAN,
+        attributed_at=T0,
+    )
+    response = admin_client.post(
+        reverse("admin:inventory_owner_change", args=[alice.pk]),
+        {"name": "Alice", "kind": Owner.Kind.ROOM, "notes": ""},
+    )
+    assert response.status_code == 200
+    assert "Clear activities attributed to this owner before changing kind to room." in response.content.decode()
+    alice.refresh_from_db()
+    assert alice.kind == Owner.Kind.PERSON

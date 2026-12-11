@@ -11,6 +11,7 @@ from typing import Any, override
 from django import forms
 from django.conf import settings
 from django.contrib import admin, messages
+from django.contrib.admin.helpers import ACTION_CHECKBOX_NAME
 from django.core.exceptions import PermissionDenied
 from django.db import transaction
 from django.db.models import Case, Count, DurationField, ExpressionWrapper, F, Model, Prefetch, QuerySet, Value, When
@@ -218,6 +219,8 @@ class OwnerAdminForm(forms.ModelForm[Owner]):
             self.add_error("usual_people", "Usual people can only be set on room owners.")
         if kind != Owner.Kind.PERSON and self.instance.pk and self.instance.usual_rooms.exists():
             self.add_error("kind", "Remove this person from rooms' usual people before changing kind.")
+        if kind == Owner.Kind.ROOM and self.instance.pk and self.instance.attributed_activities.exists():
+            self.add_error("kind", "Clear activities attributed to this owner before changing kind to room.")
         return cleaned
 
 
@@ -796,8 +799,59 @@ class ActivityStateFilter(admin.SimpleListFilter):
         return queryset
 
 
+class ActivityAttributionFilter(admin.SimpleListFilter):
+    title = "attribution"
+    parameter_name = "attribution"
+
+    @override
+    def lookups(self, request: HttpRequest, model_admin: admin.ModelAdmin[Any]) -> list[tuple[str, str]]:
+        return [
+            ("attributed", "Attributed"),
+            ("unattributed", "Unattributed"),
+            (Activity.Attribution.OWNER, "Owner"),
+            (Activity.Attribution.UNKNOWN, "Unknown"),
+        ]
+
+    @override
+    def queryset(self, request: HttpRequest, queryset: QuerySet[Any]) -> QuerySet[Any]:
+        value = self.value()
+        if value == "attributed":
+            return queryset.filter(attribution__isnull=False)
+        if value == "unattributed":
+            return queryset.filter(attribution__isnull=True)
+        if value in Activity.Attribution.values:
+            return queryset.filter(attribution=value)
+        return queryset
+
+
+class AttributeActivitiesForm(forms.Form):
+    target = forms.ChoiceField(label="Attribute to")
+    reason = forms.CharField(
+        required=False,
+        max_length=500,
+        label="Reason (optional)",
+        help_text="Stored in attribution note; leave blank to clear any previous note.",
+    )
+
+    def __init__(self, *args: Any, owners: Sequence[Owner], **kwargs: Any) -> None:
+        super().__init__(*args, **kwargs)
+        owner_choices = [(f"owner:{owner.pk}", f"{owner.name} ({owner.get_kind_display()})") for owner in owners]
+        target_field = self.fields["target"]
+        assert isinstance(target_field, forms.ChoiceField)
+        target_field.choices = [
+            *owner_choices,
+            ("unknown", "Unknown"),
+            ("clear", "Clear attribution"),
+        ]
+
+
+# Maximum number of selected activities shown in the attribution preview table.
+_ATTRIBUTE_PREVIEW_LIMIT = 50
+
+
 @admin.register(Activity)
 class ActivityAdmin(ReadOnlyAdmin[Activity]):
+    actions = ("attribute_activities_action",)
     list_display = (
         "start",
         "device_link",
@@ -805,15 +859,29 @@ class ActivityAdmin(ReadOnlyAdmin[Activity]):
         "subject",
         "state_display",
         "detail_display",
+        "attribution_display",
         "end",
         "duration_display",
     )
     list_display_links = ("start",)
-    list_filter = ("source", ActivityStateFilter)
-    list_select_related = ("device",)
-    search_fields = ("device__friendly_name", "subject")
+    list_filter = ("source", ActivityStateFilter, ActivityAttributionFilter, "attributed_to", "attributed_by")
+    list_select_related = ("device", "attributed_to")
+    search_fields = ("device__friendly_name", "subject", "attributed_to__name")
     date_hierarchy = "start"
     ordering = ("-start", "-pk")
+
+    def has_attribute_permission(self, request: HttpRequest) -> bool:
+        return request.user.has_perm("inventory.change_activity")
+
+    @override
+    def changelist_view(self, request: HttpRequest, extra_context: dict[str, Any] | None = None) -> HttpResponse:
+        if (
+            request.method == "POST"
+            and request.POST.get("action") == "attribute_activities_action"
+            and not self.has_attribute_permission(request)
+        ):
+            raise PermissionDenied
+        return super().changelist_view(request, extra_context=extra_context)
 
     @admin.display(description="device", ordering="device__friendly_name")
     def device_link(self, activity: Activity) -> str:
@@ -827,9 +895,100 @@ class ActivityAdmin(ReadOnlyAdmin[Activity]):
     def detail_display(self, activity: Activity) -> str:
         return activity.detail()
 
+    @admin.display(description="attribution", ordering="attributed_to__name")
+    def attribution_display(self, activity: Activity) -> str:
+        if activity.attribution is None:
+            return "—"
+        method = activity.get_attributed_by_display()
+        if activity.attribution == Activity.Attribution.OWNER and activity.attributed_to is not None:
+            return f"{activity.attributed_to.name} ({method})"
+        if activity.attribution == Activity.Attribution.UNKNOWN:
+            return f"Unknown ({method})"
+        return "—"
+
     @admin.display(description="duration")
     def duration_display(self, activity: Activity) -> str:
         return activity.duration_label()
+
+    @admin.action(description="Attribute selected activities", permissions=["attribute"])
+    def attribute_activities_action(self, request: HttpRequest, queryset: QuerySet[Activity]) -> HttpResponse | None:
+        if not self.has_attribute_permission(request):
+            raise PermissionDenied
+        eligible_owners = list(
+            Owner.objects.filter(kind__in=[Owner.Kind.PERSON, Owner.Kind.HOUSEHOLD]).order_by("name")
+        )
+        if "apply" in request.POST:
+            form = AttributeActivitiesForm(request.POST, owners=eligible_owners)
+            if form.is_valid():
+                target: str = form.cleaned_data["target"]
+                reason: str = form.cleaned_data["reason"].strip()
+                note: dict[str, Any] | None = {"reason": reason} if reason else None
+                now = timezone.now()
+                if target == "clear":
+                    with transaction.atomic():
+                        updated = queryset.update(
+                            attributed_to=None,
+                            attribution=None,
+                            attributed_by=None,
+                            attributed_at=None,
+                            attribution_note=None,
+                        )
+                    self.message_user(
+                        request, f"Cleared attribution on {updated} activity(ies).", level=messages.SUCCESS
+                    )
+                    return None
+                if target == "unknown":
+                    with transaction.atomic():
+                        updated = queryset.update(
+                            attributed_to=None,
+                            attribution=Activity.Attribution.UNKNOWN,
+                            attributed_by=Activity.AttributedBy.HUMAN,
+                            attributed_at=now,
+                            attribution_note=note,
+                        )
+                    self.message_user(request, f"Marked {updated} activity(ies) as unknown.", level=messages.SUCCESS)
+                    return None
+                if target.startswith("owner:"):
+                    raw_pk = target.removeprefix("owner:")
+                    owner = (
+                        Owner.objects.filter(pk=int(raw_pk), kind__in=[Owner.Kind.PERSON, Owner.Kind.HOUSEHOLD]).first()
+                        if raw_pk.isdigit()
+                        else None
+                    )
+                    if owner is None:
+                        form.add_error("target", "Choose an existing person or household owner.")
+                    else:
+                        with transaction.atomic():
+                            updated = queryset.update(
+                                attributed_to=owner,
+                                attribution=Activity.Attribution.OWNER,
+                                attributed_by=Activity.AttributedBy.HUMAN,
+                                attributed_at=now,
+                                attribution_note=note,
+                            )
+                        self.message_user(
+                            request, f"Attributed {updated} activity(ies) to {owner.name}.", level=messages.SUCCESS
+                        )
+                        return None
+        else:
+            form = AttributeActivitiesForm(owners=eligible_owners)
+
+        total_count = queryset.count()
+        preview_activities = list(queryset.select_related("device", "attributed_to")[:_ATTRIBUTE_PREVIEW_LIMIT])
+        remaining_count = max(0, total_count - len(preview_activities))
+        context = {
+            **self.admin_site.each_context(request),
+            "opts": self.opts,
+            "title": "Attribute activities",
+            "form": form,
+            "activities": preview_activities,
+            "total_count": total_count,
+            "remaining_count": remaining_count,
+            "selected_ids": request.POST.getlist(ACTION_CHECKBOX_NAME),
+            "select_across": request.POST.get("select_across", "0"),
+            "action_index": request.POST.get("index", "0"),
+        }
+        return TemplateResponse(request, "admin/inventory/activity/attribute.html", context)
 
 
 class ActivityWatchTargetForm(forms.ModelForm[ActivityWatchTarget]):
