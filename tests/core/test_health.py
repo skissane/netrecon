@@ -8,10 +8,25 @@ from pytest_django.fixtures import Settings
 
 @pytest.mark.django_db
 def test_healthz_ok(client: Client, settings: Settings) -> None:
+    settings.NETRECON_IMAGE = ""
     settings.NETRECON_COMMIT_ID = "abc123"
     response = client.get("/healthz/")
     assert response.status_code == 200
     assert response.json() == {"status": "ok", "commit": "abc123"}
+
+
+@pytest.mark.django_db
+def test_healthz_prefers_image_sha(client: Client, settings: Settings) -> None:
+    sha = "0123456789abcdef0123456789abcdef01234567"
+    settings.NETRECON_IMAGE = f"ghcr.io/skissane/netrecon:sha-{sha}"
+    settings.NETRECON_COMMIT_ID = "fallback"
+    response = client.get("/healthz/")
+    assert response.status_code == 200
+    assert response.json() == {"status": "ok", "commit": sha}
+
+    settings.NETRECON_IMAGE = "ghcr.io/skissane/netrecon:latest"
+    response = client.get("/healthz/")
+    assert response.json() == {"status": "ok", "commit": "fallback"}
 
 
 @pytest.mark.django_db

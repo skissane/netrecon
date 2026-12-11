@@ -33,6 +33,20 @@
       {% endif %}
       Host checks (containers, web port): <code>sudo ./install/install.py --check</code>
     </p>
+    {% if update_banner %}
+      <section class="module">
+        <h2>Update available</h2>
+        <p>
+          Running <code title="{{ update_banner.running_sha }}">{{ update_banner.running_short }}</code>;
+          <code title="{{ update_banner.target_sha }}">{{ update_banner.target_short }}</code> is
+          {{ update_banner.ahead_by }} commit{{ update_banner.ahead_by|pluralize }} ahead on <code>master</code>
+          (checked {{ update_banner.checked_ago }}).
+          <a href="{{ update_banner.compare_url }}"
+             target="_blank"
+             rel="noopener noreferrer">Compare changes on GitHub</a>
+        </p>
+      </section>
+    {% endif %}
     {% if source_rows %}
       <div class="now-toolbar">
         <div>

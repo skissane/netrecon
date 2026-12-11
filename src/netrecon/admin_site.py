@@ -7,7 +7,7 @@ from django.shortcuts import redirect
 from django.utils.html import format_html
 from django.utils.safestring import SafeString
 
-from netrecon.core import cf_access
+from netrecon.core import cf_access, version
 
 # Git's default abbreviated object name length, also what GitHub displays.
 _SHORT_COMMIT_ID_LENGTH = 7
@@ -52,7 +52,7 @@ class NetreconAdminSite(admin.AdminSite):
     def each_context(self, request: HttpRequest) -> dict[str, Any]:
         context = super().each_context(request)
         context["site_header"] = build_site_header(
-            commit_id=settings.NETRECON_COMMIT_ID,
+            commit_id=version.running_sha(),
             commit_url_base=settings.NETRECON_COMMIT_URL_BASE,
             link_commit=request.user.is_authenticated,
         )

@@ -43,7 +43,7 @@ from netrecon.collector.sources import (
     tuya,
     wsd,
 )
-from netrecon.core import cf_access
+from netrecon.core import cf_access, version
 from netrecon.core.durations import format_duration
 from netrecon.core.management.commands.ensure_superuser import DEFAULT_USERNAME
 from netrecon.inventory.models import (
@@ -58,6 +58,7 @@ from netrecon.inventory.models import (
     ScanRequest,
     ScanRun,
     SourceSchedule,
+    UpdateCheckState,
 )
 
 # Slack for slow starts and slow runs, on top of each source's interval and timeout.
@@ -292,6 +293,44 @@ def check_fingerbank(key_file: Path, now: datetime) -> Check:
     return Check(name, Status.OK, f"API key set; last lookup {_ago(state.last_lookup_at, now)} OK ({cached} cached)")
 
 
+def check_update(now: datetime) -> Check:
+    """Whether a newer published netrecon image is available on GitHub/GHCR."""
+    name = "Version"
+    current_sha = version.running_sha().strip().lower()
+    if not current_sha:
+        return Check(name, Status.OK, "running SHA unknown")
+    short = version.short_sha(current_sha)
+    state = UpdateCheckState.objects.filter(pk=1).first()
+    if state is None or state.checked_at is None or state.running_sha != current_sha:
+        return Check(name, Status.OK, f"{short} (not checked yet)")
+    ago = _ago(state.checked_at, now)
+    if (
+        state.status == UpdateCheckState.Status.UPDATE_AVAILABLE
+        and state.image_available
+        and state.ahead_by > 0
+        and state.target_sha
+        and state.target_sha != current_sha
+    ):
+        noun = "commit" if state.ahead_by == 1 else "commits"
+        target_short = version.short_sha(state.target_sha)
+        return Check(name, Status.OK, f"update available: {short} -> {target_short} ({state.ahead_by} {noun} ahead)")
+    if state.status == UpdateCheckState.Status.IMAGE_PENDING:
+        noun = "commit" if state.ahead_by == 1 else "commits"
+        return Check(name, Status.OK, f"{short} ({state.ahead_by} {noun} behind master; image not published yet)")
+    if state.status == UpdateCheckState.Status.UP_TO_DATE:
+        return Check(name, Status.OK, f"{short} (up to date; checked {ago})")
+    if state.status == UpdateCheckState.Status.DIVERGED:
+        return Check(name, Status.OK, f"{short} (not an ancestor of master; checked {ago})")
+    if state.status == UpdateCheckState.Status.RATE_LIMITED:
+        return Check(name, Status.OK, f"{short} (GitHub API rate limited)")
+    if state.status == UpdateCheckState.Status.ERROR:
+        detail = f"last check failed ({ago})"
+        if state.last_error:
+            detail = f"{detail}: {state.last_error}"
+        return Check(name, Status.FAILED, detail)
+    return Check(name, Status.OK, f"{short} (not checked yet)")
+
+
 def check_ssh_client_key(path: Path) -> Check:
     """netrecon's SSH client key exists, readable only by the collector, with its public key beside it."""
     name = "SSH client key"
@@ -416,6 +455,7 @@ def run_checks(now: datetime | None = None) -> list[Check]:
     source_checks = [check_source(source, heartbeat, now) for source in sources()]
     checks += source_checks
     checks.append(check_fingerbank(settings.NETRECON_FINGERBANK_API_KEY_FILE, now))
+    checks.append(check_update(now))
     targets = list(ActivityWatchTarget.objects.select_related("device").filter(enabled=True).order_by("pk"))
     if targets:
         checks.append(check_ssh_client_key(settings.NETRECON_SSH_CLIENT_KEY_FILE))

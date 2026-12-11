@@ -1,0 +1,12 @@
+{
+  "url": "https://api.github.com/repos/example/netrecon/compare/1111111111111111111111111111111111111111...2222222222222222222222222222222222222222",
+  "status": "ahead",
+  "ahead_by": 3,
+  "behind_by": 0,
+  "total_commits": 3,
+  "commits": [
+    {
+      "sha": "2222222222222222222222222222222222222222"
+    }
+  ]
+}

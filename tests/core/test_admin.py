@@ -22,10 +22,16 @@ def test_login_page_shows_commit_without_link(client: Client, settings: Settings
 
 @pytest.mark.django_db
 def test_index_links_commit_when_logged_in(client: Client, settings: Settings) -> None:
+    settings.NETRECON_IMAGE = ""
     settings.NETRECON_COMMIT_ID = "0123456789abcdef"
     client.force_login(User.objects.create_superuser(username="admin", password="x"))
     content = client.get("/admin/").content.decode()
     assert 'href="https://github.com/skissane/netrecon/commit/0123456789abcdef"' in content
+
+    sha = "fedcba9876543210fedcba9876543210fedcba98"
+    settings.NETRECON_IMAGE = f"ghcr.io/skissane/netrecon:sha-{sha}"
+    content = client.get("/admin/").content.decode()
+    assert f'href="https://github.com/skissane/netrecon/commit/{sha}"' in content
 
 
 def test_header_without_commit() -> None:

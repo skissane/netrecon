@@ -387,6 +387,34 @@ class FingerbankState(models.Model):
         return f"Fingerbank state ({self.last_status or 'idle'})"
 
 
+class UpdateCheckState(models.Model):
+    """A single row (pk 1) recording the latest GitHub/GHCR version check."""
+
+    class Status(models.TextChoices):
+        UP_TO_DATE = "up_to_date", "Up to date"
+        UPDATE_AVAILABLE = "update_available", "Update available"
+        IMAGE_PENDING = "image_pending", "Image pending"
+        DIVERGED = "diverged", "Diverged"
+        RATE_LIMITED = "rate_limited", "Rate limited"
+        ERROR = "error", "Error"
+
+    status = models.CharField(max_length=24, choices=Status, blank=True, default="")
+    running_sha = models.CharField(max_length=40, blank=True, default="")
+    target_sha = models.CharField(max_length=40, blank=True, default="")
+    ahead_by = models.PositiveIntegerField(default=0)
+    image_available = models.BooleanField(default=False)
+    checked_at = models.DateTimeField(null=True, blank=True)
+    rate_limited_until = models.DateTimeField(null=True, blank=True)
+    last_error = models.TextField(blank=True, default="")
+
+    class Meta:
+        constraints = [models.CheckConstraint(condition=models.Q(pk=1), name="single_update_check_state")]
+
+    @override
+    def __str__(self) -> str:
+        return f"Update check state ({self.status or 'idle'})"
+
+
 class CastStatus(models.Model):
     """Current playback status of a Google Cast interface, overwritten on each poll.
 

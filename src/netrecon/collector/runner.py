@@ -38,9 +38,11 @@ from netrecon.collector.sources import (
     ssdp,
     ssh,
     tuya,
+    update_check,
     wsd,
 )
 from netrecon.collector.tools import ToolError
+from netrecon.core import version
 from netrecon.inventory.addresses import IPAddress, Scope, address_scope
 from netrecon.inventory.models import CollectorHeartbeat, ScanRequest, ScanRun, SourceSchedule, online_since
 
@@ -96,6 +98,9 @@ FINGERBANK_TIMEOUT = 60.0
 
 # How long pulling every ActivityWatch target over SSH may take.
 AW_TIMEOUT = 120.0
+
+# How long checking GitHub and GHCR for a newer version may take.
+UPDATE_CHECK_TIMEOUT = 30.0
 
 # Retry delay after a passive sniffer failure before exponential backoff.
 PASSIVE_RETRY_INTERVAL = 60.0
@@ -511,6 +516,23 @@ def activitywatch_job() -> Job:
     return Job(name=activitywatch.SOURCE, interval=interval.total_seconds(), timeout=AW_TIMEOUT, run=run)
 
 
+def update_check_job() -> Job:
+    """Check GitHub and GHCR for a newer published image."""
+    interval = settings.NETRECON_UPDATE_CHECK_INTERVAL
+
+    def run(timeout: float) -> bool:
+        repo = settings.NETRECON_GITHUB_REPO
+        ghcr_repo = version.parse_ghcr_repo(settings.NETRECON_IMAGE) or repo
+        return update_check.run(
+            version.running_sha(),
+            repo=repo,
+            ghcr_repo=ghcr_repo,
+            timeout=timeout,
+        )
+
+    return Job(name=update_check.SOURCE, interval=interval.total_seconds(), timeout=UPDATE_CHECK_TIMEOUT, run=run)
+
+
 def ensure_ssh_client_key() -> None:
     """Create netrecon's SSH client key if it doesn't exist yet."""
     path = settings.NETRECON_SSH_CLIENT_KEY_FILE
@@ -706,6 +728,7 @@ def jobs(stop: threading.Event | None = None) -> list[Job]:
         cast_job(),
         fingerbank_job(),
         activitywatch_job(),
+        update_check_job(),
     ]
     if stop is not None:
         if settings.NETRECON_PASSIVE_ENABLED:

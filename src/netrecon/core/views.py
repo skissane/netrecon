@@ -16,7 +16,7 @@ from django.views.decorators.http import require_POST
 
 from netrecon.collector import sshkey
 from netrecon.collector.sources import fingerbank
-from netrecon.core import cf_access
+from netrecon.core import cf_access, version
 
 PASSWORD_BACKEND_PATH = "django.contrib.auth.backends.ModelBackend"
 
@@ -44,6 +44,7 @@ def settings_rows() -> list[tuple[str, str]]:
     (durations in the units their variables take), Django's where it's derived from them."""
     database = settings.DATABASES["default"]["NAME"]
     return [
+        ("NETRECON_IMAGE", settings.NETRECON_IMAGE),
         ("NETRECON_COMMIT_ID", settings.NETRECON_COMMIT_ID),
         ("NETRECON_DEBUG", _show(settings.DEBUG)),
         ("NETRECON_TIME_ZONE", settings.TIME_ZONE),
@@ -77,6 +78,7 @@ def settings_rows() -> list[tuple[str, str]]:
         ("NETRECON_TUYA_INTERVAL_SECONDS", _show(settings.NETRECON_TUYA_INTERVAL)),
         ("NETRECON_FINGERBANK_INTERVAL_SECONDS", _show(settings.NETRECON_FINGERBANK_INTERVAL)),
         ("NETRECON_AW_INTERVAL_SECONDS", _show(settings.NETRECON_AW_INTERVAL)),
+        ("NETRECON_UPDATE_CHECK_INTERVAL_SECONDS", _show(settings.NETRECON_UPDATE_CHECK_INTERVAL)),
         ("NETRECON_SSH_CLIENT_KEY_FILE", _show(settings.NETRECON_SSH_CLIENT_KEY_FILE)),
         ("NETRECON_FINGERBANK_API_KEY_FILE", _show(settings.NETRECON_FINGERBANK_API_KEY_FILE)),
         ("NETRECON_FINGERBANK_MAX_PER_HOUR", _show(settings.NETRECON_FINGERBANK_MAX_PER_HOUR)),
@@ -144,9 +146,13 @@ def settings_page(request: HttpRequest) -> HttpResponse:
     )
     cf_identity_url = cf_access.IDENTITY_URL if token_info is not None else ""
 
+    running_sha = version.running_sha()
     context = {
         **admin.site.each_context(request),
         "title": "Settings",
+        "running_sha": running_sha,
+        "running_sha_short": version.short_sha(running_sha),
+        "running_sha_url": version.commit_url(running_sha),
         "session_username": request.user.get_username(),
         "session_email": getattr(request.user, "email", ""),
         "session_login_method": _login_method(request),

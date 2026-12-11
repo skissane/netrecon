@@ -9,12 +9,13 @@ only as a short fixed reason; the details go to the log.
 
 import logging
 
-from django.conf import settings
 from django.db import DatabaseError, connection
 from django.db.migrations.executor import MigrationExecutor
 from django.http import HttpRequest, JsonResponse
 from django.views.decorators.cache import never_cache
 from django.views.decorators.http import require_safe
+
+from netrecon.core import version
 
 logger = logging.getLogger(__name__)
 
@@ -51,5 +52,5 @@ def healthz(request: HttpRequest) -> JsonResponse:
     body = {"status": "error" if problem else "ok"}
     if problem:
         body["problem"] = problem
-    body["commit"] = settings.NETRECON_COMMIT_ID
+    body["commit"] = version.running_sha()
     return JsonResponse(body, status=503 if problem else 200)
