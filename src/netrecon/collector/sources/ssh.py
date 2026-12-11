@@ -426,6 +426,21 @@ def observations(
     return result
 
 
+def host_observation(response: SshResponse, host_mac: str, seen: datetime) -> Observation | None:
+    """One SSH observation attributed directly to the host's primary MAC, with
+    no address sighting (the probe used the bridge gateway, not a LAN IP)."""
+    facts = response_facts(response)
+    if not facts:
+        return None
+    return Observation(
+        mac=host_mac,
+        source=SOURCE,
+        seen=seen,
+        address=None,
+        facts=facts,
+    )
+
+
 def _parse_ip(value: object) -> IPAddress | None:
     if not isinstance(value, str):
         return None
@@ -444,9 +459,36 @@ def _b64(value: object) -> bytes | None:
         return None
 
 
-def parse(text: str, seen: datetime, known: Mapping[IPAddress, str] | None = None) -> list[Observation]:
+def _parse_reply_entry(entry: object) -> SshResponse | None:
+    if not isinstance(entry, dict):
+        logger.warning("ssh: skipping malformed reply %r", entry)
+        return None
+    address = _parse_ip(entry.get("address"))
+    raw_banner = _b64(entry.get("banner"))
+    raw_kexinit = _b64(entry.get("kexinit")) if entry.get("kexinit") is not None else None
+    raw_host_key = _b64(entry.get("hostkey")) if entry.get("hostkey") is not None else None
+    if address is None or raw_banner is None:
+        logger.warning("ssh: skipping malformed reply %r", entry)
+        return None
+    banner = parse_banner(raw_banner)
+    if banner is None:
+        return None
+    kexinit = parse_kexinit(raw_kexinit) if raw_kexinit is not None else None
+    key = host_key(raw_host_key) if raw_host_key is not None else None
+    host_keys = (key,) if key is not None else ()
+    return SshResponse(address=address, banner=banner, kexinit=kexinit, host_keys=host_keys)
+
+
+def parse(
+    text: str,
+    seen: datetime,
+    known: Mapping[IPAddress, str] | None = None,
+    *,
+    host_mac: str | None = None,
+) -> list[Observation]:
     """Parse ``run``'s JSON output into observations. ``known`` maps addresses
-    to MACs for those not in the neighbour table."""
+    to MACs for those not in the neighbour table; ``host_mac`` receives any
+    ``"host"`` probe reply without recording an address sighting."""
     if not text.strip():
         return []
     try:
@@ -467,23 +509,20 @@ def parse(text: str, seen: datetime, known: Mapping[IPAddress, str] | None = Non
     for entry in raw_replies:
         if not isinstance(entry, dict):
             continue
-        address = _parse_ip(entry.get("address"))
-        raw_banner = _b64(entry.get("banner"))
-        raw_kexinit = _b64(entry.get("kexinit")) if entry.get("kexinit") is not None else None
-        raw_host_key = _b64(entry.get("hostkey")) if entry.get("hostkey") is not None else None
-        if address is None or raw_banner is None:
-            logger.warning("ssh: skipping malformed reply %r", entry)
-            continue
-        banner = parse_banner(raw_banner)
-        if banner is None:
-            continue
-        kexinit = parse_kexinit(raw_kexinit) if raw_kexinit is not None else None
-        key = host_key(raw_host_key) if raw_host_key is not None else None
-        host_keys = (key,) if key is not None else ()
-        responses.append(SshResponse(address=address, banner=banner, kexinit=kexinit, host_keys=host_keys))
+        parsed = _parse_reply_entry(entry)
+        if parsed is not None:
+            responses.append(parsed)
 
     neighbours = neigh.parse(json.dumps(raw_neighbours), seen)
-    return observations(responses, neighbours, seen, known)
+    result = observations(responses, neighbours, seen, known)
+    raw_host = payload.get("host")
+    if raw_host is not None and host_mac is not None:
+        host_response = _parse_reply_entry(raw_host)
+        if host_response is not None:
+            obs = host_observation(host_response, host_mac, seen)
+            if obs is not None:
+                result.append(obs)
+    return result
 
 
 def _recv_chunk(sock: socket.socket, limit: int, deadline: float) -> bytes:
@@ -732,8 +771,25 @@ def query(
     return results
 
 
+def query_host(address: ipaddress.IPv4Address, *, timeout: float = HOST_TIMEOUT) -> RawReply | None:
+    """Probe the host's own SSH daemon over the Docker bridge gateway, with
+    no source address bind."""
+    if timeout <= 0:
+        return None
+    return probe(address, time.monotonic() + timeout, source_v4=None)
+
+
 def _b64_or_none(data: bytes | None) -> str | None:
     return base64.b64encode(data).decode("ascii") if data is not None else None
+
+
+def _encode_reply(address: IPAddress, reply: RawReply) -> dict[str, str | None]:
+    return {
+        "address": str(address),
+        "banner": _b64_or_none(reply.banner),
+        "kexinit": _b64_or_none(reply.kexinit),
+        "hostkey": _b64_or_none(reply.host_key),
+    }
 
 
 def _remaining(deadline: float, reserve: float = 0.0) -> float:
@@ -744,24 +800,23 @@ def run(
     interface: lan.Link,
     targets: Sequence[IPAddress],
     *,
+    host: ipaddress.IPv4Address | None = None,
     timeout: float = 60.0,
 ) -> str:
-    """Probe ``targets`` for SSH banners, KEXINIT and host keys, read the
+    """Probe ``targets`` for SSH banners, KEXINIT and host keys, optionally
+    also probing the host via ``host`` (its Docker bridge gateway), read the
     neighbour table, and return all as JSON."""
     deadline = time.monotonic() + timeout
     probe_budget = min(_PROBE_WINDOW, _remaining(deadline, _NEIGH_RESERVE))
-    replies = query(interface, targets, timeout=probe_budget) if probe_budget > 0 else []
+    host_reply: RawReply | None = None
+    if host is not None and probe_budget > 0:
+        host_reply = query_host(host, timeout=min(HOST_TIMEOUT, probe_budget))
+    lan_budget = min(_PROBE_WINDOW, _remaining(deadline, _NEIGH_RESERVE))
+    replies = query(interface, targets, timeout=lan_budget) if lan_budget > 0 else []
     neigh_raw = neigh.run(interface.name, timeout=max(1.0, _remaining(deadline)))
-    payload = {
-        "replies": [
-            {
-                "address": str(address),
-                "banner": _b64_or_none(reply.banner),
-                "kexinit": _b64_or_none(reply.kexinit),
-                "hostkey": _b64_or_none(reply.host_key),
-            }
-            for address, reply in replies
-        ],
+    payload: dict[str, object] = {
+        "replies": [_encode_reply(address, reply) for address, reply in replies],
+        "host": _encode_reply(host, host_reply) if host is not None and host_reply is not None else None,
         "neighbours": json.loads(neigh_raw) if neigh_raw.strip() else [],
     }
     return json.dumps(payload, indent=2) + "\n"

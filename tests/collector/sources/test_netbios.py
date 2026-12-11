@@ -498,4 +498,102 @@ def test_run_skips_query_when_budget_exhausted(monkeypatch: pytest.MonkeyPatch) 
 
     raw = netbios.run(link, [ADDR4], timeout=5.0)
     assert queried == []
-    assert json.loads(raw) == {"responses": [], "neighbours": []}
+    assert json.loads(raw) == {"responses": [], "host": None, "neighbours": []}
+
+
+def test_parse_host_entry() -> None:
+    reply = _build_nbstat_response(
+        entries=[(b"THISHOST", 0x00, 0x0400), (b"WORKGROUP", 0x00, 0x8400)],
+        unit_id="02:42:c6:33:64:01",
+    )
+    raw = json.dumps(
+        {
+            "responses": [],
+            "host": {"address": "198.51.100.1", "packet": base64.b64encode(reply).decode("ascii")},
+            "neighbours": [],
+        }
+    )
+    assert netbios.parse(raw, SEEN) == []
+    [obs] = netbios.parse(raw, SEEN, host_mac="02:00:5e:00:00:01")
+    assert obs.mac == "02:00:5e:00:00:01"
+    assert obs.address is None
+    assert obs.facts == (("hostname", "THISHOST"), ("workgroup", "WORKGROUP"))
+
+
+def test_query_host_binds_unspecified_and_matches_trn_id(monkeypatch: pytest.MonkeyPatch) -> None:
+    host_ip = ipaddress.IPv4Address("198.51.100.1")
+    other_ip = ipaddress.IPv4Address("198.51.100.99")
+    bound_to: list[tuple[str, int]] = []
+    sent: list[tuple[bytes, tuple[str, int]]] = []
+    reply_queue: list[tuple[bytes, tuple[str, int]]] = []
+
+    class FakeSocket:
+        def __enter__(self) -> FakeSocket:
+            return self
+
+        def __exit__(self, *_args: object) -> None:
+            return None
+
+        def bind(self, addr: tuple[str, int]) -> None:
+            bound_to.append(addr)
+
+        def settimeout(self, _timeout: float) -> None:
+            return None
+
+        def setblocking(self, _flag: bool) -> None:
+            return None
+
+        def sendto(self, data: bytes, addr: tuple[str, int]) -> int:
+            sent.append((data, addr))
+            (trn_id,) = struct.unpack_from("!H", data, 0)
+            # Queue a stray sender, a wrong transaction ID, then the matching reply.
+            good = _build_nbstat_response(
+                entries=[(b"THISHOST", 0x00, 0x0400)],
+                trn_id=trn_id,
+            )
+            wrong_trn = _build_nbstat_response(
+                entries=[(b"WRONG", 0x00, 0x0400)],
+                trn_id=(trn_id + 1) & 0xFFFF,
+            )
+            reply_queue.extend(
+                [
+                    (good, (str(other_ip), netbios.NETBIOS_NS_PORT)),
+                    (wrong_trn, (str(host_ip), netbios.NETBIOS_NS_PORT)),
+                    (good, (str(host_ip), netbios.NETBIOS_NS_PORT)),
+                ]
+            )
+            return len(data)
+
+        def recvfrom(self, _size: int) -> tuple[bytes, tuple[str, int]]:
+            return reply_queue.pop(0)
+
+    class FakeSelector:
+        def __init__(self) -> None:
+            self._sock: FakeSocket | None = None
+
+        def __enter__(self) -> FakeSelector:
+            return self
+
+        def __exit__(self, *_args: object) -> None:
+            return None
+
+        def register(self, fileobj: FakeSocket, _events: int) -> None:
+            self._sock = fileobj
+
+        def select(self, timeout: float | None = None) -> list[tuple[object, int]]:
+            if not reply_queue or self._sock is None:
+                return []
+            key = type("Key", (), {"fileobj": self._sock})()
+            return [(key, 1)]
+
+    monkeypatch.setattr(socket, "socket", lambda *args, **kwargs: FakeSocket())
+    monkeypatch.setattr(selectors, "DefaultSelector", FakeSelector)
+
+    packet = netbios.query_host(host_ip, timeout=2.0)
+    assert bound_to == [("0.0.0.0", 0)]
+    assert len(sent) == 1
+    assert sent[0][1] == ("198.51.100.1", netbios.NETBIOS_NS_PORT)
+    assert packet is not None
+    parsed = netbios.parse_nbstat_response(packet, host_ip)
+    assert parsed is not None
+    assert netbios.response_facts(parsed) == (("hostname", "THISHOST"),)

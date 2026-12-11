@@ -9,6 +9,7 @@ from pytest_django.fixtures import Settings
 from netrecon.collector.ingest import (
     HOST_SOURCE,
     Observation,
+    host_primary_mac,
     ingest,
     recent_ipv4,
     recent_macs,
@@ -418,3 +419,8 @@ def test_sync_host_gathers_its_macs_onto_one_device() -> None:
     assert Device.objects.filter(pk=phone.device_id).exists()
     assert set(Event.objects.values_list("device_id", flat=True)) == {device.pk, phone.device_id}
     assert device.first_seen == T0
+
+
+def test_host_primary_mac() -> None:
+    assert host_primary_mac([]) is None
+    assert host_primary_mac(["02-00-5E-00-00-15", "02:00:5e:00:00:14"]) == "02:00:5e:00:00:14"

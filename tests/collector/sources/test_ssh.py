@@ -1,6 +1,7 @@
 import base64
 import hashlib
 import ipaddress
+import json
 import socket
 import struct
 import threading
@@ -525,3 +526,93 @@ def test_run_round_trip(monkeypatch: pytest.MonkeyPatch) -> None:
     assert by_mac["02:00:5e:00:00:28"]["banner"] == "SSH-2.0-OpenSSH_9.9"
     assert by_mac["02:00:5e:00:00:28"]["hostkey_ed25519"] == fingerprint(ED25519_BLOB)
     assert by_mac["02:00:5e:00:00:2a"] == {"banner": "SSH-1.5-Legacy"}
+
+
+def test_parse_host_entry_and_malformed(caplog: pytest.LogCaptureFixture) -> None:
+    kex = build_kexinit_payload()
+    payload = {
+        "replies": [],
+        "host": {
+            "address": "198.51.100.1",
+            "banner": base64.b64encode(b"SSH-2.0-OpenSSH_9.9\r\n").decode("ascii"),
+            "kexinit": base64.b64encode(kex).decode("ascii"),
+            "hostkey": base64.b64encode(ED25519_BLOB).decode("ascii"),
+        },
+        "neighbours": [],
+    }
+    raw = json.dumps(payload)
+    # Without host_mac, the host entry is ignored.
+    assert ssh.parse(raw, SEEN) == []
+
+    # With host_mac, one observation is emitted on host_mac with address=None.
+    [obs] = ssh.parse(raw, SEEN, host_mac="02:00:5e:00:00:01")
+    assert obs.mac == "02:00:5e:00:00:01"
+    assert obs.address is None
+    facts = dict(obs.facts)
+    assert facts["banner"] == "SSH-2.0-OpenSSH_9.9"
+    assert facts["hostkey_ed25519"] == fingerprint(ED25519_BLOB)
+    assert "hassh" in facts
+
+    # "host": null is fine.
+    assert (
+        ssh.parse(json.dumps({"replies": [], "host": None, "neighbours": []}), SEEN, host_mac="02:00:5e:00:00:01") == []
+    )
+
+    # Malformed host entry is skipped with a warning.
+    caplog.clear()
+    with caplog.at_level("WARNING"):
+        assert (
+            ssh.parse(
+                json.dumps({"replies": [], "host": {"address": "not-an-ip"}, "neighbours": []}),
+                SEEN,
+                host_mac="02:00:5e:00:00:01",
+            )
+            == []
+        )
+    assert "skipping malformed reply" in caplog.text
+
+
+def test_query_host_uses_no_source_bind(monkeypatch: pytest.MonkeyPatch) -> None:
+    captured: list[tuple[tuple[str, int], tuple[str, int] | None]] = []
+
+    def fake_create_connection(
+        address: tuple[str, int],
+        timeout: float | None = None,
+        source_address: tuple[str, int] | None = None,
+    ) -> socket.socket:
+        captured.append((address, source_address))
+        raise OSError("refused")
+
+    monkeypatch.setattr(socket, "create_connection", fake_create_connection)
+    assert ssh.query_host(ipaddress.IPv4Address("198.51.100.1"), timeout=1.0) is None
+    assert captured == [(("198.51.100.1", ssh.SSH_PORT), None)]
+
+
+def test_run_with_host_bypasses_lan_filter(monkeypatch: pytest.MonkeyPatch) -> None:
+    interface = link("192.0.2.248/24", name="eth1")
+    host_ip = ipaddress.IPv4Address("198.51.100.1")
+    kex = build_kexinit_payload()
+    probed_hosts: list[tuple[ipaddress.IPv4Address, ipaddress.IPv4Address | None]] = []
+
+    def fake_probe(
+        address: ipaddress.IPv4Address | ipaddress.IPv6Address,
+        deadline: float,
+        *,
+        source_v4: ipaddress.IPv4Address | None = None,
+        ifindex: int = 0,
+    ) -> ssh.RawReply | None:
+        if isinstance(address, ipaddress.IPv4Address):
+            probed_hosts.append((address, source_v4))
+        return ssh.RawReply(b"SSH-2.0-OpenSSH_9.9\r\n", kex, ED25519_BLOB)
+
+    monkeypatch.setattr(ssh, "probe", fake_probe)
+    monkeypatch.setattr(neigh, "run", lambda iface_name, *, timeout: "[]")
+
+    raw = ssh.run(interface, [], host=host_ip, timeout=30.0)
+    assert probed_hosts == [(host_ip, None)]
+    payload = json.loads(raw)
+    assert payload["host"]["address"] == "198.51.100.1"
+    [obs] = ssh.parse(raw, SEEN, host_mac="02:00:5e:00:00:01")
+    assert obs.mac == "02:00:5e:00:00:01"
+    assert obs.address is None
+    assert dict(obs.facts)["banner"] == "SSH-2.0-OpenSSH_9.9"

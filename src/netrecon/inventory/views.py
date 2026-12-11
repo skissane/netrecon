@@ -23,7 +23,7 @@ from django.utils import timezone
 from django.utils.cache import add_never_cache_headers, patch_vary_headers
 from django.views.decorators.http import require_POST
 
-from netrecon.collector import health
+from netrecon.collector import health, ingest
 from netrecon.collector.sources import nmap
 from netrecon.core.durations import format_duration
 from netrecon.inventory.addresses import Scope, address_scope, address_sort_key
@@ -788,18 +788,41 @@ def _scannable_targets(device: Device, *, sightings: Sequence[AddressSighting] |
     return [target for _ip, target in sorted(by_ip.items(), key=sort_key)]
 
 
+def _host_scan_target(device: Device) -> NmapTarget | None:
+    """The single bridge-scan target for the host device, or ``None`` if
+    ``NETRECON_HOST_MACS`` is unset or has no matching interface."""
+    primary_mac = ingest.host_primary_mac(settings.NETRECON_HOST_MACS)
+    if primary_mac is None:
+        return None
+    iface = (
+        device.interfaces.filter(mac=primary_mac).first()
+        or device.interfaces.filter(is_self=True).order_by("mac").first()
+    )
+    if iface is None:
+        return None
+    return NmapTarget(
+        address=nmap.HOST_TARGET,
+        interface_id=iface.pk,
+        interface_mac=iface.mac,
+        family=4,
+        scope_label="Docker bridge",
+        last_seen=iface.last_seen,
+    )
+
+
 @require_POST
 def request_device_scan(request: HttpRequest, device_id: int) -> HttpResponse:
-    """Queue an on-demand nmap scan for one of ``device``'s LAN addresses."""
+    """Queue an on-demand nmap scan for ``device`` (LAN IP, or bridge gateway for this machine)."""
     device = get_object_or_404(Device, pk=device_id)
-    if device.is_host():
-        messages.warning(request, "can't scan this machine")
-        return redirect(device.get_absolute_url())
     if not heartbeat_is_fresh():
         messages.warning(request, "collector down")
         return redirect(device.get_absolute_url())
 
-    targets = _scannable_targets(device)
+    if device.is_host():
+        host_target = _host_scan_target(device)
+        targets = [host_target] if host_target is not None else []
+    else:
+        targets = _scannable_targets(device)
     targets_by_address = {t.address: t for t in targets}
     raw_target = request.POST.get("target", "").strip()
     if not raw_target and len(targets) == 1:
@@ -816,12 +839,13 @@ def request_device_scan(request: HttpRequest, device_id: int) -> HttpResponse:
         messages.warning(request, f"unknown profile: {profile}")
         return redirect(device.get_absolute_url())
 
+    label = "this machine" if chosen.address == nmap.HOST_TARGET else chosen.address
     if ScanRequest.objects.filter(
         source=nmap.SOURCE,
         target=chosen.address,
         status__in=(ScanRequest.Status.PENDING, ScanRequest.Status.RUNNING),
     ).exists():
-        messages.info(request, f"already queued: nmap {chosen.address}")
+        messages.info(request, f"already queued: nmap {label}")
         return redirect(device.get_absolute_url())
 
     ScanRequest.objects.create(
@@ -834,7 +858,7 @@ def request_device_scan(request: HttpRequest, device_id: int) -> HttpResponse:
         requested_by=request.user.get_username(),
         created=timezone.now(),
     )
-    messages.success(request, f"queued nmap {chosen.address}")
+    messages.success(request, f"queued nmap {label}")
     return redirect(device.get_absolute_url())
 
 
@@ -848,7 +872,7 @@ def _nmap_request_rows(device: Device, now: datetime) -> tuple[tuple[NmapRequest
     rows = tuple(
         NmapRequestRow(
             id=req.pk,
-            target=req.target,
+            target="this machine" if req.target == nmap.HOST_TARGET else req.target,
             profile=req.profile,
             profile_label=str(req.get_profile_display()) if req.profile else str(ScanRequest.Profile.STANDARD.label),
             status=req.status,
@@ -1049,10 +1073,14 @@ def device_detail_page(request: HttpRequest, device_id: int) -> HttpResponse:
     )
 
     collector_alive = heartbeat_is_fresh(now)
-    nmap_targets = [] if is_host else _scannable_targets(device, sightings=None if truncated else raw_sightings)
+    if is_host:
+        host_target = _host_scan_target(device)
+        nmap_targets = [host_target] if host_target is not None else []
+    else:
+        nmap_targets = _scannable_targets(device, sightings=None if truncated else raw_sightings)
     nmap_profiles = [(choice.value, str(choice.label)) for choice in ScanRequest.Profile]
     nmap_requests, has_active_nmap_scan = _nmap_request_rows(device, now)
-    can_scan_device = not is_host and bool(nmap_targets) and collector_alive
+    can_scan_device = bool(nmap_targets) and collector_alive
 
     friendly = device.friendly_name.strip()
     if friendly:

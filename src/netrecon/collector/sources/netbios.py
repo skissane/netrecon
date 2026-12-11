@@ -8,7 +8,6 @@ responses, and records NetBIOS computer names (``hostname``) and workgroups
 
 import base64
 import binascii
-import contextlib
 import dataclasses
 import ipaddress
 import json
@@ -260,6 +259,21 @@ def observations(
     return result
 
 
+def host_observation(response: NetbiosResponse, host_mac: str, seen: datetime) -> Observation | None:
+    """One NetBIOS observation attributed directly to the host's primary MAC,
+    with no address sighting (the probe used the bridge gateway, not a LAN IP)."""
+    facts = response_facts(response)
+    if not facts:
+        return None
+    return Observation(
+        mac=host_mac,
+        source=SOURCE,
+        seen=seen,
+        address=None,
+        facts=facts,
+    )
+
+
 def _parse_ipv4(text: str) -> ipaddress.IPv4Address | None:
     try:
         address = ipaddress.ip_address(text.strip())
@@ -268,9 +282,37 @@ def _parse_ipv4(text: str) -> ipaddress.IPv4Address | None:
     return address if isinstance(address, ipaddress.IPv4Address) else None
 
 
-def parse(text: str, seen: datetime, known: Mapping[IPAddress, str] | None = None) -> list[Observation]:
+def _parse_response_entry(entry: object) -> NetbiosResponse | None:
+    if not isinstance(entry, dict):
+        logger.warning("Skipping malformed NetBIOS response %r: expected an object", entry)
+        return None
+    raw_address = entry.get("address")
+    raw_packet = entry.get("packet")
+    if not isinstance(raw_address, str) or not isinstance(raw_packet, str):
+        logger.warning("Skipping malformed NetBIOS response %r: wrong field types", entry)
+        return None
+    address = _parse_ipv4(raw_address)
+    if address is None:
+        logger.warning("Skipping unparseable NetBIOS responder address %r", raw_address)
+        return None
+    try:
+        packet_bytes = base64.b64decode(raw_packet, validate=True)
+    except binascii.Error, ValueError:
+        logger.warning("Skipping NetBIOS response from %s: invalid base64 packet", address)
+        return None
+    return parse_nbstat_response(packet_bytes, address)
+
+
+def parse(
+    text: str,
+    seen: datetime,
+    known: Mapping[IPAddress, str] | None = None,
+    *,
+    host_mac: str | None = None,
+) -> list[Observation]:
     """Parse ``run``'s JSON output into observations. ``known`` maps addresses
-    to MACs for those not in the neighbour table."""
+    to MACs for those not in the neighbour table; ``host_mac`` receives any
+    ``"host"`` probe reply without recording an address sighting."""
     if not text.strip():
         return []
     try:
@@ -292,29 +334,20 @@ def parse(text: str, seen: datetime, known: Mapping[IPAddress, str] | None = Non
 
     parsed_responses: list[NetbiosResponse] = []
     for entry in raw_responses:
-        if not isinstance(entry, dict):
-            logger.warning("Skipping malformed NetBIOS response %r: expected an object", entry)
-            continue
-        raw_address = entry.get("address")
-        raw_packet = entry.get("packet")
-        if not isinstance(raw_address, str) or not isinstance(raw_packet, str):
-            logger.warning("Skipping malformed NetBIOS response %r: wrong field types", entry)
-            continue
-        address = _parse_ipv4(raw_address)
-        if address is None:
-            logger.warning("Skipping unparseable NetBIOS responder address %r", raw_address)
-            continue
-        try:
-            packet_bytes = base64.b64decode(raw_packet, validate=True)
-        except binascii.Error, ValueError:
-            logger.warning("Skipping NetBIOS response from %s: invalid base64 packet", address)
-            continue
-        parsed_response = parse_nbstat_response(packet_bytes, address)
+        parsed_response = _parse_response_entry(entry)
         if parsed_response is not None:
             parsed_responses.append(parsed_response)
 
     neighbours = neigh.parse(json.dumps(raw_neighbours), seen)
-    return observations(parsed_responses, neighbours, seen, known)
+    result = observations(parsed_responses, neighbours, seen, known)
+    raw_host = payload.get("host")
+    if raw_host is not None and host_mac is not None:
+        host_response = _parse_response_entry(raw_host)
+        if host_response is not None:
+            obs = host_observation(host_response, host_mac, seen)
+            if obs is not None:
+                result.append(obs)
+    return result
 
 
 def _filter_targets(interface: lan.Link, targets: Sequence[ipaddress.IPv4Address]) -> list[ipaddress.IPv4Address]:
@@ -342,34 +375,20 @@ def _filter_targets(interface: lan.Link, targets: Sequence[ipaddress.IPv4Address
     return filtered
 
 
-def query(
-    interface: lan.Link,
+def _exchange(
+    sock: socket.socket,
     targets: Sequence[ipaddress.IPv4Address],
-    *,
-    timeout: float = _QUERY_WINDOW,
+    deadline: float,
 ) -> list[tuple[ipaddress.IPv4Address, bytes]]:
-    """Send NBSTAT queries to ``targets`` on ``interface`` over a plain IPv4
-    UDP socket and collect ``(sender_ip, packet_bytes)`` replies within
-    ``timeout`` seconds."""
-    ipv4 = next((addr.ip for addr in interface.addresses if isinstance(addr.ip, ipaddress.IPv4Address)), None)
-    if ipv4 is None:
-        return []
-    filtered = _filter_targets(interface, targets)
-    if not filtered:
-        return []
-
+    """Send NBSTAT queries to ``targets`` over ``sock`` and collect matching
+    ``(sender_ip, packet_bytes)`` replies until ``deadline``."""
     responses: list[tuple[ipaddress.IPv4Address, bytes]] = []
-    with contextlib.ExitStack() as stack:
-        selector = stack.enter_context(selectors.DefaultSelector())
-        sock = stack.enter_context(socket.socket(socket.AF_INET, socket.SOCK_DGRAM, socket.IPPROTO_UDP))
-        sock.bind((str(ipv4), 0))
-        deadline = time.monotonic() + timeout
-
+    with selectors.DefaultSelector() as selector:
         # Blocking sends, bounded by the deadline, so a full send buffer
         # delays queries rather than dropping them.
         base_trn_id = secrets.randbits(16)
         pending: dict[ipaddress.IPv4Address, int] = {}
-        for index, target in enumerate(filtered):
+        for index, target in enumerate(targets):
             remaining = deadline - time.monotonic()
             if remaining <= 0:
                 break
@@ -383,8 +402,8 @@ def query(
                 logger.debug("NetBIOS sendto %s failed: %s", target, error)
                 continue
             pending[target] = trn_id
-        if len(pending) < len(filtered):
-            logger.warning("NetBIOS: %d of %d queries not sent", len(filtered) - len(pending), len(filtered))
+        if len(pending) < len(targets):
+            logger.warning("NetBIOS: %d of %d queries not sent", len(targets) - len(pending), len(targets))
 
         if not pending:
             return responses
@@ -422,6 +441,38 @@ def query(
     return responses
 
 
+def query(
+    interface: lan.Link,
+    targets: Sequence[ipaddress.IPv4Address],
+    *,
+    timeout: float = _QUERY_WINDOW,
+) -> list[tuple[ipaddress.IPv4Address, bytes]]:
+    """Send NBSTAT queries to ``targets`` on ``interface`` over a plain IPv4
+    UDP socket and collect ``(sender_ip, packet_bytes)`` replies within
+    ``timeout`` seconds."""
+    ipv4 = next((addr.ip for addr in interface.addresses if isinstance(addr.ip, ipaddress.IPv4Address)), None)
+    if ipv4 is None:
+        return []
+    filtered = _filter_targets(interface, targets)
+    if not filtered:
+        return []
+
+    with socket.socket(socket.AF_INET, socket.SOCK_DGRAM, socket.IPPROTO_UDP) as sock:
+        sock.bind((str(ipv4), 0))
+        return _exchange(sock, filtered, time.monotonic() + timeout)
+
+
+def query_host(address: ipaddress.IPv4Address, *, timeout: float = _QUERY_WINDOW) -> bytes | None:
+    """Send one NBSTAT query to the host over the Docker bridge gateway
+    (binding to ``0.0.0.0``) and return the reply packet, or ``None``."""
+    if timeout <= 0:
+        return None
+    with socket.socket(socket.AF_INET, socket.SOCK_DGRAM, socket.IPPROTO_UDP) as sock:
+        sock.bind(("0.0.0.0", 0))
+        replies = _exchange(sock, [address], time.monotonic() + timeout)
+    return replies[0][1] if replies else None
+
+
 def _remaining(deadline: float, reserve: float = 0.0) -> float:
     return max(0.0, deadline - time.monotonic() - reserve)
 
@@ -430,22 +481,35 @@ def run(
     interface: lan.Link,
     targets: Sequence[ipaddress.IPv4Address],
     *,
+    host: ipaddress.IPv4Address | None = None,
     timeout: float = 30.0,
 ) -> str:
-    """Query ``targets`` on ``interface`` via NBSTAT within ``timeout``, read
-    the neighbour table, and return both as JSON."""
+    """Query ``targets`` on ``interface`` via NBSTAT within ``timeout``,
+    optionally also querying the host via ``host`` (its Docker bridge
+    gateway), read the neighbour table, and return all as JSON."""
     deadline = time.monotonic() + timeout
     query_budget = min(_QUERY_WINDOW, _remaining(deadline, _NEIGH_RESERVE))
     raw_responses = query(interface, targets, timeout=query_budget) if query_budget > 0 else []
 
+    host_packet: bytes | None = None
+    if host is not None:
+        host_budget = min(_QUERY_WINDOW, _remaining(deadline, _NEIGH_RESERVE))
+        if host_budget > 0:
+            host_packet = query_host(host, timeout=host_budget)
+
     neigh_timeout = max(1.0, _remaining(deadline))
     neigh_raw = neigh.run(interface.name, timeout=neigh_timeout)
     neighbours_data = json.loads(neigh_raw) if neigh_raw.strip() else []
-    payload = {
+    payload: dict[str, object] = {
         "responses": [
             {"address": str(address), "packet": base64.b64encode(packet).decode("ascii")}
             for address, packet in raw_responses
         ],
+        "host": (
+            {"address": str(host), "packet": base64.b64encode(host_packet).decode("ascii")}
+            if host is not None and host_packet is not None
+            else None
+        ),
         "neighbours": neighbours_data,
     }
     return json.dumps(payload, indent=2) + "\n"

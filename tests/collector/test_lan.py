@@ -1,12 +1,15 @@
 import ipaddress
+import json
 
 import pytest
 
 from netrecon.collector import lan
+from netrecon.collector.tools import ToolError
 from tests.fixtures import read_fixture
 
 SUBNET = ipaddress.ip_network("192.0.2.0/24")
 SUBNET6 = ipaddress.ip_network("2001:db8:0:1::/64")
+LAN_GATEWAY = ipaddress.ip_address("192.0.2.1")
 
 
 def test_parse_ip_addr() -> None:
@@ -43,3 +46,89 @@ def test_detect_lan_interface(monkeypatch: pytest.MonkeyPatch) -> None:
 
     monkeypatch.setattr(lan, "run_tool", fake_run_tool)
     assert lan.detect_lan_interface([SUBNET]).name == "eth1"
+
+
+def test_parse_host_gateway_happy_path() -> None:
+    links = lan.parse_ip_addr(read_fixture("ip_addr.json"))
+    lan_link = lan.find_lan_interface(links, [SUBNET, SUBNET6])
+    gateway = lan.parse_host_gateway(
+        read_fixture("ip_route_default_bridge.json"),
+        links,
+        lan_link,
+        [SUBNET, SUBNET6],
+        LAN_GATEWAY,
+    )
+    assert gateway == lan.HostGateway(interface="eth0", address=ipaddress.IPv4Address("198.51.100.1"))
+
+
+def test_parse_host_gateway_skips_lan_interface_default_route() -> None:
+    links = lan.parse_ip_addr(read_fixture("ip_addr.json"))
+    lan_link = lan.find_lan_interface(links, [SUBNET])
+    route_json = json.dumps([{"dst": "default", "gateway": "192.0.2.1", "dev": "eth1"}])
+    assert lan.parse_host_gateway(route_json, links, lan_link, [SUBNET], LAN_GATEWAY) is None
+
+
+def test_parse_host_gateway_rejects_gateway_in_lan_subnet_or_equal_to_lan_gateway() -> None:
+    links = lan.parse_ip_addr(read_fixture("ip_addr.json"))
+    lan_link = lan.find_lan_interface(links, [SUBNET])
+    # Gateway inside a configured LAN subnet (even on eth0) must be rejected.
+    route_json = read_fixture("ip_route_default_bridge.json")
+    assert (
+        lan.parse_host_gateway(
+            route_json,
+            links,
+            lan_link,
+            [SUBNET, ipaddress.ip_network("198.51.100.0/24")],
+            LAN_GATEWAY,
+        )
+        is None
+    )
+    # Gateway equal to NETRECON_LAN_GATEWAY must also be rejected.
+    assert (
+        lan.parse_host_gateway(
+            route_json,
+            links,
+            lan_link,
+            [SUBNET],
+            ipaddress.ip_address("198.51.100.1"),
+        )
+        is None
+    )
+
+
+def test_parse_host_gateway_rejects_off_link_ipv6_and_empty_routes() -> None:
+    links = lan.parse_ip_addr(read_fixture("ip_addr.json"))
+    lan_link = lan.find_lan_interface(links, [SUBNET])
+    # Gateway not on-link on eth0 (203.0.113.1 is outside 198.51.100.0/24).
+    off_link = json.dumps([{"dst": "default", "gateway": "203.0.113.1", "dev": "eth0"}])
+    assert lan.parse_host_gateway(off_link, links, lan_link, [SUBNET], LAN_GATEWAY) is None
+    # IPv6-only default route on eth0.
+    v6_only = json.dumps([{"dst": "default", "gateway": "fe80::1", "dev": "eth0"}])
+    assert lan.parse_host_gateway(v6_only, links, lan_link, [SUBNET], LAN_GATEWAY) is None
+    # Empty route list or blank output.
+    assert lan.parse_host_gateway("[]", links, lan_link, [SUBNET], LAN_GATEWAY) is None
+    assert lan.parse_host_gateway("", links, lan_link, [SUBNET], LAN_GATEWAY) is None
+
+
+def test_detect_host_gateway_and_tool_error(monkeypatch: pytest.MonkeyPatch) -> None:
+    links = lan.parse_ip_addr(read_fixture("ip_addr.json"))
+    lan_link = lan.find_lan_interface(links, [SUBNET])
+
+    def fake_run_tool(args: list[str], *, timeout: float) -> str:
+        if args == ["ip", "-j", "route", "show", "default"]:
+            return read_fixture("ip_route_default_bridge.json")
+        if args == ["ip", "-j", "addr", "show"]:
+            return read_fixture("ip_addr.json")
+        raise AssertionError(f"unexpected args: {args}")
+
+    monkeypatch.setattr(lan, "run_tool", fake_run_tool)
+    assert lan.detect_host_gateway(lan_link, [SUBNET, SUBNET6], LAN_GATEWAY) == lan.HostGateway(
+        interface="eth0", address=ipaddress.IPv4Address("198.51.100.1")
+    )
+
+    def failing_run_tool(args: list[str], *, timeout: float) -> str:
+        raise ToolError("ip failed")
+
+    monkeypatch.setattr(lan, "run_tool", failing_run_tool)
+    with pytest.raises(ToolError, match="ip failed"):
+        lan.detect_host_gateway(lan_link, [SUBNET], LAN_GATEWAY)

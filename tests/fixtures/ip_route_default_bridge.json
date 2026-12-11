@@ -1,0 +1,4 @@
+[
+  {"dst": "default", "gateway": "198.51.100.1", "dev": "eth0", "flags": []},
+  {"dst": "default", "gateway": "fe80::1", "dev": "eth1", "protocol": "ra", "metric": 1024, "flags": []}
+]

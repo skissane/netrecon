@@ -111,7 +111,14 @@ services:
     cap_add: [NET_RAW]
     command: ["python", "manage.py", "collector"]
     networks:
-      default: {}
+      # Unicast host probes (SSH, NetBIOS and on-demand nmap) reach this machine
+      # via the default bridge network's IPv4 gateway, with no extra capability.
+      # The host sees those probes from the bridge subnet rather than the LAN,
+      # so host firewall rules and ListenAddress settings apply to that subnet.
+      default:
+        # Keep the IPv4 default route on the bridge, not the macvlan, so the
+        # host's bridge gateway can be found (needs Docker Engine 28 or later).
+        gw_priority: 1
       lan:
         # Fixed, so the collector stays the same device when it's recreated
         # (Docker would pick a new MAC each time).
