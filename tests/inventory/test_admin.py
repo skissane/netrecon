@@ -1,5 +1,6 @@
 import ipaddress
 import json
+import re
 from datetime import timedelta
 
 import pytest
@@ -7,6 +8,7 @@ from django.contrib.admin.models import ADDITION, CHANGE, DELETION, LogEntry
 from django.contrib.auth.models import Permission, User
 from django.contrib.contenttypes.models import ContentType
 from django.contrib.messages import get_messages
+from django.core.files.uploadedfile import SimpleUploadedFile
 from django.db import connection
 from django.test import Client
 from django.test.utils import CaptureQueriesContext
@@ -15,6 +17,7 @@ from django.utils import timezone
 from pytest_django.fixtures import Settings
 
 from netrecon.inventory.activity_export import default_date_range
+from netrecon.inventory.activity_import import MAX_UPLOAD_BYTES
 from netrecon.inventory.admin import ActivityAdmin, DatalistTextInput
 from netrecon.inventory.models import (
     Activity,
@@ -1089,3 +1092,146 @@ def test_activity_export_permissions(client: Client) -> None:
     lines = download.getvalue().decode("utf-8").splitlines()
     assert len(lines) == 1
     assert json.loads(lines[0])["type"] == "header"
+
+
+def test_activity_upload_preview_apply_and_replay(admin_client: Client) -> None:
+    alice = make_owner("Alice", kind=Owner.Kind.PERSON)
+    bob = make_owner("Bob", kind=Owner.Kind.PERSON)
+    device = make_interface().device
+    device.friendly_name = "Living Room TV"
+    device.save()
+
+    to_update = make_activity(device, start=T0, end=T0 + timedelta(minutes=5), subject="YouTube")
+    unchanged = make_activity(
+        device,
+        start=T0 + timedelta(minutes=5),
+        end=T0 + timedelta(minutes=10),
+        attributed_to=alice,
+        attribution=Activity.Attribution.OWNER,
+        attributed_by=Activity.AttributedBy.AI,
+        attributed_at=T0,
+    )
+    human_row = make_activity(
+        device,
+        start=T0 + timedelta(minutes=10),
+        end=T0 + timedelta(minutes=15),
+        attributed_to=alice,
+        attribution=Activity.Attribution.OWNER,
+        attributed_by=Activity.AttributedBy.HUMAN,
+        attributed_at=T0,
+    )
+
+    changelist_url = reverse("admin:inventory_activity_changelist")
+    upload_url = reverse("admin:inventory_activity_upload")
+
+    changelist_html = admin_client.get(changelist_url).content.decode()
+    assert f'href="{upload_url}"' in changelist_html
+    assert "Upload JSONL" in changelist_html
+
+    get_resp = admin_client.get(upload_url)
+    assert get_resp.status_code == 200
+    assert "Upload attribution (JSONL)" in get_resp.content.decode()
+
+    jsonl = "\n".join(
+        [
+            json.dumps({"type": "header", "version": 1}),
+            json.dumps({"id": to_update.pk, "owner": bob.name, "note": "AI guess"}),
+            json.dumps({"id": unchanged.pk, "owner": alice.name, "by": "ai"}),
+            json.dumps({"id": human_row.pk, "owner": bob.name, "by": "ai"}),
+        ]
+    ).encode("utf-8")
+    upload_file = SimpleUploadedFile("attribution.jsonl", jsonl, content_type="application/x-ndjson")
+
+    preview_resp = admin_client.post(upload_url, {"file": upload_file})
+    assert preview_resp.status_code == 200
+    preview_html = preview_resp.content.decode()
+    assert "Preview" in preview_html
+    assert "Apply attribution" in preview_html
+    assert "Bob (AI)" in preview_html
+    # DB must not have changed during preview.
+    to_update.refresh_from_db()
+    assert to_update.attribution is None
+
+    token_match = re.search(r'name="token" value="([^"]+)"', preview_html)
+    assert token_match is not None
+    token = token_match.group(1)
+
+    apply_resp = admin_client.post(upload_url, {"apply": "1", "token": token})
+    assert apply_resp.status_code == 302
+    assert apply_resp["Location"] == changelist_url
+    assert [str(m) for m in get_messages(apply_resp.wsgi_request)] == ["updated 1, unchanged 1, skipped 1 human"]
+
+    to_update.refresh_from_db()
+    assert to_update.attributed_to == bob
+    assert to_update.attributed_by == Activity.AttributedBy.AI
+    assert to_update.attribution_note == {"reason": "AI guess"}
+    human_row.refresh_from_db()
+    assert human_row.attributed_to == alice
+    assert human_row.attributed_by == Activity.AttributedBy.HUMAN
+
+    # Replaying the same apply token is rejected without mutating anything.
+    replay_resp = admin_client.post(upload_url, {"apply": "1", "token": token})
+    assert replay_resp.status_code == 302
+    assert replay_resp["Location"] == upload_url
+    assert "expired" in " ".join(str(m) for m in get_messages(replay_resp.wsgi_request)).lower()
+
+
+def test_activity_upload_validation_and_errors(admin_client: Client) -> None:
+    upload_url = reverse("admin:inventory_activity_upload")
+    device = make_interface().device
+    activity = make_activity(device, start=T0, end=T0 + timedelta(minutes=5))
+
+    # Invalid UTF-8 rejected at form level.
+    bad_utf8 = SimpleUploadedFile("bad.jsonl", b"\xff\xfe", content_type="application/octet-stream")
+    resp = admin_client.post(upload_url, {"file": bad_utf8})
+    assert resp.status_code == 200
+    assert "not valid UTF-8" in resp.content.decode()
+
+    # Oversized file rejected at form level.
+    too_big = SimpleUploadedFile("big.jsonl", b"a" * (MAX_UPLOAD_BYTES + 1), content_type="application/x-ndjson")
+    big_resp = admin_client.post(upload_url, {"file": too_big})
+    assert big_resp.status_code == 200
+    assert "too large" in big_resp.content.decode()
+
+    # JSONL with errors renders error table and omits Apply button.
+    bad_jsonl = SimpleUploadedFile(
+        "errors.jsonl",
+        (json.dumps({"id": activity.pk, "owner": "Missing"}) + "\n").encode("utf-8"),
+        content_type="application/x-ndjson",
+    )
+    err_resp = admin_client.post(upload_url, {"file": bad_jsonl})
+    assert err_resp.status_code == 200
+    err_html = err_resp.content.decode()
+    assert "unknown owner" in err_html
+    assert "Apply attribution" not in err_html
+    activity.refresh_from_db()
+    assert activity.attribution is None
+
+
+def test_activity_upload_permissions(client: Client) -> None:
+    upload_url = reverse("admin:inventory_activity_upload")
+    changelist_url = reverse("admin:inventory_activity_changelist")
+
+    # Anonymous redirects to login.
+    anon = client.get(upload_url)
+    assert anon.status_code == 302
+    assert "/login/" in anon["Location"]
+
+    # Staff with view_activity only gets 403 and does not see Upload JSONL link.
+    staff = User.objects.create_user(username="upload_viewer", password="x", is_staff=True)
+    activity_ct = ContentType.objects.get_for_model(Activity)
+    staff.user_permissions.add(Permission.objects.get(content_type=activity_ct, codename="view_activity"))
+    client.force_login(staff)
+
+    changelist_html = client.get(changelist_url).content.decode()
+    assert "Upload JSONL" not in changelist_html
+    assert client.get(upload_url).status_code == 403
+    assert client.post(upload_url, {"apply": "1", "token": "x"}).status_code == 403
+
+    # Granting change_activity enables upload access and shows the changelist button.
+    staff.user_permissions.add(Permission.objects.get(content_type=activity_ct, codename="change_activity"))
+    staff = User.objects.get(pk=staff.pk)
+    client.force_login(staff)
+
+    assert "Upload JSONL" in client.get(changelist_url).content.decode()
+    assert client.get(upload_url).status_code == 200

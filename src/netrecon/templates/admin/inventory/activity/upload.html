@@ -1,0 +1,121 @@
+{% extends "admin/base_site.html" %}
+
+{% block breadcrumbs %}
+  <div class="breadcrumbs">
+    <a href="{% url 'admin:index' %}">Home</a>
+    › <a href="{% url 'admin:app_list' app_label=opts.app_label %}">{{ opts.app_config.verbose_name }}</a>
+    › <a href="{% url 'admin:inventory_activity_changelist' %}">{{ opts.verbose_name_plural|capfirst }}</a>
+    › Upload JSONL
+  </div>
+{% endblock breadcrumbs %}
+{% block content %}
+  <div id="content-main">
+    <p>
+      JSONL: <code>id</code>, <code>owner</code> or <code>unknown</code>, optional <code>by</code> (<code>ai</code> default, <code>human</code>), optional <code>note</code>. Edited exports accepted.
+    </p>
+    {% if form.errors %}<p class="errornote">Correct the errors below.</p>{% endif %}
+    {{ form.non_field_errors }}
+    <form method="post" enctype="multipart/form-data">
+      {% csrf_token %}
+      <fieldset class="module aligned">
+        <div class="form-row">
+          {{ form.file.errors }}
+          <label for="{{ form.file.id_for_label }}">{{ form.file.label }}:</label>
+          {{ form.file }}
+        </div>
+      </fieldset>
+      <div class="submit-row">
+        <input type="submit" value="Preview" class="default">
+        <a href="{% url 'admin:inventory_activity_changelist' %}"
+           class="button cancel-link">Cancel</a>
+      </div>
+    </form>
+    {% if plan %}
+      <h2>Preview</h2>
+      <table>
+        <thead>
+          <tr>
+            <th scope="col">Updated</th>
+            <th scope="col">Unchanged</th>
+            <th scope="col">Skipped (human)</th>
+            <th scope="col">Errors</th>
+          </tr>
+        </thead>
+        <tbody>
+          <tr>
+            <td>{{ plan.updated_count }}</td>
+            <td>{{ plan.unchanged }}</td>
+            <td>{{ plan.skipped_human }}</td>
+            <td>{{ plan.error_count }}</td>
+          </tr>
+        </tbody>
+      </table>
+      {% if plan.errors %}
+        <p class="errornote">Fix errors to apply.</p>
+        <table>
+          <thead>
+            <tr>
+              <th scope="col">Line</th>
+              <th scope="col">Error</th>
+            </tr>
+          </thead>
+          <tbody>
+            {% for err in preview_errors %}
+              <tr>
+                <td>{{ err.line_number }}</td>
+                <td>{{ err.message }}</td>
+              </tr>
+            {% endfor %}
+          </tbody>
+        </table>
+        {% if remaining_errors %}<p>… and {{ remaining_errors }} more.</p>{% endif %}
+      {% elif plan.updates %}
+        <table>
+          <thead>
+            <tr>
+              <th scope="col">Line</th>
+              <th scope="col">Start</th>
+              <th scope="col">Device</th>
+              <th scope="col">Subject</th>
+              <th scope="col">Current attribution</th>
+              <th scope="col">New attribution</th>
+            </tr>
+          </thead>
+          <tbody>
+            {% for update in preview_updates %}
+              <tr>
+                <td>{{ update.line_number }}</td>
+                <td>{{ update.activity.start }}</td>
+                <td>{{ update.activity.device }}</td>
+                <td>{{ update.activity.subject }}</td>
+                <td>
+                  {% if update.activity.attribution == "owner" and update.activity.attributed_to %}
+                    {{ update.activity.attributed_to.name }} ({{ update.activity.get_attributed_by_display }})
+                  {% elif update.activity.attribution == "unknown" %}
+                    Unknown ({{ update.activity.get_attributed_by_display }})
+                  {% else %}
+                    —
+                  {% endif %}
+                </td>
+                <td>{{ update.target_display }}</td>
+              </tr>
+            {% endfor %}
+          </tbody>
+        </table>
+        {% if remaining_updates %}<p>… and {{ remaining_updates }} more.</p>{% endif %}
+        <form method="post">
+          {% csrf_token %}
+          <input type="hidden" name="apply" value="1">
+          <input type="hidden" name="token" value="{{ token }}">
+          <div class="submit-row">
+            <input type="submit" value="Apply attribution" class="default">
+            <a href="{% url 'admin:inventory_activity_changelist' %}"
+               class="button cancel-link">Cancel</a>
+          </div>
+        </form>
+      {% else %}
+        <p>No changes to apply.</p>
+      {% endif %}
+    {% endif %}
+  </div>
+{% endblock content %}

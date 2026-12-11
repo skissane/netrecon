@@ -4,5 +4,10 @@
   <li>
     <a href="{% url 'admin:inventory_activity_export' %}">Download JSONL</a>
   </li>
+  {% if can_upload_attribution %}
+    <li>
+      <a href="{% url 'admin:inventory_activity_upload' %}">Upload JSONL</a>
+    </li>
+  {% endif %}
   {{ block.super }}
 {% endblock object-tools-items %}
