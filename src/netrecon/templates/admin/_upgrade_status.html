@@ -63,6 +63,6 @@
       Log tail
       {% if snapshot.log_truncated %}(last lines){% endif %}
     </h3>
-    <pre id="upgrade-log" class="upgrade-log">{{ snapshot.log_tail|default:"No log output yet." }}</pre>
+    <pre id="upgrade-log" class="upgrade-log">{{ snapshot.log_tail|default:"no log output" }}</pre>
   </div>
 </section>

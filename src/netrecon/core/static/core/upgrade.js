@@ -1,7 +1,8 @@
 // Coordinates /healthz/ polling with htmx status polling on /admin/upgrade/.
 // Tracks "down for Ns" on 502/503/504 or dropped connections, fails after the
 // duration-derived threshold, requires both /healthz/ target SHA and host
-// status "ok" to complete, and reloads on CF Access or session expiry.
+// status "ok" to complete a watched run, and reloads on CF Access or session
+// expiry (401/403).
 (function () {
   "use strict";
 
@@ -32,6 +33,9 @@
     var recoveryTimer = null;
     var terminalFailed = false;
     var wasNearBottom = true;
+    // Only a run this page watched is checked against /healthz/; an old "ok"
+    // may predate a later upgrade from the command line.
+    var watched = false;
 
     function statusEl() {
       return document.getElementById("upgrade-status");
@@ -182,7 +186,11 @@
       var targetSha = (el.dataset.targetSha || "").trim().toLowerCase();
       var active = el.dataset.active === "1";
 
-      if (hostState === "ok") {
+      if (active) {
+        watched = true;
+      }
+
+      if (hostState === "ok" && watched) {
         fetchHealthz().then(function (res) {
           if (terminalFailed) {
             return;
@@ -252,7 +260,10 @@
         enterDown();
         return;
       }
-      location.reload();
+      // Keep polling rather than reload: a reload would hit the same error.
+      if (!terminalFailed) {
+        setUiState(statusEl() ? statusEl().dataset.state || "running" : "running", "status poll failed (HTTP " + status + ")");
+      }
     });
 
     live.addEventListener("htmx:sendError", function () {

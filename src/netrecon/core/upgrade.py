@@ -31,6 +31,8 @@ MAX_LOG_LINES = 200
 
 REQUEST_PICKUP_TIMEOUT = timedelta(seconds=60)
 REQUEST_MATCH_WINDOW = timedelta(minutes=15)
+# How long after a run finishes its target is checked against the running SHA.
+VERIFY_WINDOW = timedelta(minutes=15)
 
 DEFAULT_DOWN_TIMEOUT_SECONDS = 180
 MIN_DOWN_TIMEOUT_SECONDS = 120
@@ -311,7 +313,7 @@ def read_log_tail(
 
 
 def record_completed_run(status: HostUpgradeStatus | None) -> UpgradeRun | None:
-    """Persist a completed ``status.json`` run in ``UpgradeRun`` (idempotent on ``started_at``)."""
+    """Persist a completed ``status.json`` run in ``UpgradeRun`` once (keyed on ``started_at``)."""
     if (
         status is None
         or status.state not in (UpgradeRun.Status.OK, UpgradeRun.Status.FAILED)
@@ -321,7 +323,8 @@ def record_completed_run(status: HostUpgradeStatus | None) -> UpgradeRun | None:
     ):
         return None
     duration = (status.finished_at - status.started_at).total_seconds()
-    run, _ = UpgradeRun.objects.update_or_create(
+    # A finished run never changes, so polls only read once it is recorded.
+    run, _ = UpgradeRun.objects.get_or_create(
         started_at=status.started_at,
         defaults={
             "finished_at": status.finished_at,
@@ -364,6 +367,20 @@ def _request_matches_run(request_info: UpgradeRequestInfo | None, host_status: H
     return bool(
         host_status.from_sha and request_info.from_sha and same_commit(host_status.from_sha, request_info.from_sha)
     )
+
+
+def _finished_target(
+    host_status: HostUpgradeStatus, request_info: UpgradeRequestInfo | None, *, request_matches: bool
+) -> str:
+    """The commit a finished run went to: the host's checkout HEAD, else the request's target.
+
+    The request's target is the version check's latest master, which may be older than what the host pulled.
+    """
+    if host_status.to_sha:
+        return host_status.to_sha.lower()
+    if request_matches and request_info is not None:
+        return request_info.target_sha
+    return ""
 
 
 def build_snapshot(
@@ -420,35 +437,27 @@ def build_snapshot(
             summary = f"requested ({duration_label})"
     elif host_status is not None and host_status.state == "ok":
         from_sha = (host_status.from_sha or "").lower()
-        target_sha = (
-            (request_info.target_sha if request_matches and request_info and request_info.target_sha else "")
-            or (host_status.to_sha or "")
-        ).lower()
+        target_sha = _finished_target(host_status, request_info, request_matches=request_matches)
         started_at = host_status.started_at
         finished_at = host_status.finished_at
         exit_code = host_status.exit_code
         if started_at is not None and finished_at is not None:
             duration_label = format_duration(finished_at - started_at, whole_seconds=True)
-        if target_sha:
-            if running and same_commit(running, target_sha):
-                state = UpgradeState.OK
-                summary = f"ok ({version.short_sha(running)})"
-            elif running:
-                state = UpgradeState.FAILED
-                summary = f"status ok, still on {version.short_sha(running)}"
-            else:
-                state = UpgradeState.FAILED
-                summary = "status ok, unknown running sha"
+        # A later upgrade outside the web UI leaves status.json behind, so the
+        # running SHA only says something about a run that just finished.
+        just_finished = finished_at is not None and now - finished_at <= VERIFY_WINDOW
+        if just_finished and target_sha and not (running and same_commit(running, target_sha)):
+            state = UpgradeState.FAILED
+            summary = (
+                f"status ok, still on {version.short_sha(running)}" if running else "status ok, unknown running sha"
+            )
         else:
             state = UpgradeState.OK
-            summary = "ok"
+            summary = f"ok ({version.short_sha(target_sha)})" if target_sha else "ok"
     elif host_status is not None and host_status.state == "failed":
         state = UpgradeState.FAILED
         from_sha = (host_status.from_sha or "").lower()
-        target_sha = (
-            (request_info.target_sha if request_matches and request_info and request_info.target_sha else "")
-            or (host_status.to_sha or "")
-        ).lower()
+        target_sha = _finished_target(host_status, request_info, request_matches=request_matches)
         started_at = host_status.started_at
         finished_at = host_status.finished_at
         exit_code = host_status.exit_code

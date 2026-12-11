@@ -24,7 +24,6 @@ from django.views.decorators.http import require_POST
 from netrecon.collector import health, ingest
 from netrecon.collector.sources import nmap
 from netrecon.core.durations import format_duration
-from netrecon.core.htmx import htmx_admin_view as htmx_admin_view
 from netrecon.inventory.addresses import Scope, address_scope, address_sort_key
 from netrecon.inventory.models import (
     Activity,

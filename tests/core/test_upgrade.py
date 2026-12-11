@@ -225,6 +225,30 @@ def test_build_snapshot_state_machine() -> None:
     assert snap.state == UpgradeState.FAILED
     assert f"still on {SHA_OLD[:7]}" in snap.summary
 
+    # Long after the run, a different running SHA means a later upgrade, not a failure.
+    later = T0 + upgrade.VERIFY_WINDOW
+    snap = upgrade.build_snapshot(ok_status, None, running_sha=SHA_OLD, now=later)
+    assert snap.state == UpgradeState.OK
+    assert snap.summary == f"ok ({SHA_NEW[:7]})"
+
+    # The host's to_sha wins over an older target in the matching request.
+    sha_newer = "3333333333333333333333333333333333333333"
+    newer_status = HostUpgradeStatus(
+        state="ok",
+        from_sha=SHA_OLD,
+        to_sha=sha_newer,
+        started_at=T0 - timedelta(seconds=40),
+        finished_at=T0 - timedelta(seconds=5),
+        exit_code=0,
+        preflight=preflight_ok,
+    )
+    early_req = UpgradeRequestInfo(
+        requested_at=T0 - timedelta(seconds=45), from_sha=SHA_OLD, target_sha=SHA_NEW, requested_by="admin"
+    )
+    snap = upgrade.build_snapshot(newer_status, early_req, running_sha=sha_newer, now=T0)
+    assert snap.state == UpgradeState.OK
+    assert snap.target_sha == sha_newer
+
     # Failed in status.json
     failed_status = HostUpgradeStatus(
         state="failed",
