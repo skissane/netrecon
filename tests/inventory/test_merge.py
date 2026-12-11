@@ -7,18 +7,20 @@ from pytest_django.fixtures import Settings
 from netrecon.collector.ingest import Observation, ingest
 from netrecon.inventory.merge import can_split, merge_devices, order_devices_for_merge, split_interface, suggest_merges
 from netrecon.inventory.models import ActivityWatchTarget, Device, Event, Interface, ScanRequest
-from tests.inventory.factories import T0, make_activity, make_fact, make_interface, make_sighting
+from tests.inventory.factories import T0, make_activity, make_fact, make_interface, make_owner, make_sighting
 
 pytestmark = pytest.mark.django_db
 
 
 def test_merge_two_devices_moves_interfaces_events_and_keeps_target_metadata() -> None:
+    alex = make_owner("Alex")
+    someone_else = make_owner("Someone else")
     target_iface = make_interface(
         "02:00:5e:00:00:01", first_seen=T0 + timedelta(hours=2), last_seen=T0 + timedelta(hours=3)
     )
     target = target_iface.device
     target.friendly_name = "Phone"
-    target.owner = "Alex"
+    target.owner = alex
     target.category = "phone"
     target.notes = "Existing note."
     target.ignored = True
@@ -27,7 +29,7 @@ def test_merge_two_devices_moves_interfaces_events_and_keeps_target_metadata() -
     source_iface = make_interface("02:00:5e:00:00:02", first_seen=T0, last_seen=T0 + timedelta(hours=5))
     source = source_iface.device
     source.friendly_name = "Old Phone"
-    source.owner = "Someone else"
+    source.owner = someone_else
     source.category = "tablet"
     source.notes = "Source note."
     source.save()
@@ -50,7 +52,7 @@ def test_merge_two_devices_moves_interfaces_events_and_keeps_target_metadata() -
     assert not Device.objects.filter(pk=source_pk).exists()
     target.refresh_from_db()
     assert target.friendly_name == "Phone"
-    assert target.owner == "Alex"
+    assert target.owner == alex
     assert target.category == "phone"
     assert target.ignored is True
     assert target.first_seen == T0
@@ -140,9 +142,10 @@ def test_merge_validation_errors() -> None:
 
 
 def test_split_interface_creates_new_device_repoints_events_and_recomputes_timestamps() -> None:
+    alex = make_owner("Alex")
     device = Device.objects.create(
         friendly_name="Laptop",
-        owner="Alex",
+        owner=alex,
         category="computer",
         notes="Original note.",
         first_seen=T0,
@@ -182,6 +185,7 @@ def test_split_interface_creates_new_device_repoints_events_and_recomputes_times
     new_device = result.new_device
     new_device.refresh_from_db()
     assert new_device.friendly_name == ""
+    assert new_device.owner is None
     assert new_device.first_seen == T0 + timedelta(days=1)
     assert new_device.last_seen == T0 + timedelta(days=2)
     assert new_device.is_online(now=split_time)

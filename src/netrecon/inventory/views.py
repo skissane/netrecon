@@ -140,7 +140,7 @@ def _device_row(device: Device) -> DeviceRow:
         device_id=device.pk,
         name=name,
         is_unnamed=is_unnamed,
-        owner=device.owner.strip(),
+        owner=device.owner.name if device.owner is not None else "",
         category=device.category.strip(),
         macs=macs,
         vendors=vendors,
@@ -163,8 +163,10 @@ def online_device_rows(now: datetime, *, heartbeat_fresh: bool | None = None) ->
         Prefetch("address_sightings", queryset=recent_sightings, to_attr="recent_sightings"),
         Prefetch("facts", queryset=recent_facts, to_attr="recent_facts"),
     )
-    devices = Device.objects.filter(online_q, ignored=False).prefetch_related(
-        Prefetch("interfaces", queryset=interfaces)
+    devices = (
+        Device.objects.filter(online_q, ignored=False)
+        .select_related("owner")
+        .prefetch_related(Prefetch("interfaces", queryset=interfaces))
     )
     rows = [_device_row(device) for device in devices]
     ignored_online_count = Device.objects.filter(online_q, ignored=True).count()
@@ -991,7 +993,7 @@ def group_facts_by_source(facts: Iterable[Fact]) -> list[FactSourceGroup]:
 
 def device_detail_page(request: HttpRequest, device_id: int) -> HttpResponse:
     now = timezone.now()
-    device = get_object_or_404(Device, pk=device_id)
+    device = get_object_or_404(Device.objects.select_related("owner"), pk=device_id)
     interfaces = list(Interface.objects.filter(device=device).order_by("-last_seen", "mac"))
     is_host = device.is_host()
     interface_rows = tuple(

@@ -18,11 +18,12 @@ from netrecon.inventory.models import (
     Device,
     Event,
     Interface,
+    Owner,
     ScanRequest,
     ScanRun,
     SourceSchedule,
 )
-from tests.inventory.factories import T0, make_activity, make_fact, make_interface, make_sighting
+from tests.inventory.factories import T0, make_activity, make_fact, make_interface, make_owner, make_sighting
 
 pytestmark = pytest.mark.django_db
 
@@ -123,6 +124,7 @@ def test_device_filters_and_search(
 
 
 def test_device_list_editing(admin_client: Client, interface: Interface) -> None:
+    household = make_owner("Household", kind=Owner.Kind.HOUSEHOLD)
     device = interface.device
     response = admin_client.post(
         reverse("admin:inventory_device_changelist"),
@@ -131,26 +133,61 @@ def test_device_list_editing(admin_client: Client, interface: Interface) -> None
             "form-INITIAL_FORMS": "1",
             "form-0-id": str(device.pk),
             "form-0-friendly_name": "Printer",
-            "form-0-owner": "Household",
+            "form-0-owner": str(household.pk),
             "form-0-category": "infrastructure",
             "_save": "Save",
         },
     )
     assert response.status_code == 302
     device.refresh_from_db()
-    assert (device.friendly_name, device.owner, device.category) == ("Printer", "Household", "infrastructure")
+    assert (device.friendly_name, device.owner, device.category) == ("Printer", household, "infrastructure")
+
+    # Clearing owner sets it back to None.
+    clear_response = admin_client.post(
+        reverse("admin:inventory_device_changelist"),
+        {
+            "form-TOTAL_FORMS": "1",
+            "form-INITIAL_FORMS": "1",
+            "form-0-id": str(device.pk),
+            "form-0-friendly_name": "Printer",
+            "form-0-owner": "",
+            "form-0-category": "infrastructure",
+            "_save": "Save",
+        },
+    )
+    assert clear_response.status_code == 302
+    device.refresh_from_db()
+    assert device.owner is None
+
+
+def test_device_filter_and_search_by_owner(admin_client: Client, interface: Interface) -> None:
+    alice = make_owner("Alice")
+    other = make_interface("00:00:5e:00:00:02", first_seen=T0)
+    Device.objects.filter(pk=interface.device.pk).update(owner=alice)
+    changelist = reverse("admin:inventory_device_changelist")
+
+    by_owner = admin_client.get(changelist, {"owner__id__exact": str(alice.pk)})
+    assert [d.pk for d in by_owner.context["cl"].result_list] == [interface.device.pk]
+
+    unassigned = admin_client.get(changelist, {"owner__isnull": "True"})
+    assert [d.pk for d in unassigned.context["cl"].result_list] == [other.device.pk]
+
+    searched = admin_client.get(changelist, {"q": "Alice"})
+    assert [d.pk for d in searched.context["cl"].result_list] == [interface.device.pk]
 
 
 def test_device_page(admin_client: Client, interface: Interface) -> None:
-    Device.objects.filter(pk=interface.device.pk).update(owner="Household", category="tablet")
+    household = make_owner("Household", kind=Owner.Kind.HOUSEHOLD)
+    Device.objects.filter(pk=interface.device.pk).update(owner=household, category="tablet")
     content = admin_client.get(reverse("admin:inventory_device_change", args=[interface.device.pk])).content.decode()
     assert "printer.local" in content
     assert "2001:db8::99" in content
-    # Owner and category suggest the values in use, and the stock categories.
-    assert '<option value="Household">' in content
+    # Owner uses a select widget; category suggests values in use and stock categories.
+    assert '<select name="owner"' in content
+    assert f'<option value="{household.pk}" selected>Household</option>' in content
+    assert 'list="owner_suggestions"' not in content
     assert '<option value="tablet">' in content
     assert '<option value="phone">' in content
-    assert 'list="owner_suggestions"' in content
 
 
 def test_device_page_without_sightings(admin_client: Client) -> None:
@@ -160,12 +197,13 @@ def test_device_page_without_sightings(admin_client: Client) -> None:
 
 
 def test_device_edit(admin_client: Client, interface: Interface) -> None:
+    household = make_owner("Household", kind=Owner.Kind.HOUSEHOLD)
     device = interface.device
     response = admin_client.post(
         reverse("admin:inventory_device_change", args=[device.pk]),
         {
             "friendly_name": "Printer",
-            "owner": "Household",
+            "owner": str(household.pk),
             "category": "printer",
             "notes": "",
             "interfaces-TOTAL_FORMS": "1",
@@ -177,13 +215,14 @@ def test_device_edit(admin_client: Client, interface: Interface) -> None:
     assert response.status_code == 302
     device.refresh_from_db()
     assert device.friendly_name == "Printer"
+    assert device.owner == household
     assert device.last_seen == interface.last_seen
 
 
 def test_datalist_widget_escapes() -> None:
-    html = DatalistTextInput(['"><script>']).render("owner", "")
+    html = DatalistTextInput(['"><script>']).render("category", "")
     assert "<script>" not in html
-    assert '<datalist id="owner_suggestions">' in html
+    assert '<datalist id="category_suggestions">' in html
 
 
 def test_device_list_shows_friendly_name(admin_client: Client, interface: Interface) -> None:
@@ -209,9 +248,10 @@ def test_merge_action_requires_two_devices(admin_client: Client, interface: Inte
 
 
 def test_merge_flow_end_to_end(admin_client: Client) -> None:
+    alex = make_owner("Alex")
     iface_a = make_interface("02:00:5e:00:00:01", first_seen=T0, vendor="VendorA")
     iface_a.device.friendly_name = "Desktop"
-    iface_a.device.owner = "Alex"
+    iface_a.device.owner = alex
     iface_a.device.save()
     iface_b = make_interface("02:00:5e:00:00:02", first_seen=T0 + timedelta(hours=1), vendor="VendorB")
     source_pk = iface_b.device.pk
@@ -232,6 +272,8 @@ def test_merge_flow_end_to_end(admin_client: Client) -> None:
     assert confirm.status_code == 200
     body = confirm.content.decode()
     assert "Desktop" in body
+    assert "Alex" in body
+    assert "<td>None</td>" not in body
     assert "02:00:5e:00:00:01" in body
     assert "02:00:5e:00:00:02" in body
 
@@ -544,3 +586,78 @@ def test_activity_admin_shows_state_and_links(admin_client: Client) -> None:
     assert ids("state=PLAYING") == {playing.pk}
     assert ids("state=PAUSED") == {paused.pk}
     assert ids("state=afk") == {afk.pk}
+
+
+def test_owner_admin_crud_and_validation(admin_client: Client) -> None:
+    add_url = reverse("admin:inventory_owner_add")
+    changelist_url = reverse("admin:inventory_owner_changelist")
+
+    # Create a person, a household, and a room with usual_people.
+    assert (
+        admin_client.post(add_url, {"name": "  Alice  ", "kind": Owner.Kind.PERSON, "notes": "Early riser"}).status_code
+        == 302
+    )
+    assert (
+        admin_client.post(add_url, {"name": "Household", "kind": Owner.Kind.HOUSEHOLD, "notes": ""}).status_code == 302
+    )
+    alice = Owner.objects.get(name="Alice")
+    household = Owner.objects.get(name="Household")
+
+    # usual_people choices on the add form only include person owners.
+    add_page = admin_client.get(add_url)
+    assert add_page.status_code == 200
+    usual_qs = add_page.context["adminform"].form.fields["usual_people"].queryset
+    assert list(usual_qs) == [alice]
+
+    assert (
+        admin_client.post(
+            add_url,
+            {
+                "name": "Living Room",
+                "kind": Owner.Kind.ROOM,
+                "usual_people": [str(alice.pk)],
+                "notes": "Shared TV",
+            },
+        ).status_code
+        == 302
+    )
+    room = Owner.objects.get(name="Living Room")
+    assert list(room.usual_people.all()) == [alice]
+
+    # Setting usual_people on a non-room owner is rejected.
+    bad_person = admin_client.post(
+        add_url,
+        {"name": "Bob", "kind": Owner.Kind.PERSON, "usual_people": [str(alice.pk)], "notes": ""},
+    )
+    assert bad_person.status_code == 200
+    assert "Usual people can only be set on room owners." in bad_person.content.decode()
+    assert not Owner.objects.filter(name="Bob").exists()
+
+    bad_household = admin_client.post(
+        reverse("admin:inventory_owner_change", args=[household.pk]),
+        {"name": "Household", "kind": Owner.Kind.HOUSEHOLD, "usual_people": [str(alice.pk)], "notes": ""},
+    )
+    assert bad_household.status_code == 200
+    assert "Usual people can only be set on room owners." in bad_household.content.decode()
+
+    # Changing a person referenced by a room's usual_people to another kind is rejected.
+    bad_kind_change = admin_client.post(
+        reverse("admin:inventory_owner_change", args=[alice.pk]),
+        {"name": "Alice", "kind": Owner.Kind.ROOM, "notes": ""},
+    )
+    assert bad_kind_change.status_code == 200
+    assert "Remove this person from rooms" in bad_kind_change.content.decode()
+
+    # Blank/whitespace name is rejected.
+    blank_name = admin_client.post(add_url, {"name": "   ", "kind": Owner.Kind.PERSON, "notes": ""})
+    assert blank_name.status_code == 200
+    assert blank_name.context["adminform"].form.errors["name"]
+
+    # Changelist renders device counts and usual people.
+    Device.objects.create(owner=alice, first_seen=T0, last_seen=T0)
+    listing = admin_client.get(changelist_url).content.decode()
+    assert "Living Room" in listing
+    assert "Alice" in listing
+    assert "Household" in listing
+    assert admin_client.get(changelist_url, {"kind__exact": Owner.Kind.ROOM}).status_code == 200
+    assert admin_client.get(changelist_url, {"q": "Early riser"}).status_code == 200

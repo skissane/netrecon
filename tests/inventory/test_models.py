@@ -4,7 +4,8 @@ from datetime import UTC, datetime, timedelta
 import pytest
 from django.apps import apps
 from django.contrib.auth.models import User
-from django.db import IntegrityError
+from django.db import IntegrityError, connection, transaction
+from django.db.migrations.executor import MigrationExecutor
 from django.test import Client
 from django.urls import reverse
 from pytest_django.fixtures import Settings
@@ -18,6 +19,7 @@ from netrecon.inventory.models import (
     Event,
     Fact,
     Interface,
+    Owner,
     ScanRequest,
     ScanRun,
     SourceSchedule,
@@ -38,6 +40,7 @@ def interface() -> Interface:
 
 def test_str(interface: Interface) -> None:
     device = interface.device
+    assert str(Owner(name="Alice")) == "Alice"
     assert str(device) == f"Device {device.pk}"
     device.friendly_name = "Printer"
     assert str(device) == "Printer"
@@ -207,7 +210,78 @@ def test_heartbeat_is_a_single_row() -> None:
         CollectorHeartbeat.objects.create(pk=2, last_alive=T0)
 
 
+def test_owner_model_and_usual_people() -> None:
+    alice = Owner.objects.create(name="Alice")
+    assert alice.kind == Owner.Kind.PERSON
+    assert alice.notes == ""
+
+    with pytest.raises(IntegrityError), transaction.atomic():
+        Owner.objects.create(name="Alice")
+
+    bob = Owner.objects.create(name="Bob", kind=Owner.Kind.PERSON, notes="Works from home.")
+    living_room = Owner.objects.create(name="Living Room", kind=Owner.Kind.ROOM)
+    living_room.usual_people.set([alice, bob])
+
+    assert list(living_room.usual_people.all()) == [alice, bob]
+    assert list(alice.usual_rooms.all()) == [living_room]
+    assert list(alice.usual_people.all()) == []
+
+    device = Device.objects.create(owner=alice, first_seen=T0, last_seen=T0)
+    alice.delete()
+    device.refresh_from_db()
+    assert device.owner is None
+
+
+@pytest.mark.django_db(transaction=True)
+def test_migration_0013_owner() -> None:
+    executor = MigrationExecutor(connection)
+    before: list[tuple[str, str]] = [("inventory", "0012_upgraderun")]
+    after: list[tuple[str, str]] = [("inventory", "0013_owner")]
+
+    executor.migrate(before)
+    try:
+        old_apps = executor.loader.project_state(before).apps
+        OldDevice = old_apps.get_model("inventory", "Device")
+        blank = OldDevice.objects.create(owner="", first_seen=T0, last_seen=T0)
+        spaces = OldDevice.objects.create(owner="   ", first_seen=T0, last_seen=T0)
+        alice1 = OldDevice.objects.create(owner="Alice", first_seen=T0, last_seen=T0)
+        alice2 = OldDevice.objects.create(owner=" Alice ", first_seen=T0, last_seen=T0)
+        bob = OldDevice.objects.create(owner="Bob", first_seen=T0, last_seen=T0)
+
+        executor.loader.build_graph()
+        executor.migrate(after)
+
+        new_apps = executor.loader.project_state(after).apps
+        NewDevice = new_apps.get_model("inventory", "Device")
+        NewOwner = new_apps.get_model("inventory", "Owner")
+
+        owners = list(NewOwner.objects.order_by("name").values_list("name", "kind"))
+        assert owners == [("Alice", "person"), ("Bob", "person")]
+        alice_owner = NewOwner.objects.get(name="Alice")
+        bob_owner = NewOwner.objects.get(name="Bob")
+
+        assert NewDevice.objects.get(pk=blank.pk).owner_id is None
+        assert NewDevice.objects.get(pk=spaces.pk).owner_id is None
+        assert NewDevice.objects.get(pk=alice1.pk).owner_id == alice_owner.pk
+        assert NewDevice.objects.get(pk=alice2.pk).owner_id == alice_owner.pk
+        assert NewDevice.objects.get(pk=bob.pk).owner_id == bob_owner.pk
+
+        executor.loader.build_graph()
+        executor.migrate(before)
+        reverted_apps = executor.loader.project_state(before).apps
+        RevertedDevice = reverted_apps.get_model("inventory", "Device")
+        assert RevertedDevice.objects.get(pk=blank.pk).owner == ""
+        assert RevertedDevice.objects.get(pk=spaces.pk).owner == ""
+        assert RevertedDevice.objects.get(pk=alice1.pk).owner == "Alice"
+        assert RevertedDevice.objects.get(pk=alice2.pk).owner == "Alice"
+        assert RevertedDevice.objects.get(pk=bob.pk).owner == "Bob"
+    finally:
+        executor.loader.build_graph()
+        executor.migrate(after)
+
+
 def test_admin_pages(client: Client, interface: Interface) -> None:
+    owner = Owner.objects.create(name="Alice")
     AddressSighting.objects.create(
         interface=interface, family=4, address="192.0.2.20", scope="global", first_seen=T0, last_seen=T0
     )
@@ -223,12 +297,14 @@ def test_admin_pages(client: Client, interface: Interface) -> None:
         device=interface.device, source=Activity.Source.CAST, subject="YouTube", start=T0
     )
     client.force_login(User.objects.create_superuser(username="admin", password="x"))
+    device_change_url = reverse("admin:inventory_device_change", args=[interface.device.pk])
     urls = [
         reverse(f"admin:inventory_{name}_changelist")
-        for name in ("device", "interface", "scanrun", "scanrequest", "event", "activity")
+        for name in ("owner", "device", "interface", "scanrun", "scanrequest", "event", "activity")
     ]
     urls += [
-        reverse("admin:inventory_device_change", args=[interface.device.pk]),
+        reverse("admin:inventory_owner_change", args=[owner.pk]),
+        device_change_url,
         reverse("admin:inventory_interface_change", args=[interface.pk]),
         reverse("admin:inventory_scanrun_change", args=[scan.pk]),
         reverse("admin:inventory_scanrequest_change", args=[scan_request.pk]),
@@ -238,7 +314,7 @@ def test_admin_pages(client: Client, interface: Interface) -> None:
     ]
     for url in urls:
         assert client.get(url).status_code == 200, url
-    assert "02:00:5e:00:00:14" in client.get(urls[6]).content.decode()
+    assert "02:00:5e:00:00:14" in client.get(device_change_url).content.decode()
 
 
 def test_device_is_host_and_online_tracks_heartbeat(settings: Settings) -> None:

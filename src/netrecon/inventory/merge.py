@@ -285,7 +285,10 @@ def suggest_merges() -> list[MergeSuggestion]:
 
     all_device_ids = {pk for _label, ids in candidate_groups for pk in ids}
     devices_by_id = {
-        device.pk: device for device in Device.objects.filter(pk__in=all_device_ids).prefetch_related("interfaces")
+        device.pk: device
+        for device in Device.objects.filter(pk__in=all_device_ids)
+        .select_related("owner")
+        .prefetch_related("interfaces")
     }
 
     suggestions: list[MergeSuggestion] = []

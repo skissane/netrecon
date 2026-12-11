@@ -5,10 +5,14 @@ import ipaddress
 from datetime import UTC, datetime, timedelta
 
 from netrecon.inventory.addresses import address_scope, is_locally_administered
-from netrecon.inventory.models import Activity, AddressSighting, Device, Fact, Interface
+from netrecon.inventory.models import Activity, AddressSighting, Device, Fact, Interface, Owner
 
 # A fixed time, so tests don't depend on the clock unless they say so.
 T0 = datetime(2026, 1, 1, 12, 0, tzinfo=UTC)
+
+
+def make_owner(name: str = "Alice", *, kind: str = Owner.Kind.PERSON, notes: str = "") -> Owner:
+    return Owner.objects.create(name=name, kind=kind, notes=notes)
 
 
 def make_interface(

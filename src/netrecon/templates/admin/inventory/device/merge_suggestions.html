@@ -33,7 +33,7 @@
                   <td>
                     <a href="{{ row.device.get_absolute_url }}">{{ row.device }}</a>
                   </td>
-                  <td>{{ row.device.owner }}</td>
+                  <td>{{ row.device.owner|default:"" }}</td>
                   <td>{{ row.device.category }}</td>
                   <td>{{ row.macs|join:", " }}</td>
                   <td>{{ row.vendors|join:", " }}</td>

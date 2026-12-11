@@ -43,7 +43,7 @@
               <td>
                 <label for="id_target_{{ row.device.pk }}">{{ row.device }}</label>
               </td>
-              <td>{{ row.device.owner }}</td>
+              <td>{{ row.device.owner|default:"" }}</td>
               <td>{{ row.device.category }}</td>
               <td>{{ row.macs|join:", " }}</td>
               <td>{{ row.vendors|join:", " }}</td>
