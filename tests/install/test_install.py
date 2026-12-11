@@ -95,7 +95,7 @@ class FakeSystem(install.System):
                 if interface not in self.links:
                     raise install.InstallError(f'Device "{interface}" does not exist.')
                 return self.links[interface]
-            case ["git", "-C", _, "rev-parse", "HEAD"]:
+            case ["git", "-c", _, "-C", _, "rev-parse", "HEAD"]:
                 return COMMIT + "\n"
             case [_, script, "--init-status", "--upgrade-dir", _] if script.endswith("upgrade.py"):
                 return ""
@@ -1339,3 +1339,27 @@ def test_system_commands() -> None:
     with contextlib.redirect_stdout(stdout):
         system.say("hello")
     assert stdout.getvalue() == "hello\n"
+
+
+def test_head_commit_trusts_a_checkout_owned_by_another_user(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    # As root without sudo, git sees the checkout as someone else's; this makes git treat any repository that way.
+    env = {"GIT_CONFIG_GLOBAL": os.devnull, "GIT_CONFIG_NOSYSTEM": "1"}
+    subprocess.run(["git", "init", "-q", str(tmp_path)], check=True, env={**os.environ, **env})
+    subprocess.run(
+        ["git", "-C", str(tmp_path), "commit", "-q", "--allow-empty", "-m", "x"],
+        check=True,
+        env={
+            **os.environ,
+            **env,
+            "GIT_AUTHOR_NAME": "Test",
+            "GIT_AUTHOR_EMAIL": "test@example.com",
+            "GIT_COMMITTER_NAME": "Test",
+            "GIT_COMMITTER_EMAIL": "test@example.com",
+        },
+    )
+    for name, value in env.items():
+        monkeypatch.setenv(name, value)
+    monkeypatch.setenv("GIT_TEST_ASSUME_DIFFERENT_OWNER", "1")
+    with pytest.raises(install.InstallError, match="dubious ownership"):
+        install.System().run(["git", "-C", str(tmp_path), "rev-parse", "HEAD"])
+    assert re.fullmatch("[0-9a-f]{40}", install.head_commit(install.System(), tmp_path))
