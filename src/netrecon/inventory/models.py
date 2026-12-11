@@ -50,12 +50,46 @@ def online_devices_q(now: datetime | None = None, *, heartbeat_fresh: bool | Non
     return models.Q(last_seen__gte=since) & ~host_exists
 
 
+class Owner(models.Model):
+    """A person, room or household that owns devices and can be attributed activity."""
+
+    class Kind(models.TextChoices):
+        PERSON = "person", "Person"
+        ROOM = "room", "Room"
+        HOUSEHOLD = "household", "Household"
+
+    name = models.CharField(max_length=200, unique=True)
+    kind = models.CharField(max_length=20, choices=Kind, default=Kind.PERSON)
+    notes = models.TextField(blank=True)
+    usual_people = models.ManyToManyField(
+        "self",
+        symmetrical=False,
+        blank=True,
+        related_name="usual_rooms",
+        limit_choices_to={"kind": Kind.PERSON},
+        help_text="For rooms: people who usually use devices here.",
+    )
+
+    class Meta:
+        ordering = ["name"]
+
+    @override
+    def __str__(self) -> str:
+        return self.name
+
+
 class Device(models.Model):
     """One real-world thing, which may have several interfaces (or several
     randomised MACs, once they're merged)."""
 
     friendly_name = models.CharField(max_length=200, blank=True)
-    owner = models.CharField(max_length=200, blank=True)
+    owner = models.ForeignKey(
+        Owner,
+        on_delete=models.SET_NULL,
+        null=True,
+        blank=True,
+        related_name="devices",
+    )
     category = models.CharField(max_length=100, blank=True)
     notes = models.TextField(blank=True)
     ignored = models.BooleanField(default=False)

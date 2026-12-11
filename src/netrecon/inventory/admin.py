@@ -1,6 +1,6 @@
 """The admin for the inventory: the working UI (PLAN.md section 7).
 
-Devices and ActivityWatch targets are the things edited here. Interfaces, sightings, facts, scan runs,
+Owners, devices and ActivityWatch targets are the things edited here. Interfaces, sightings, facts, scan runs,
 events and the heartbeat are what the collector found, so they're read-only.
 """
 
@@ -43,6 +43,7 @@ from netrecon.inventory.models import (
     Event,
     Fact,
     Interface,
+    Owner,
     ScanRequest,
     ScanRun,
     SourceSchedule,
@@ -197,6 +198,58 @@ class InterfaceInline(admin.TabularInline[Interface, Device]):
         return format_html('<a href="{}">Split</a>', reverse("admin:inventory_device_split", args=[interface.pk]))
 
 
+class OwnerAdminForm(forms.ModelForm[Owner]):
+    class Meta:
+        model = Owner
+        fields = ("name", "kind", "usual_people", "notes")
+
+    def clean_name(self) -> str:
+        name: str = self.cleaned_data["name"].strip()
+        if not name:
+            raise forms.ValidationError("Name cannot be blank.")
+        return name
+
+    @override
+    def clean(self) -> dict[str, Any]:
+        cleaned = super().clean() or {}
+        kind = cleaned.get("kind")
+        usual_people = cleaned.get("usual_people")
+        if kind != Owner.Kind.ROOM and usual_people:
+            self.add_error("usual_people", "Usual people can only be set on room owners.")
+        if kind != Owner.Kind.PERSON and self.instance.pk and self.instance.usual_rooms.exists():
+            self.add_error("kind", "Remove this person from rooms' usual people before changing kind.")
+        return cleaned
+
+
+@admin.register(Owner)
+class OwnerAdmin(admin.ModelAdmin[Owner]):
+    form = OwnerAdminForm
+    list_display = ("name", "kind", "device_count", "usual_people_display")
+    list_filter = ("kind",)
+    search_fields = ("name", "notes")
+    fields = ("name", "kind", "usual_people", "notes")
+    filter_horizontal = ("usual_people",)
+
+    @override
+    def get_queryset(self, request: HttpRequest) -> QuerySet[Owner]:
+        return (
+            super()
+            .get_queryset(request)
+            .annotate(_device_count=Count("devices", distinct=True))
+            .prefetch_related("usual_people")
+        )
+
+    @admin.display(description="devices", ordering="_device_count")
+    def device_count(self, owner: Owner) -> int:
+        count: int | None = getattr(owner, "_device_count", None)
+        return owner.devices.count() if count is None else count
+
+    @admin.display(description="usual people")
+    def usual_people_display(self, owner: Owner) -> str:
+        names = [person.name for person in owner.usual_people.all()]
+        return ", ".join(names) if names else "—"
+
+
 @admin.register(Device)
 class DeviceAdmin(admin.ModelAdmin[Device]):
     actions = ("merge_devices_action",)
@@ -223,7 +276,7 @@ class DeviceAdmin(admin.ModelAdmin[Device]):
     )
     search_fields = (
         "friendly_name",
-        "owner",
+        "owner__name",
         "category",
         "notes",
         "interfaces__mac",
@@ -255,17 +308,39 @@ class DeviceAdmin(admin.ModelAdmin[Device]):
         interfaces = Interface.objects.prefetch_related(
             Prefetch("address_sightings", queryset=latest_sightings, to_attr="latest_sightings")
         )
-        queryset = super().get_queryset(request).prefetch_related(Prefetch("interfaces", queryset=interfaces))
+        queryset = (
+            super()
+            .get_queryset(request)
+            .select_related("owner")
+            .prefetch_related(Prefetch("interfaces", queryset=interfaces))
+        )
         if settings.NETRECON_HOST_MACS:
             queryset = queryset.annotate(_heartbeat_fresh=Value(heartbeat_is_fresh()))
         return queryset
+
+    @override
+    def get_changelist_form(self, request: HttpRequest, **kwargs: Any) -> type[forms.ModelForm[Device]]:
+        base = super().get_changelist_form(request, **kwargs)
+        owner_choices: list[Any] | None = None
+
+        class ChangelistForm(base):  # type: ignore[valid-type,misc]
+            """Shares one owner query between the rows' selects."""
+
+            def __init__(self, *args: Any, **form_kwargs: Any) -> None:
+                nonlocal owner_choices
+                super().__init__(*args, **form_kwargs)
+                field = self.fields["owner"]
+                if owner_choices is None:
+                    owner_choices = list(field.widget.choices)
+                field.widget.choices = owner_choices
+
+        return ChangelistForm
 
     @override
     def get_form(
         self, request: HttpRequest, obj: Device | None = None, change: bool = False, **kwargs: Any
     ) -> type[forms.ModelForm[Device]]:
         kwargs["widgets"] = {
-            "owner": DatalistTextInput(_values_in_use("owner")),
             "category": DatalistTextInput(_category_suggestions()),
         }
         return super().get_form(request, obj, change, **kwargs)
@@ -363,7 +438,9 @@ class DeviceAdmin(admin.ModelAdmin[Device]):
             raise PermissionDenied
         raw_ids = request.POST.get("device_ids", "") if request.method == "POST" else request.GET.get("ids", "")
         ids = _parse_device_ids(raw_ids)
-        devices = order_devices_for_merge(list(Device.objects.filter(pk__in=ids).prefetch_related("interfaces")))
+        devices = order_devices_for_merge(
+            list(Device.objects.filter(pk__in=ids).select_related("owner").prefetch_related("interfaces"))
+        )
         if len(devices) < 2:
             self.message_user(request, "Select at least two existing devices to merge.", level=messages.WARNING)
             return HttpResponseRedirect(reverse("admin:inventory_device_changelist"))

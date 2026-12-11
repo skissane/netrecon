@@ -32,7 +32,7 @@ from netrecon.inventory.views import (
     group_devices,
     group_facts_by_source,
 )
-from tests.inventory.factories import T0, make_activity, make_fact, make_interface, make_sighting
+from tests.inventory.factories import T0, make_activity, make_fact, make_interface, make_owner, make_sighting
 
 pytestmark = pytest.mark.django_db
 
@@ -181,14 +181,16 @@ def test_now_page_filters_online_ignored_and_old_sightings(admin_client: Client)
 
 def test_now_page_grouping_modes_and_fallback(admin_client: Client) -> None:
     now = timezone.now()
+    bob = make_owner("Bob")
+    alice = make_owner("Alice")
     unnamed = make_interface("02:00:5e:00:00:01", first_seen=now, last_seen=now)
-    Device.objects.filter(pk=unnamed.device.pk).update(owner="Bob", category="phone")
+    Device.objects.filter(pk=unnamed.device.pk).update(owner=bob, category="phone")
 
     named_a = make_interface("02:00:5e:00:00:02", first_seen=now, last_seen=now)
-    Device.objects.filter(pk=named_a.device.pk).update(friendly_name="Laptop", owner="Alice", category="computer")
+    Device.objects.filter(pk=named_a.device.pk).update(friendly_name="Laptop", owner=alice, category="computer")
 
     named_b = make_interface("02:00:5e:00:00:03", first_seen=now, last_seen=now)
-    Device.objects.filter(pk=named_b.device.pk).update(friendly_name="Hub", owner="", category="")
+    Device.objects.filter(pk=named_b.device.pk).update(friendly_name="Hub", owner=None, category="")
 
     # Default: group by owner.
     owner_content = admin_client.get("/admin/now/").content.decode()
@@ -257,7 +259,7 @@ def test_now_page_htmx_partial_response(admin_client: Client) -> None:
     CollectorHeartbeat.objects.create(pk=1, last_alive=now - timedelta(seconds=10))
     Event.objects.create(kind=Event.Kind.NEW_INTERFACE, created=now, acknowledged=False)
     iface = make_interface("02:00:5e:00:00:01", first_seen=now, last_seen=now)
-    Device.objects.filter(pk=iface.device.pk).update(friendly_name="Printer", owner="Alice")
+    Device.objects.filter(pk=iface.device.pk).update(friendly_name="Printer", owner=make_owner("Alice"))
 
     response = admin_client.get("/admin/now/", headers={"HX-Request": "true"})
     assert response.status_code == 200
@@ -287,7 +289,9 @@ def test_now_page_fallback_times_are_utc(admin_client: Client, settings: Setting
 def test_now_page_escapes_untrusted_text(admin_client: Client) -> None:
     now = timezone.now()
     iface = make_interface("02:00:5e:00:00:01", first_seen=now, last_seen=now)
-    Device.objects.filter(pk=iface.device.pk).update(friendly_name="<script>bad</script>", owner="<b>Owner</b>")
+    Device.objects.filter(pk=iface.device.pk).update(
+        friendly_name="<script>bad</script>", owner=make_owner("<b>Owner</b>")
+    )
     make_fact(iface, "mdns", "hostname", "<img src=x>.local", first_seen=now)
 
     for headers in ({}, {"HX-Request": "true"}):
@@ -301,9 +305,10 @@ def test_now_page_escapes_untrusted_text(admin_client: Client) -> None:
 def test_now_page_bounded_queries(admin_client: Client, django_assert_num_queries: DjangoAssertNumQueries) -> None:
     now = timezone.now()
     CollectorHeartbeat.objects.create(pk=1, last_alive=now)
+    owners = [make_owner(f"Owner {i}") for i in range(3)]
     for i in range(1, 11):
         iface = make_interface(f"02:00:5e:00:00:{i:02x}", first_seen=now, last_seen=now, vendor=f"Vendor {i}")
-        Device.objects.filter(pk=iface.device.pk).update(friendly_name=f"Device {i}", owner=f"Owner {i % 3}")
+        Device.objects.filter(pk=iface.device.pk).update(friendly_name=f"Device {i}", owner=owners[i % 3])
         make_sighting(iface, f"192.0.2.{i}", first_seen=now)
         make_sighting(iface, f"2001:db8::{i}", first_seen=now)
         make_fact(iface, "mdns", "hostname", f"host-{i}.local", first_seen=now)
@@ -604,7 +609,7 @@ def test_device_detail_full_rendering_and_merged_interfaces(admin_client: Client
     now = timezone.now()
     device = Device.objects.create(
         friendly_name="Workstation",
-        owner="Alice",
+        owner=make_owner("Alice"),
         category="computer",
         notes="Desk ethernet + Wi-Fi",
         first_seen=now - timedelta(days=2),
@@ -707,7 +712,7 @@ def test_device_detail_escapes_untrusted_text(admin_client: Client) -> None:
     iface = make_interface("00:00:5e:00:00:01", first_seen=T0, vendor="<script>v</script>")
     Device.objects.filter(pk=iface.device.pk).update(
         friendly_name="<script>name</script>",
-        owner="<b>owner</b>",
+        owner=make_owner("<b>owner</b>"),
         category="<i>cat</i>",
         notes="<img src=x>",
     )

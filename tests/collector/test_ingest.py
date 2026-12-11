@@ -16,7 +16,7 @@ from netrecon.collector.ingest import (
     recent_targets,
     sync_host,
 )
-from netrecon.inventory.models import AddressSighting, Device, Event, Fact, Interface
+from netrecon.inventory.models import AddressSighting, Device, Event, Fact, Interface, Owner
 from tests.fixtures import FIXTURES
 from tests.inventory.factories import make_interface
 
@@ -361,8 +361,9 @@ def test_sync_host_creates_and_updates_host_without_events(settings: Settings) -
     ]
 
     # User edits on the host device are preserved and sightings extend cleanly.
+    household = Owner.objects.create(name="Household", kind=Owner.Kind.HOUSEHOLD)
     device.friendly_name = "Home Server"
-    device.owner = "Household"
+    device.owner = household
     device.save()
     later = T0 + timedelta(minutes=1)
     updated = sync_host(["00:00:5e:12:34:56", MAC], [V4, V6], now=later, gap=GAP)
@@ -370,7 +371,7 @@ def test_sync_host_creates_and_updates_host_without_events(settings: Settings) -
     device.refresh_from_db()
     assert (device.friendly_name, device.owner, device.first_seen, device.last_seen) == (
         "Home Server",
-        "Household",
+        household,
         T0,
         later,
     )
