@@ -663,7 +663,16 @@ class CollectorHeartbeatAdmin(ReadOnlyAdmin[CollectorHeartbeat]):
 
 @admin.register(UpdateCheckState)
 class UpdateCheckStateAdmin(ReadOnlyAdmin[UpdateCheckState]):
-    list_display = ("status", "running_sha", "target_sha", "ahead_by", "image_available", "checked_at", "last_error")
+    list_display = (
+        "status",
+        "running_sha",
+        "target_sha",
+        "ahead_by",
+        "image_available",
+        "checked_at",
+        "attempted_at",
+        "last_error",
+    )
 
 
 @admin.register(CastStatus)

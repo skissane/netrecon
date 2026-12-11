@@ -293,42 +293,52 @@ def check_fingerbank(key_file: Path, now: datetime) -> Check:
     return Check(name, Status.OK, f"API key set; last lookup {_ago(state.last_lookup_at, now)} OK ({cached} cached)")
 
 
-def check_update(now: datetime) -> Check:
-    """Whether a newer published netrecon image is available on GitHub/GHCR."""
+def check_update(heartbeat: CollectorHeartbeat | None, now: datetime) -> Check:
+    """Whether a newer published netrecon image is available, and the check is running.
+
+    A failed check against GitHub or GHCR is shown but doesn't fail: only a
+    check that stopped running does."""
     name = "Version"
     current_sha = version.running_sha().strip().lower()
     if not current_sha:
-        return Check(name, Status.OK, "running SHA unknown")
+        return Check(name, Status.OK, "unknown commit")
     short = version.short_sha(current_sha)
-    state = UpdateCheckState.objects.filter(pk=1).first()
-    if state is None or state.checked_at is None or state.running_sha != current_sha:
-        return Check(name, Status.OK, f"{short} (not checked yet)")
-    ago = _ago(state.checked_at, now)
-    if (
-        state.status == UpdateCheckState.Status.UPDATE_AVAILABLE
-        and state.image_available
-        and state.ahead_by > 0
-        and state.target_sha
-        and state.target_sha != current_sha
-    ):
-        noun = "commit" if state.ahead_by == 1 else "commits"
-        target_short = version.short_sha(state.target_sha)
-        return Check(name, Status.OK, f"update available: {short} -> {target_short} ({state.ahead_by} {noun} ahead)")
-    if state.status == UpdateCheckState.Status.IMAGE_PENDING:
-        noun = "commit" if state.ahead_by == 1 else "commits"
-        return Check(name, Status.OK, f"{short} ({state.ahead_by} {noun} behind master; image not published yet)")
-    if state.status == UpdateCheckState.Status.UP_TO_DATE:
-        return Check(name, Status.OK, f"{short} (up to date; checked {ago})")
-    if state.status == UpdateCheckState.Status.DIVERGED:
-        return Check(name, Status.OK, f"{short} (not an ancestor of master; checked {ago})")
-    if state.status == UpdateCheckState.Status.RATE_LIMITED:
-        return Check(name, Status.OK, f"{short} (GitHub API rate limited)")
-    if state.status == UpdateCheckState.Status.ERROR:
-        detail = f"last check failed ({ago})"
-        if state.last_error:
-            detail = f"{detail}: {state.last_error}"
-        return Check(name, Status.FAILED, detail)
-    return Check(name, Status.OK, f"{short} (not checked yet)")
+    interval = settings.NETRECON_UPDATE_CHECK_INTERVAL
+    timeout = timedelta(seconds=runner.UPDATE_CHECK_TIMEOUT)
+    state = UpdateCheckState.objects.filter(pk=1, running_sha=current_sha).first()
+    if state is None or state.attempted_at is None:
+        started = heartbeat.started if heartbeat else None
+        if started is None or now < started + interval * Job.jitter + timeout + SLACK:
+            return Check(name, Status.PENDING, f"{short}; not checked yet")
+        return Check(name, Status.FAILED, f"{short}; no check since the collector started {_ago(started, now)}")
+
+    match state.status:
+        case UpdateCheckState.Status.UP_TO_DATE:
+            detail = f"{short} up to date"
+        case UpdateCheckState.Status.UPDATE_AVAILABLE:
+            detail = f"{short} -> {version.short_sha(state.target_sha)} available ({_commits(state.ahead_by)})"
+        case UpdateCheckState.Status.IMAGE_PENDING:
+            detail = f"{short}; {_commits(state.ahead_by)} behind, image not published"
+        case UpdateCheckState.Status.DIVERGED:
+            detail = f"{short} not on master"
+        case _:
+            detail = f"{short}; not checked yet"
+
+    rate_limited = state.rate_limited_until is not None and state.rate_limited_until > now
+    if rate_limited and state.rate_limited_until is not None:
+        detail = f"{detail}; rate limited for {_minutes(state.rate_limited_until - now)} min"
+    elif state.last_error:
+        detail = f"{detail}; check failed {_ago(state.attempted_at, now)}: {state.last_error}"
+    elif state.checked_at is not None:
+        detail = f"{detail}; checked {_ago(state.checked_at, now)}"
+
+    if not rate_limited and now - state.attempted_at > 2 * interval + timeout + SLACK:
+        return Check(name, Status.FAILED, f"{detail}; interval {format_duration(interval)}")
+    return Check(name, Status.OK, detail)
+
+
+def _commits(count: int) -> str:
+    return f"{count} commit" if count == 1 else f"{count} commits"
 
 
 def check_ssh_client_key(path: Path) -> Check:
@@ -455,7 +465,7 @@ def run_checks(now: datetime | None = None) -> list[Check]:
     source_checks = [check_source(source, heartbeat, now) for source in sources()]
     checks += source_checks
     checks.append(check_fingerbank(settings.NETRECON_FINGERBANK_API_KEY_FILE, now))
-    checks.append(check_update(now))
+    checks.append(check_update(heartbeat, now))
     targets = list(ActivityWatchTarget.objects.select_related("device").filter(enabled=True).order_by("pk"))
     if targets:
         checks.append(check_ssh_client_key(settings.NETRECON_SSH_CLIENT_KEY_FILE))

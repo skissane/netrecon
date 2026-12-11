@@ -37,13 +37,12 @@
       <section class="module">
         <h2>Update available</h2>
         <p>
-          Running <code title="{{ update_banner.running_sha }}">{{ update_banner.running_short }}</code>;
-          <code title="{{ update_banner.target_sha }}">{{ update_banner.target_short }}</code> is
-          {{ update_banner.ahead_by }} commit{{ update_banner.ahead_by|pluralize }} ahead on <code>master</code>
-          (checked {{ update_banner.checked_ago }}).
+          <code title="{{ update_banner.running_sha }}">{{ update_banner.running_short }}</code> -&gt;
+          <code title="{{ update_banner.target_sha }}">{{ update_banner.target_short }}</code>:
+          {{ update_banner.ahead_by }} commit{{ update_banner.ahead_by|pluralize }} (checked {{ update_banner.checked_ago }}).
           <a href="{{ update_banner.compare_url }}"
              target="_blank"
-             rel="noopener noreferrer">Compare changes on GitHub</a>
+             rel="noopener noreferrer">compare</a>
         </p>
       </section>
     {% endif %}

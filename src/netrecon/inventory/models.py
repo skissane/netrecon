@@ -388,15 +388,18 @@ class FingerbankState(models.Model):
 
 
 class UpdateCheckState(models.Model):
-    """A single row (pk 1) recording the latest GitHub/GHCR version check."""
+    """A single row (pk 1) recording the latest GitHub/GHCR version check.
+
+    ``status`` and the fields after it up to ``checked_at`` are the last good
+    result for ``running_sha``; ``last_error`` is set when the latest attempt
+    (``attempted_at``) failed.
+    """
 
     class Status(models.TextChoices):
         UP_TO_DATE = "up_to_date", "Up to date"
         UPDATE_AVAILABLE = "update_available", "Update available"
         IMAGE_PENDING = "image_pending", "Image pending"
-        DIVERGED = "diverged", "Diverged"
-        RATE_LIMITED = "rate_limited", "Rate limited"
-        ERROR = "error", "Error"
+        DIVERGED = "diverged", "Not on master"
 
     status = models.CharField(max_length=24, choices=Status, blank=True, default="")
     running_sha = models.CharField(max_length=40, blank=True, default="")
@@ -404,6 +407,7 @@ class UpdateCheckState(models.Model):
     ahead_by = models.PositiveIntegerField(default=0)
     image_available = models.BooleanField(default=False)
     checked_at = models.DateTimeField(null=True, blank=True)
+    attempted_at = models.DateTimeField(null=True, blank=True)
     rate_limited_until = models.DateTimeField(null=True, blank=True)
     last_error = models.TextField(blank=True, default="")
 

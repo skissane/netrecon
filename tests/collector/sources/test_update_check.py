@@ -16,7 +16,7 @@ from netrecon.collector.sources.update_check import (
     Outcome,
     ShaResponse,
 )
-from netrecon.inventory.models import ScanRun, UpdateCheckState
+from netrecon.inventory.models import Event, ScanRun, UpdateCheckState
 from tests.fixtures import read_fixture
 
 T0 = datetime(2026, 6, 1, 12, 0, tzinfo=UTC)
@@ -299,7 +299,9 @@ def test_run_ghcr_error_marks_failed() -> None:
     )
     assert not ok
     state = UpdateCheckState.objects.get(pk=1)
-    assert state.status == UpdateCheckState.Status.ERROR
+    assert state.status == ""
+    assert state.checked_at is None
+    assert state.attempted_at == T0
     assert state.image_available is False
     assert state.last_error == "GHCR manifest HTTP 503"
     run = ScanRun.objects.get(source=update_check.SOURCE)
@@ -349,7 +351,8 @@ def test_run_rate_limit_and_cooldown() -> None:
     )
     assert ok
     state = UpdateCheckState.objects.get(pk=1)
-    assert state.status == UpdateCheckState.Status.RATE_LIMITED
+    assert state.status == ""
+    assert state.last_error == "HTTP 403 rate limited"
     assert state.rate_limited_until == until
     assert ScanRun.objects.get(source=update_check.SOURCE).status == ScanRun.Status.OK
 
@@ -379,6 +382,62 @@ def test_run_github_error_marks_failed() -> None:
     )
     assert not ok
     state = UpdateCheckState.objects.get(pk=1)
-    assert state.status == UpdateCheckState.Status.ERROR
+    assert state.status == ""
     assert state.last_error == "timed out"
     assert ScanRun.objects.get(source=update_check.SOURCE).status == ScanRun.Status.FAILED
+    assert not Event.objects.exists()
+
+
+@pytest.mark.django_db
+def test_run_error_keeps_last_good_result() -> None:
+    def available(repo: str, base: str, head: str, /, *, timeout: float) -> CompareResponse:
+        return CompareResponse(Outcome.OK, result=CompareResult(status="ahead", ahead_by=4, behind_by=0))
+
+    assert update_check.run(
+        SHA_OLD,
+        repo="example/netrecon",
+        ghcr_repo="example/netrecon",
+        timeout=5.0,
+        fetch_master=lambda repo, *, timeout: ShaResponse(Outcome.OK, sha=SHA_NEW),
+        fetch_compare_fn=available,
+        check_ghcr=lambda ghcr_repo, target, *, timeout: GhcrResponse(Outcome.OK),
+        now=T0,
+    )
+    later = T0 + timedelta(hours=1)
+    assert not update_check.run(
+        SHA_OLD,
+        repo="example/netrecon",
+        ghcr_repo="example/netrecon",
+        timeout=5.0,
+        fetch_master=lambda repo, *, timeout: ShaResponse(Outcome.ERROR, error="timed out"),
+        now=later,
+    )
+    state = UpdateCheckState.objects.get(pk=1)
+    assert state.status == UpdateCheckState.Status.UPDATE_AVAILABLE
+    assert (state.target_sha, state.ahead_by, state.image_available) == (SHA_NEW, 4, True)
+    assert (state.checked_at, state.attempted_at, state.last_error) == (T0, later, "timed out")
+
+    # Success clears the error.
+    assert update_check.run(
+        SHA_OLD,
+        repo="example/netrecon",
+        ghcr_repo="example/netrecon",
+        timeout=5.0,
+        fetch_master=lambda repo, *, timeout: ShaResponse(Outcome.OK, sha=SHA_NEW),
+        fetch_compare_fn=available,
+        check_ghcr=lambda ghcr_repo, target, *, timeout: GhcrResponse(Outcome.OK),
+        now=later,
+    )
+    assert UpdateCheckState.objects.get(pk=1).last_error == ""
+
+    # A different running SHA doesn't keep the old result.
+    assert not update_check.run(
+        SHA_NEW,
+        repo="example/netrecon",
+        ghcr_repo="example/netrecon",
+        timeout=5.0,
+        fetch_master=lambda repo, *, timeout: ShaResponse(Outcome.ERROR, error="timed out"),
+        now=later,
+    )
+    state = UpdateCheckState.objects.get(pk=1)
+    assert (state.running_sha, state.status, state.target_sha, state.image_available) == (SHA_NEW, "", "", False)

@@ -6,25 +6,54 @@ from django.db import migrations, models
 class Migration(migrations.Migration):
 
     dependencies = [
-        ('inventory', '0010_caststatus_content_id'),
+        ("inventory", "0010_caststatus_content_id"),
     ]
 
     operations = [
         migrations.CreateModel(
-            name='UpdateCheckState',
+            name="UpdateCheckState",
             fields=[
-                ('id', models.BigAutoField(auto_created=True, primary_key=True, serialize=False, verbose_name='ID')),
-                ('status', models.CharField(blank=True, choices=[('up_to_date', 'Up to date'), ('update_available', 'Update available'), ('image_pending', 'Image pending'), ('diverged', 'Diverged'), ('rate_limited', 'Rate limited'), ('error', 'Error')], default='', max_length=24)),
-                ('running_sha', models.CharField(blank=True, default='', max_length=40)),
-                ('target_sha', models.CharField(blank=True, default='', max_length=40)),
-                ('ahead_by', models.PositiveIntegerField(default=0)),
-                ('image_available', models.BooleanField(default=False)),
-                ('checked_at', models.DateTimeField(blank=True, null=True)),
-                ('rate_limited_until', models.DateTimeField(blank=True, null=True)),
-                ('last_error', models.TextField(blank=True, default='')),
+                (
+                    "id",
+                    models.BigAutoField(
+                        auto_created=True,
+                        primary_key=True,
+                        serialize=False,
+                        verbose_name="ID",
+                    ),
+                ),
+                (
+                    "status",
+                    models.CharField(
+                        blank=True,
+                        choices=[
+                            ("up_to_date", "Up to date"),
+                            ("update_available", "Update available"),
+                            ("image_pending", "Image pending"),
+                            ("diverged", "Not on master"),
+                        ],
+                        default="",
+                        max_length=24,
+                    ),
+                ),
+                (
+                    "running_sha",
+                    models.CharField(blank=True, default="", max_length=40),
+                ),
+                ("target_sha", models.CharField(blank=True, default="", max_length=40)),
+                ("ahead_by", models.PositiveIntegerField(default=0)),
+                ("image_available", models.BooleanField(default=False)),
+                ("checked_at", models.DateTimeField(blank=True, null=True)),
+                ("attempted_at", models.DateTimeField(blank=True, null=True)),
+                ("rate_limited_until", models.DateTimeField(blank=True, null=True)),
+                ("last_error", models.TextField(blank=True, default="")),
             ],
             options={
-                'constraints': [models.CheckConstraint(condition=models.Q(('pk', 1)), name='single_update_check_state')],
+                "constraints": [
+                    models.CheckConstraint(
+                        condition=models.Q(("pk", 1)), name="single_update_check_state"
+                    )
+                ],
             },
         ),
     ]

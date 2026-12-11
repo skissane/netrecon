@@ -34,14 +34,13 @@ def update_banner(now: datetime) -> UpdateBanner | None:
     current_sha = version.running_sha().strip().lower()
     if not current_sha:
         return None
-    state = UpdateCheckState.objects.filter(pk=1).first()
-    if state is None or state.checked_at is None:
-        return None
+    state = UpdateCheckState.objects.filter(pk=1, running_sha=current_sha).first()
     if (
-        state.status != UpdateCheckState.Status.UPDATE_AVAILABLE
+        state is None
+        or state.checked_at is None
+        or state.status != UpdateCheckState.Status.UPDATE_AVAILABLE
         or not state.image_available
         or state.ahead_by <= 0
-        or state.running_sha != current_sha
         or not state.target_sha
         or state.target_sha == current_sha
     ):

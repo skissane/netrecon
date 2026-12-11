@@ -27,7 +27,6 @@ from typing import Protocol
 
 from django.utils import timezone
 
-from netrecon.collector import events
 from netrecon.core import version
 from netrecon.inventory.models import ScanRun, UpdateCheckState
 
@@ -418,36 +417,70 @@ def check_ghcr_image(
     return GhcrResponse(Outcome.ERROR, error=f"GHCR manifest HTTP {manifest_result.status}")
 
 
-def _save_state(
-    *,
-    status: UpdateCheckState.Status,
-    running_sha: str,
-    target_sha: str,
-    ahead_by: int,
-    image_available: bool,
-    checked_at: datetime,
-    rate_limited_until: datetime | None,
-    last_error: str,
-) -> None:
-    UpdateCheckState.objects.update_or_create(
-        pk=1,
-        defaults={
-            "status": status,
-            "running_sha": running_sha,
-            "target_sha": target_sha,
-            "ahead_by": ahead_by,
-            "image_available": image_available,
-            "checked_at": checked_at,
-            "rate_limited_until": rate_limited_until,
-            "last_error": last_error,
-        },
-    )
+@dataclasses.dataclass(frozen=True)
+class _Result:
+    """One check's outcome: a ``status`` on success, else an ``error`` (rate limited if ``rate_limited_until``)."""
+
+    status: UpdateCheckState.Status | None = None
+    target_sha: str = ""
+    ahead_by: int = 0
+    image_available: bool = False
+    error: str = ""
+    rate_limited_until: datetime | None = None
 
 
 def _same_commit(current_sha: str, target_sha: str) -> bool:
     if target_sha == current_sha:
         return True
     return len(current_sha) >= version.SHORT_SHA_LENGTH and target_sha.startswith(current_sha)
+
+
+def _check(
+    current_sha: str,
+    *,
+    repo: str,
+    ghcr_repo: str,
+    deadline: float,
+    fetch_master: MasterFetcher,
+    fetch_compare_fn: CompareFetcher,
+    check_ghcr: GhcrChecker,
+    now: datetime,
+) -> _Result:
+    master = fetch_master(repo, timeout=deadline - time.monotonic())
+    if master.outcome == Outcome.RATE_LIMITED:
+        return _Result(
+            error=master.error or "rate limited",
+            rate_limited_until=master.rate_limited_until or now + DEFAULT_RATE_LIMIT_COOLDOWN,
+        )
+    if master.outcome != Outcome.OK or not master.sha:
+        return _Result(error=master.error or "master: request failed")
+    if _same_commit(current_sha, master.sha):
+        return _Result(UpdateCheckState.Status.UP_TO_DATE, target_sha=master.sha)
+
+    compare = fetch_compare_fn(repo, current_sha, master.sha, timeout=deadline - time.monotonic())
+    if compare.outcome == Outcome.RATE_LIMITED:
+        return _Result(
+            error=compare.error or "rate limited",
+            rate_limited_until=compare.rate_limited_until or now + DEFAULT_RATE_LIMIT_COOLDOWN,
+        )
+    if compare.outcome == Outcome.NOT_FOUND:
+        return _Result(UpdateCheckState.Status.DIVERGED, target_sha=master.sha)
+    if compare.outcome != Outcome.OK or compare.result is None:
+        return _Result(error=compare.error or "compare: request failed")
+    if compare.result.status == "identical":
+        return _Result(UpdateCheckState.Status.UP_TO_DATE, target_sha=master.sha)
+    if compare.result.status != "ahead" or compare.result.ahead_by == 0:
+        return _Result(UpdateCheckState.Status.DIVERGED, target_sha=master.sha)
+
+    ahead_by = compare.result.ahead_by
+    ghcr = check_ghcr(ghcr_repo, master.sha, timeout=deadline - time.monotonic())
+    if ghcr.outcome == Outcome.OK:
+        return _Result(
+            UpdateCheckState.Status.UPDATE_AVAILABLE, target_sha=master.sha, ahead_by=ahead_by, image_available=True
+        )
+    if ghcr.outcome == Outcome.NOT_FOUND:
+        return _Result(UpdateCheckState.Status.IMAGE_PENDING, target_sha=master.sha, ahead_by=ahead_by)
+    return _Result(error=ghcr.error or "GHCR: request failed")
 
 
 def run(
@@ -463,8 +496,8 @@ def run(
 ) -> bool:
     """Compare ``running_sha`` with ``master`` on GitHub and verify GHCR image availability.
 
-    Returns ``True`` on success, no-op (unknown SHA), or rate-limit cooldown,
-    and ``False`` on network or HTTP errors.
+    A failed check keeps the last good result for the same running SHA, and
+    records the error beside it. Returns ``False`` only on a failed check.
     """
     current_sha = running_sha.strip().lower()
     if not current_sha:
@@ -474,190 +507,52 @@ def run(
     existing = UpdateCheckState.objects.filter(pk=1).first()
     if existing is not None and existing.rate_limited_until is not None and existing.rate_limited_until > started:
         return True
+    # A different running SHA starts afresh: the last result was for another commit.
+    state = existing if existing is not None and existing.running_sha == current_sha else None
+    if state is None:
+        state = UpdateCheckState(pk=1, running_sha=current_sha)
 
     deadline = time.monotonic() + timeout
     scan = ScanRun.objects.create(source=SOURCE, started=started)
-    failed = False
-    error_message = ""
-
     try:
-        master = fetch_master(repo, timeout=deadline - time.monotonic())
-        finished = now or timezone.now()
-
-        if master.outcome == Outcome.RATE_LIMITED:
-            _save_state(
-                status=UpdateCheckState.Status.RATE_LIMITED,
-                running_sha=current_sha,
-                target_sha=existing.target_sha if existing else "",
-                ahead_by=existing.ahead_by if existing else 0,
-                image_available=existing.image_available if existing else False,
-                checked_at=finished,
-                rate_limited_until=master.rate_limited_until or (finished + DEFAULT_RATE_LIMIT_COOLDOWN),
-                last_error=master.error,
-            )
-            logger.warning("GitHub API rate limited while checking for updates: %s", master.error)
-        elif master.outcome != Outcome.OK or not master.sha:
-            failed = True
-            error_message = master.error or "failed to fetch master SHA"
-            _save_state(
-                status=UpdateCheckState.Status.ERROR,
-                running_sha=current_sha,
-                target_sha="",
-                ahead_by=0,
-                image_available=False,
-                checked_at=finished,
-                rate_limited_until=None,
-                last_error=error_message,
-            )
-        elif _same_commit(current_sha, master.sha):
-            _save_state(
-                status=UpdateCheckState.Status.UP_TO_DATE,
-                running_sha=current_sha,
-                target_sha=master.sha,
-                ahead_by=0,
-                image_available=False,
-                checked_at=finished,
-                rate_limited_until=None,
-                last_error="",
-            )
-            logger.info("Version check: up to date (%s)", version.short_sha(current_sha))
-        else:
-            compare = fetch_compare_fn(repo, current_sha, master.sha, timeout=deadline - time.monotonic())
-            finished = now or timezone.now()
-
-            if compare.outcome == Outcome.RATE_LIMITED:
-                _save_state(
-                    status=UpdateCheckState.Status.RATE_LIMITED,
-                    running_sha=current_sha,
-                    target_sha=master.sha,
-                    ahead_by=existing.ahead_by if existing else 0,
-                    image_available=existing.image_available if existing else False,
-                    checked_at=finished,
-                    rate_limited_until=compare.rate_limited_until or (finished + DEFAULT_RATE_LIMIT_COOLDOWN),
-                    last_error=compare.error,
-                )
-                logger.warning("GitHub API rate limited while comparing commits: %s", compare.error)
-            elif compare.outcome == Outcome.NOT_FOUND:
-                _save_state(
-                    status=UpdateCheckState.Status.DIVERGED,
-                    running_sha=current_sha,
-                    target_sha=master.sha,
-                    ahead_by=0,
-                    image_available=False,
-                    checked_at=finished,
-                    rate_limited_until=None,
-                    last_error="",
-                )
-                logger.info("Version check: running commit %s not found on GitHub", version.short_sha(current_sha))
-            elif compare.outcome != Outcome.OK or compare.result is None:
-                failed = True
-                error_message = compare.error or "failed to compare commits"
-                _save_state(
-                    status=UpdateCheckState.Status.ERROR,
-                    running_sha=current_sha,
-                    target_sha=master.sha,
-                    ahead_by=0,
-                    image_available=False,
-                    checked_at=finished,
-                    rate_limited_until=None,
-                    last_error=error_message,
-                )
-            elif compare.result.status == "identical":
-                _save_state(
-                    status=UpdateCheckState.Status.UP_TO_DATE,
-                    running_sha=current_sha,
-                    target_sha=master.sha,
-                    ahead_by=0,
-                    image_available=False,
-                    checked_at=finished,
-                    rate_limited_until=None,
-                    last_error="",
-                )
-            elif compare.result.status != "ahead" or compare.result.ahead_by == 0:
-                _save_state(
-                    status=UpdateCheckState.Status.DIVERGED,
-                    running_sha=current_sha,
-                    target_sha=master.sha,
-                    ahead_by=0,
-                    image_available=False,
-                    checked_at=finished,
-                    rate_limited_until=None,
-                    last_error="",
-                )
-            else:
-                ghcr = check_ghcr(ghcr_repo, master.sha, timeout=deadline - time.monotonic())
-                finished = now or timezone.now()
-
-                if ghcr.outcome == Outcome.OK:
-                    _save_state(
-                        status=UpdateCheckState.Status.UPDATE_AVAILABLE,
-                        running_sha=current_sha,
-                        target_sha=master.sha,
-                        ahead_by=compare.result.ahead_by,
-                        image_available=True,
-                        checked_at=finished,
-                        rate_limited_until=None,
-                        last_error="",
-                    )
-                    logger.info(
-                        "Version check: update available %s -> %s (%d ahead)",
-                        version.short_sha(current_sha),
-                        version.short_sha(master.sha),
-                        compare.result.ahead_by,
-                    )
-                elif ghcr.outcome == Outcome.NOT_FOUND:
-                    _save_state(
-                        status=UpdateCheckState.Status.IMAGE_PENDING,
-                        running_sha=current_sha,
-                        target_sha=master.sha,
-                        ahead_by=compare.result.ahead_by,
-                        image_available=False,
-                        checked_at=finished,
-                        rate_limited_until=None,
-                        last_error="",
-                    )
-                    logger.info(
-                        "Version check: %s is %d ahead of %s, image not published yet",
-                        version.short_sha(master.sha),
-                        compare.result.ahead_by,
-                        version.short_sha(current_sha),
-                    )
-                else:
-                    failed = True
-                    error_message = ghcr.error or "GHCR check failed"
-                    _save_state(
-                        status=UpdateCheckState.Status.ERROR,
-                        running_sha=current_sha,
-                        target_sha=master.sha,
-                        ahead_by=compare.result.ahead_by,
-                        image_available=False,
-                        checked_at=finished,
-                        rate_limited_until=None,
-                        last_error=error_message,
-                    )
-    except Exception as error:
-        failed = True
-        error_message = str(error) or type(error).__name__
-        logger.warning("Source %s failed: %s", SOURCE, error_message)
-        _save_state(
-            status=UpdateCheckState.Status.ERROR,
-            running_sha=current_sha,
-            target_sha="",
-            ahead_by=0,
-            image_available=False,
-            checked_at=now or timezone.now(),
-            rate_limited_until=None,
-            last_error=error_message,
+        result = _check(
+            current_sha,
+            repo=repo,
+            ghcr_repo=ghcr_repo,
+            deadline=deadline,
+            fetch_master=fetch_master,
+            fetch_compare_fn=fetch_compare_fn,
+            check_ghcr=check_ghcr,
+            now=started,
         )
+    except Exception as error:
+        result = _Result(error=str(error) or type(error).__name__)
 
-    if failed:
-        scan.status = ScanRun.Status.FAILED
-        scan.error = error_message
-    else:
-        scan.status = ScanRun.Status.OK
-    scan.finished = now or timezone.now()
+    finished = now or timezone.now()
+    state.attempted_at = finished
+    state.last_error = result.error
+    state.rate_limited_until = result.rate_limited_until
+    if result.status is not None:
+        state.status = result.status
+        state.target_sha = result.target_sha
+        state.ahead_by = result.ahead_by
+        state.image_available = result.image_available
+        state.checked_at = finished
+    state.save()
+
+    failed = result.status is None and result.rate_limited_until is None
+    scan.status = ScanRun.Status.FAILED if failed else ScanRun.Status.OK
+    scan.error = result.error if failed else ""
+    scan.finished = finished
     scan.save()
-    if failed:
-        events.check_source_failures(SOURCE)
-        return False
-    return True
+
+    short = version.short_sha(current_sha)
+    if result.rate_limited_until is not None:
+        logger.warning("Source %s: rate limited: %s", SOURCE, result.error)
+    elif failed:
+        logger.warning("Source %s failed: %s", SOURCE, result.error)
+    elif result.status == UpdateCheckState.Status.UPDATE_AVAILABLE:
+        logger.info("Source %s: %s -> %s available", SOURCE, short, version.short_sha(result.target_sha))
+    else:
+        logger.info("Source %s: %s %s", SOURCE, short, result.status)
+    return not failed
