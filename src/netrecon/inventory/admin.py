@@ -15,6 +15,7 @@ from django.contrib.admin.helpers import ACTION_CHECKBOX_NAME
 from django.core.exceptions import PermissionDenied
 from django.db import transaction
 from django.db.models import Case, Count, DurationField, ExpressionWrapper, F, Model, Prefetch, QuerySet, Value, When
+from django.db.models.functions import Concat
 from django.forms.renderers import BaseRenderer
 from django.forms.widgets import TextInput
 from django.http import HttpRequest, HttpResponse, HttpResponseRedirect
@@ -826,23 +827,23 @@ class ActivityAttributionFilter(admin.SimpleListFilter):
 
 class AttributeActivitiesForm(forms.Form):
     target = forms.ChoiceField(label="Attribute to")
-    reason = forms.CharField(
-        required=False,
-        max_length=500,
-        label="Reason (optional)",
-        help_text="Stored in attribution note; leave blank to clear any previous note.",
-    )
+    reason = forms.CharField(required=False, max_length=500, help_text="Blank clears the note.")
 
     def __init__(self, *args: Any, owners: Sequence[Owner], **kwargs: Any) -> None:
         super().__init__(*args, **kwargs)
-        owner_choices = [(f"owner:{owner.pk}", f"{owner.name} ({owner.get_kind_display()})") for owner in owners]
+        self.owners = {str(owner.pk): owner for owner in owners}
         target_field = self.fields["target"]
         assert isinstance(target_field, forms.ChoiceField)
         target_field.choices = [
-            *owner_choices,
+            *((pk, f"{owner.name} ({owner.get_kind_display()})") for pk, owner in self.owners.items()),
             ("unknown", "Unknown"),
             ("clear", "Clear attribution"),
         ]
+
+    def clean_target(self) -> Owner | str:
+        """The chosen owner, or "unknown" or "clear"."""
+        value: str = self.cleaned_data["target"]
+        return self.owners.get(value, value)
 
 
 # Maximum number of selected activities shown in the attribution preview table.
@@ -873,16 +874,6 @@ class ActivityAdmin(ReadOnlyAdmin[Activity]):
     def has_attribute_permission(self, request: HttpRequest) -> bool:
         return request.user.has_perm("inventory.change_activity")
 
-    @override
-    def changelist_view(self, request: HttpRequest, extra_context: dict[str, Any] | None = None) -> HttpResponse:
-        if (
-            request.method == "POST"
-            and request.POST.get("action") == "attribute_activities_action"
-            and not self.has_attribute_permission(request)
-        ):
-            raise PermissionDenied
-        return super().changelist_view(request, extra_context=extra_context)
-
     @admin.display(description="device", ordering="device__friendly_name")
     def device_link(self, activity: Activity) -> str:
         return format_html('<a href="{}">{}</a>', activity.device.get_absolute_url(), activity.device)
@@ -895,7 +886,8 @@ class ActivityAdmin(ReadOnlyAdmin[Activity]):
     def detail_display(self, activity: Activity) -> str:
         return activity.detail()
 
-    @admin.display(description="attribution", ordering="attributed_to__name")
+    # Unattributed first, then owners by name, then unknown.
+    @admin.display(description="attribution", ordering=Concat("attribution", "attributed_to__name"))
     def attribution_display(self, activity: Activity) -> str:
         if activity.attribution is None:
             return "—"
@@ -912,66 +904,37 @@ class ActivityAdmin(ReadOnlyAdmin[Activity]):
 
     @admin.action(description="Attribute selected activities", permissions=["attribute"])
     def attribute_activities_action(self, request: HttpRequest, queryset: QuerySet[Activity]) -> HttpResponse | None:
-        if not self.has_attribute_permission(request):
-            raise PermissionDenied
-        eligible_owners = list(
-            Owner.objects.filter(kind__in=[Owner.Kind.PERSON, Owner.Kind.HOUSEHOLD]).order_by("name")
-        )
-        if "apply" in request.POST:
-            form = AttributeActivitiesForm(request.POST, owners=eligible_owners)
-            if form.is_valid():
-                target: str = form.cleaned_data["target"]
-                reason: str = form.cleaned_data["reason"].strip()
-                note: dict[str, Any] | None = {"reason": reason} if reason else None
-                now = timezone.now()
-                if target == "clear":
-                    with transaction.atomic():
-                        updated = queryset.update(
-                            attributed_to=None,
-                            attribution=None,
-                            attributed_by=None,
-                            attributed_at=None,
-                            attribution_note=None,
-                        )
-                    self.message_user(
-                        request, f"Cleared attribution on {updated} activity(ies).", level=messages.SUCCESS
-                    )
-                    return None
-                if target == "unknown":
-                    with transaction.atomic():
-                        updated = queryset.update(
-                            attributed_to=None,
-                            attribution=Activity.Attribution.UNKNOWN,
-                            attributed_by=Activity.AttributedBy.HUMAN,
-                            attributed_at=now,
-                            attribution_note=note,
-                        )
-                    self.message_user(request, f"Marked {updated} activity(ies) as unknown.", level=messages.SUCCESS)
-                    return None
-                if target.startswith("owner:"):
-                    raw_pk = target.removeprefix("owner:")
-                    owner = (
-                        Owner.objects.filter(pk=int(raw_pk), kind__in=[Owner.Kind.PERSON, Owner.Kind.HOUSEHOLD]).first()
-                        if raw_pk.isdigit()
-                        else None
-                    )
-                    if owner is None:
-                        form.add_error("target", "Choose an existing person or household owner.")
-                    else:
-                        with transaction.atomic():
-                            updated = queryset.update(
-                                attributed_to=owner,
-                                attribution=Activity.Attribution.OWNER,
-                                attributed_by=Activity.AttributedBy.HUMAN,
-                                attributed_at=now,
-                                attribution_note=note,
-                            )
-                        self.message_user(
-                            request, f"Attributed {updated} activity(ies) to {owner.name}.", level=messages.SUCCESS
-                        )
-                        return None
-        else:
-            form = AttributeActivitiesForm(owners=eligible_owners)
+        owners = Owner.objects.filter(kind__in=[Owner.Kind.PERSON, Owner.Kind.HOUSEHOLD]).order_by("name")
+        form = AttributeActivitiesForm(request.POST if "apply" in request.POST else None, owners=list(owners))
+        if form.is_valid():
+            target: Owner | str = form.cleaned_data["target"]
+            reason: str = form.cleaned_data["reason"].strip()
+            fields: dict[str, Any] = {
+                "attributed_to": None,
+                "attribution": None,
+                "attributed_by": None,
+                "attributed_at": None,
+                "attribution_note": None,
+            }
+            if target != "clear":
+                fields |= {
+                    "attribution": Activity.Attribution.UNKNOWN,
+                    "attributed_by": Activity.AttributedBy.HUMAN,
+                    "attributed_at": timezone.now(),
+                    "attribution_note": {"reason": reason} if reason else None,
+                }
+            if isinstance(target, Owner):
+                fields |= {"attributed_to": target, "attribution": Activity.Attribution.OWNER}
+            updated = queryset.update(**fields)
+            noun = "activity" if updated == 1 else "activities"
+            if isinstance(target, Owner):
+                message = f"attributed {updated} {noun} to {target.name}"
+            elif target == "unknown":
+                message = f"marked {updated} {noun} unknown"
+            else:
+                message = f"cleared attribution on {updated} {noun}"
+            self.message_user(request, message, level=messages.SUCCESS)
+            return None
 
         total_count = queryset.count()
         preview_activities = list(queryset.select_related("device", "attributed_to")[:_ATTRIBUTE_PREVIEW_LIMIT])

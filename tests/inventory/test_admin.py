@@ -5,6 +5,7 @@ import pytest
 from django.contrib.admin.models import ADDITION, CHANGE, DELETION, LogEntry
 from django.contrib.auth.models import Permission, User
 from django.contrib.contenttypes.models import ContentType
+from django.contrib.messages import get_messages
 from django.db import connection
 from django.test import Client
 from django.test.utils import CaptureQueriesContext
@@ -12,7 +13,7 @@ from django.urls import reverse
 from django.utils import timezone
 from pytest_django.fixtures import Settings
 
-from netrecon.inventory.admin import DatalistTextInput
+from netrecon.inventory.admin import ActivityAdmin, DatalistTextInput
 from netrecon.inventory.models import (
     Activity,
     ActivityWatchTarget,
@@ -750,6 +751,30 @@ def test_activity_admin_attribution_display_and_filters(admin_client: Client) ->
     assert ids({"q": "Alice"}) == {alice_human.pk}
 
 
+def test_activity_admin_orders_by_attribution(admin_client: Client) -> None:
+    device = make_interface().device
+    zoe = make_owner("Zoe")
+    alice = make_owner("Alice")
+
+    def attributed(minutes: int, owner: Owner | None) -> Activity:
+        return make_activity(
+            device,
+            start=T0 + timedelta(minutes=minutes),
+            attributed_to=owner,
+            attribution=Activity.Attribution.OWNER if owner else Activity.Attribution.UNKNOWN,
+            attributed_by=Activity.AttributedBy.HUMAN,
+            attributed_at=T0,
+        )
+
+    unknown = attributed(0, None)
+    to_zoe = attributed(1, zoe)
+    unattributed = make_activity(device, start=T0 + timedelta(minutes=2))
+    to_alice = attributed(3, alice)
+    column = ["action_checkbox", *ActivityAdmin.list_display].index("attribution_display")
+    resp = admin_client.get(reverse("admin:inventory_activity_changelist"), {"o": str(column)})
+    assert list(resp.context["cl"].result_list) == [unattributed, to_alice, to_zoe, unknown]
+
+
 def test_activity_admin_bulk_attribution_action(admin_client: Client) -> None:
     device = make_interface().device
     alice = make_owner("Alice", kind=Owner.Kind.PERSON)
@@ -794,11 +819,12 @@ def test_activity_admin_bulk_attribution_action(admin_client: Client) -> None:
             "action": "attribute_activities_action",
             "apply": "1",
             "_selected_action": [str(first.pk), str(second.pk)],
-            "target": f"owner:{alice.pk}",
+            "target": str(alice.pk),
             "reason": "  Watched together  ",
         },
     )
     assert apply_owner.status_code == 302
+    assert [str(m) for m in get_messages(apply_owner.wsgi_request)] == ["attributed 2 activities to Alice"]
     for row in (first, second):
         row.refresh_from_db()
         assert row.attribution == Activity.Attribution.OWNER
@@ -821,6 +847,7 @@ def test_activity_admin_bulk_attribution_action(admin_client: Client) -> None:
         },
     )
     assert apply_unknown.status_code == 302
+    assert "marked 1 activity unknown" in [str(m) for m in get_messages(apply_unknown.wsgi_request)]
     second.refresh_from_db()
     assert second.attribution == Activity.Attribution.UNKNOWN
     assert second.attributed_to is None
@@ -857,7 +884,7 @@ def test_activity_admin_bulk_attribution_action(admin_client: Client) -> None:
             "action": "attribute_activities_action",
             "apply": "1",
             "_selected_action": [str(first.pk)],
-            "target": f"owner:{living_room.pk}",
+            "target": str(living_room.pk),
             "reason": "",
         },
     )
@@ -887,11 +914,11 @@ def test_activity_admin_attribution_permissions(client: Client) -> None:
             "action": "attribute_activities_action",
             "apply": "1",
             "_selected_action": [str(activity.pk)],
-            "target": f"owner:{alice.pk}",
+            "target": str(alice.pk),
             "reason": "",
         },
     )
-    assert denied.status_code == 403
+    assert denied.status_code == 200
     activity.refresh_from_db()
     assert activity.attribution is None
 
@@ -906,7 +933,7 @@ def test_activity_admin_attribution_permissions(client: Client) -> None:
             "action": "attribute_activities_action",
             "apply": "1",
             "_selected_action": [str(activity.pk)],
-            "target": f"owner:{alice.pk}",
+            "target": str(alice.pk),
             "reason": "",
         },
     )

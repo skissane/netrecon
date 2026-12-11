@@ -606,20 +606,20 @@ class Activity(models.Model):
         if not any_set:
             return
         if self.attribution not in self.Attribution.values:
-            errors["attribution"] = "Attribution outcome must be set when attribution fields are populated."
+            errors["attribution"] = "required with attribution fields"
         if self.attributed_by not in self.AttributedBy.values:
-            errors["attributed_by"] = "Attribution method must be set when attribution is populated."
+            errors["attributed_by"] = "required with attribution fields"
         if self.attributed_at is None:
-            errors["attributed_at"] = "Attribution timestamp must be set when attribution is populated."
+            errors["attributed_at"] = "required with attribution fields"
         if self.attribution == self.Attribution.OWNER:
             if self.attributed_to_id is None:
-                errors["attributed_to"] = "An owner must be set when attribution is 'owner'."
+                errors["attributed_to"] = "required when attribution is owner"
         elif self.attribution == self.Attribution.UNKNOWN and self.attributed_to_id is not None:
-            errors["attributed_to"] = "Owner must be empty when attribution is 'unknown'."
+            errors["attributed_to"] = "must be empty when attribution is unknown"
         if self.attributed_to_id is not None:
             owner = self.attributed_to
             if owner is not None and owner.kind not in (Owner.Kind.PERSON, Owner.Kind.HOUSEHOLD):
-                errors["attributed_to"] = "Room owners cannot be attribution targets; choose a person or household."
+                errors["attributed_to"] = "must be a person or household"
         if errors:
             raise ValidationError(errors)
 
@@ -633,11 +633,9 @@ class Activity(models.Model):
     ) -> None:
         """Populate attribution fields for ``owner`` (or ``unknown`` when ``owner`` is ``None``)."""
         if by not in self.AttributedBy.values:
-            raise ValidationError({"attributed_by": f"Invalid attribution method: {by!r}."})
+            raise ValidationError({"attributed_by": f"invalid attribution method: {by!r}"})
         if owner is not None and owner.kind not in (Owner.Kind.PERSON, Owner.Kind.HOUSEHOLD):
-            raise ValidationError(
-                {"attributed_to": "Room owners cannot be attribution targets; choose a person or household."}
-            )
+            raise ValidationError({"attributed_to": "must be a person or household"})
         self.attributed_to = owner
         self.attribution = self.Attribution.OWNER if owner is not None else self.Attribution.UNKNOWN
         self.attributed_by = by
