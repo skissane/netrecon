@@ -273,7 +273,18 @@ def render_status(
 
 
 def init_status(system: System, repo_dir: Path, upgrade_dir: Path) -> int:
-    """Create or refresh ``status.json`` in ``upgrade_dir``, leaving a running upgrade untouched."""
+    """Create or refresh ``status.json`` in ``upgrade_dir``, leaving a running upgrade untouched.
+
+    A ``running`` status whose lock is free was left by an interrupted upgrade, so it becomes ``failed``.
+    """
+    with system.try_lock(upgrade_dir / LOCK_FILE) as acquired:
+        if not acquired:
+            return 0
+        _write_init_status(system, repo_dir, upgrade_dir)
+    return 0
+
+
+def _write_init_status(system: System, repo_dir: Path, upgrade_dir: Path) -> None:
     status_path = upgrade_dir / STATUS_FILE
     existing_text = system.read_text(status_path)
     existing: dict[str, Any] | None = None
@@ -284,12 +295,10 @@ def init_status(system: System, repo_dir: Path, upgrade_dir: Path) -> int:
             parsed = None
         if isinstance(parsed, dict):
             existing = parsed
-    if existing is not None and existing.get("state") == "running":
-        return 0
     preflight = check_preflight(system, repo_dir)
-    if existing is not None and existing.get("state") in NON_RUNNING_STATES:
+    if existing is not None and existing.get("state") in (*NON_RUNNING_STATES, "running"):
         text = render_status(
-            state=existing["state"],
+            state="failed" if existing["state"] == "running" else existing["state"],
             from_sha=existing.get("from_sha"),
             to_sha=existing.get("to_sha"),
             started_at=existing.get("started_at"),
@@ -308,7 +317,6 @@ def init_status(system: System, repo_dir: Path, upgrade_dir: Path) -> int:
             preflight=preflight,
         )
     system.write_file(status_path, text, 0o644)
-    return 0
 
 
 def run_service(system: System, repo_dir: Path, upgrade_dir: Path, upgrade_script: Path) -> int:
@@ -320,7 +328,7 @@ def run_service(system: System, repo_dir: Path, upgrade_dir: Path, upgrade_scrip
     log_path = upgrade_dir / LOG_FILE
     with system.try_lock(lock_path) as acquired:
         if not acquired:
-            system.say("netrecon-upgrade: another upgrade is already running; ignoring request")
+            system.say("netrecon-upgrade: upgrade already running; request ignored")
             return 0
         pre = check_preflight(system, repo_dir)
         from_sha = pre.head
@@ -390,14 +398,12 @@ def parse_args(argv: Sequence[str]) -> tuple[argparse.Namespace, list[str]]:
     parser.add_argument(
         "--upgrade-dir",
         type=Path,
-        default=DEFAULT_UPGRADE_DIR,
         help=f"directory for status.json, upgrade.log and .lock (default: {DEFAULT_UPGRADE_DIR})",
     )
     parser.add_argument(
         "--upgrade-script",
         type=Path,
-        default=DEFAULT_UPGRADE_SCRIPT,
-        help=f"path to the netrecon-upgrade wrapper (default: {DEFAULT_UPGRADE_SCRIPT})",
+        help=f"path to the netrecon-upgrade wrapper, with --service (default: {DEFAULT_UPGRADE_SCRIPT})",
     )
     return parser.parse_known_args(argv)
 
@@ -432,15 +438,19 @@ def main(
     args, rest = parse_args(sys.argv[1:] if argv is None else argv)
     host = system or System()
     repo = repo_dir or REPO_DIR
+    upgrade_dir = args.upgrade_dir or DEFAULT_UPGRADE_DIR
+    upgrade_script = args.upgrade_script or DEFAULT_UPGRADE_SCRIPT
     try:
         if args.init_status:
-            if args.dry_run or rest:
-                raise UpgradeError("--init-status does not accept extra arguments")
-            return init_status(host, repo, args.upgrade_dir)
+            if args.dry_run or rest or args.upgrade_script is not None:
+                raise UpgradeError("--init-status takes only --upgrade-dir")
+            return init_status(host, repo, upgrade_dir)
         if args.service:
             if args.dry_run or rest:
-                raise UpgradeError("--service does not accept extra arguments")
-            return run_service(host, repo, args.upgrade_dir, args.upgrade_script)
+                raise UpgradeError("--service takes only --upgrade-dir and --upgrade-script")
+            return run_service(host, repo, upgrade_dir, upgrade_script)
+        if args.upgrade_dir is not None or args.upgrade_script is not None:
+            raise UpgradeError("--upgrade-dir and --upgrade-script need --service or --init-status")
         return upgrade(args, rest, host, repo)
     except UpgradeError as error:
         print(f"netrecon-upgrade: error: {error}", file=sys.stderr)

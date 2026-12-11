@@ -536,6 +536,7 @@ After=docker.service network-online.target
 
 [Service]
 Type=oneshot
+TimeoutStartSec=30min
 ExecStart=/usr/bin/env python3 {runner} --service --upgrade-dir {dir_arg} --upgrade-script {script_arg}
 """
 

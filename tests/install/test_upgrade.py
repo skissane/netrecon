@@ -566,12 +566,22 @@ def test_init_status_creates_refreshes_and_preserves_running(tmp_path: Path) -> 
     assert refreshed["preflight"]["ok"] is False
     assert refreshed["preflight"]["dirty"] is True
 
-    # Existing running status -> untouched.
-    running_text = json.dumps({"state": "running", "from_sha": OLD_COMMIT})
+    # Running status with the lock held -> untouched.
+    running_text = json.dumps({"state": "running", "from_sha": OLD_COMMIT, "started_at": "2026-12-10T01:00:00+00:00"})
     status_path.write_text(running_text)
-    status, _, stderr = run_main(FakeSystem(), tmp_path, "--init-status", "--upgrade-dir", str(upgrade_dir))
+    status, _, stderr = run_main(FakeSystem(locked=True), tmp_path, "--init-status", "--upgrade-dir", str(upgrade_dir))
     assert (status, stderr) == (0, "")
     assert status_path.read_text() == running_text
+
+    # Running status with the lock free -> interrupted, so failed.
+    status, _, stderr = run_main(FakeSystem(), tmp_path, "--init-status", "--upgrade-dir", str(upgrade_dir))
+    assert (status, stderr) == (0, "")
+    interrupted = json.loads(status_path.read_text())
+    assert interrupted["state"] == "failed"
+    assert interrupted["from_sha"] == OLD_COMMIT
+    assert interrupted["started_at"] == "2026-12-10T01:00:00+00:00"
+    assert interrupted["finished_at"] is None
+    assert interrupted["exit_code"] is None
 
     # Corrupt JSON -> overwritten with fresh idle status.
     status_path.write_text("{not json")
@@ -701,10 +711,17 @@ def test_service_exception_still_writes_failed_status(tmp_path: Path) -> None:
     ("system", "args", "message"),
     [
         (FakeSystem(root=False), ["--service"], "must be run as root"),
-        (FakeSystem(), ["--service", "--build"], "--service does not accept extra arguments"),
-        (FakeSystem(), ["--service", "--dry-run"], "--service does not accept extra arguments"),
-        (FakeSystem(), ["--init-status", "--build"], "--init-status does not accept extra arguments"),
-        (FakeSystem(), ["--init-status", "--dry-run"], "--init-status does not accept extra arguments"),
+        (FakeSystem(), ["--service", "--build"], "--service takes only --upgrade-dir and --upgrade-script"),
+        (FakeSystem(), ["--service", "--dry-run"], "--service takes only --upgrade-dir and --upgrade-script"),
+        (FakeSystem(), ["--init-status", "--build"], "--init-status takes only --upgrade-dir"),
+        (FakeSystem(), ["--init-status", "--dry-run"], "--init-status takes only --upgrade-dir"),
+        (FakeSystem(), ["--init-status", "--upgrade-script", "/x"], "--init-status takes only --upgrade-dir"),
+        (FakeSystem(), ["--upgrade-dir", "/x"], "--upgrade-dir and --upgrade-script need --service or --init-status"),
+        (
+            FakeSystem(),
+            ["--upgrade-script", "/x"],
+            "--upgrade-dir and --upgrade-script need --service or --init-status",
+        ),
     ],
 )
 def test_service_and_init_status_argument_errors(

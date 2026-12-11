@@ -854,6 +854,7 @@ def test_render_upgrade_units() -> None:
         Path("/srv/netrecon"),
     )
     assert "Type=oneshot\n" in service_unit
+    assert "TimeoutStartSec=30min\n" in service_unit
     assert (
         "ExecStart=/usr/bin/env python3 /srv/netrecon/install/upgrade.py"
         " --service --upgrade-dir /var/opt/netrecon/upgrade"
