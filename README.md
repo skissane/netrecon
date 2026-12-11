@@ -65,6 +65,10 @@ The settings in `/etc/opt/netrecon/netrecon.env` are kept, except that the image
 To detect the network again and generate the collector's addresses afresh, add `--reconfigure`.
 If nothing has changed, the service is left running as it is.
 
+You can also trigger an upgrade without extra arguments by touching `/var/opt/netrecon/upgrade/request` (don't delete the file).
+`netrecon-upgrade.path` watches that file and starts `netrecon-upgrade.service`, which runs `netrecon-upgrade` followed by `install.py --check`, writes its status and preflight result to `/var/opt/netrecon/upgrade/status.json`, and streams its output to `/var/opt/netrecon/upgrade/upgrade.log`.
+Requests while an upgrade is already running are ignored.
+
 ## Rolling back an upgrade
 
 Before applying new migrations, `migrate` copies the database to `backups/pre-migrate-<UTC timestamp>-<commit>.sqlite3` in the data directory (`/var/opt/netrecon/db` on the host), keeping the five newest copies.
@@ -82,7 +86,7 @@ Setting `NETRECON_IMAGE` in `/etc/opt/netrecon/netrecon.env` back to the previou
 sudo ./install/install.py --uninstall
 ```
 
-This stops and removes the service, `/opt/netrecon` and `/usr/local/sbin/netrecon-upgrade`, but keeps the settings, the database and the images.
+This stops and removes the `netrecon` service, `netrecon-upgrade.path`, `netrecon-upgrade.service`, `/opt/netrecon` and `/usr/local/sbin/netrecon-upgrade`, but keeps the settings, the database and the images.
 `--uninstall --purge` deletes the settings and the database (`/etc/opt/netrecon` and `/var/opt/netrecon`) too, after asking.
 
 ## Desktop activity (ActivityWatch)
