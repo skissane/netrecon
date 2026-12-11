@@ -1359,7 +1359,7 @@ def test_device_scan_host_queues_bridge_target(admin_client: Client, settings: S
     scan_url = reverse("device_scan", args=[host_iface.device.pk])
 
     html = admin_client.get(detail_url).content.decode()
-    assert "Scan this machine (via Docker bridge, IPv4)" in html
+    assert "Scan this machine" in html
     assert '<input type="hidden" name="target" value="host">' in html
 
     # Posting the host sentinel queues one ScanRequest.

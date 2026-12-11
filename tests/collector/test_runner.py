@@ -1797,7 +1797,7 @@ def test_find_host_gateway_skips_when_unset_and_does_not_raise_collector_error(
     with caplog.at_level("WARNING"):
         assert runner.find_host_gateway(interface) is None
         assert runner.find_host_gateway(interface) is None
-    assert caplog.text.count("Could not detect host bridge gateway") == 1
+    assert caplog.text.count("host gateway:") == 1
     assert not Event.objects.exists()
 
 

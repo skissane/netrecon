@@ -109,8 +109,10 @@ REQUEST_POLL_INTERVAL = 2.0
 _collector_mac: str | None = None
 
 # Last outcome of find_host_gateway(), used to log changes without repeating
-# the same message on every SSH/NetBIOS run.
+# the same message on every SSH/NetBIOS run. The SSH, NetBIOS and nmap jobs
+# all call it, so the lock keeps one change from being logged twice.
 _last_host_gateway_state: tuple[str, object] | None = None
+_host_gateway_lock = threading.Lock()
 
 
 def sync_host_device(now: datetime | None = None) -> None:
@@ -145,13 +147,22 @@ def find_lan_interface() -> lan.Link | None:
     return link
 
 
+def _log_host_gateway(state: tuple[str, object], level: int, message: str, *args: object) -> None:
+    """Log ``message`` only when the host gateway's state has changed."""
+    global _last_host_gateway_state
+    with _host_gateway_lock:
+        if state == _last_host_gateway_state:
+            return
+        _last_host_gateway_state = state
+    logger.log(level, message, *args)
+
+
 def find_host_gateway(interface: lan.Link) -> lan.HostGateway | None:
     """The host's IPv4 bridge gateway, or ``None`` if unavailable or disabled.
 
     Best-effort: failures are logged on state change rather than raising a
     ``collector_error`` or failing the calling job.
     """
-    global _last_host_gateway_state
     if not settings.NETRECON_HOST_MACS:
         return None
     try:
@@ -161,21 +172,12 @@ def find_host_gateway(interface: lan.Link) -> lan.HostGateway | None:
             settings.NETRECON_LAN_GATEWAY,
         )
     except ToolError as e:
-        state: tuple[str, object] = ("error", str(e))
-        if state != _last_host_gateway_state:
-            logger.warning("Could not detect host bridge gateway: %s", e)
-            _last_host_gateway_state = state
+        _log_host_gateway(("error", str(e)), logging.WARNING, "host gateway: %s", e)
         return None
     if gateway is None:
-        state = ("none", None)
-        if state != _last_host_gateway_state:
-            logger.info("No non-LAN IPv4 default gateway found; skipping host bridge probes")
-            _last_host_gateway_state = state
+        _log_host_gateway(("none", None), logging.INFO, "no bridge gateway; host probes off")
         return None
-    state = ("ok", gateway)
-    if state != _last_host_gateway_state:
-        logger.info("Using %s via %s to probe this machine", gateway.address, gateway.interface)
-        _last_host_gateway_state = state
+    _log_host_gateway(("ok", gateway), logging.INFO, "host probes via %s on %s", gateway.address, gateway.interface)
     return gateway
 
 
