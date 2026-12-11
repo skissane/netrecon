@@ -1,0 +1,68 @@
+{% load tz %}
+
+<section id="upgrade-status"
+         class="module upgrade-status"
+         data-state="{{ snapshot.state }}"
+         data-host-state="{{ snapshot.host_state }}"
+         data-target-sha="{{ snapshot.target_sha }}"
+         data-running-sha="{{ snapshot.running_sha }}"
+         data-active="{% if snapshot.is_active %}1{% else %}0{% endif %}"
+         {% if snapshot.is_active %}hx-get="{% url 'upgrade_status' %}" hx-trigger="every {{ poll_interval_seconds }}s [!window.getSelection().toString()]" hx-swap="outerHTML"{% endif %}>
+  <h2>Upgrade status</h2>
+  <div class="upgrade-status-bar">
+    <span id="upgrade-badge"
+          class="upgrade-badge upgrade-badge-{{ snapshot.state }}">{{ snapshot.state }}</span>
+    <span id="upgrade-summary" class="upgrade-summary">{{ snapshot.summary }}</span>
+  </div>
+  <dl class="upgrade-meta">
+    <dt>Commits</dt>
+    <dd>
+      {% if snapshot.from_short and snapshot.target_short %}
+        <code title="{{ snapshot.from_sha }}">{{ snapshot.from_short }}</code> -&gt;
+        <code title="{{ snapshot.target_sha }}">{{ snapshot.target_short }}</code>
+      {% elif snapshot.running_short %}
+        <code title="{{ snapshot.running_sha }}">{{ snapshot.running_short }}</code>
+      {% else %}
+        —
+      {% endif %}
+    </dd>
+    <dt>Running</dt>
+    <dd>
+      <code id="upgrade-healthz-commit"
+            title="{{ snapshot.running_sha }}">{{ snapshot.running_short|default:"—" }}</code>
+    </dd>
+    {% if snapshot.started_at %}
+      <dt>Started</dt>
+      <dd>
+        <time data-lt-local
+              datetime="{{ snapshot.started_at_iso }}">{{ snapshot.started_at|utc|date:"Y-m-d H:i" }} UTC</time>
+      </dd>
+    {% endif %}
+    {% if snapshot.finished_at %}
+      <dt>Finished</dt>
+      <dd>
+        <time data-lt-local
+              datetime="{{ snapshot.finished_at_iso }}">{{ snapshot.finished_at|utc|date:"Y-m-d H:i" }} UTC</time>
+      </dd>
+    {% endif %}
+    {% if snapshot.duration_label %}
+      <dt>Duration</dt>
+      <dd>
+        {{ snapshot.duration_label }}
+      </dd>
+    {% endif %}
+    {% if snapshot.exit_code is not None and snapshot.exit_code != 0 %}
+      <dt>Exit code</dt>
+      <dd>
+        {{ snapshot.exit_code }}
+      </dd>
+    {% endif %}
+  </dl>
+  <div class="upgrade-log-section">
+    <h3>
+      Log tail
+      {% if snapshot.log_truncated %}(last lines){% endif %}
+    </h3>
+    <pre id="upgrade-log" class="upgrade-log">{{ snapshot.log_tail|default:"no log output" }}</pre>
+  </div>
+</section>

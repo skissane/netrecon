@@ -49,6 +49,7 @@ def settings_rows() -> list[tuple[str, str]]:
         ("NETRECON_DEBUG", _show(settings.DEBUG)),
         ("NETRECON_TIME_ZONE", settings.TIME_ZONE),
         ("NETRECON_DATA_DIR", _show(settings.NETRECON_DATA_DIR)),
+        ("NETRECON_UPGRADE_DIR", _show(settings.NETRECON_UPGRADE_DIR)),
         ("NETRECON_DB_PATH", _show(database)),
         ("NETRECON_PUBLIC_HOSTS", _show(settings.NETRECON_PUBLIC_HOSTS)),
         ("NETRECON_CF_ACCESS_TEAM_DOMAIN", _show(settings.NETRECON_CF_ACCESS_TEAM_DOMAIN)),

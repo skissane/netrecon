@@ -779,3 +779,107 @@ def test_health_page_update_banner(client: Client, settings: Settings) -> None:
     # Not shown after upgrading to the target SHA.
     settings.NETRECON_IMAGE = f"ghcr.io/skissane/netrecon:sha-{sha_new}"
     assert "Update available" not in client.get("/admin/health/").content.decode()
+
+
+@pytest.mark.django_db
+def test_health_page_upgrade_button(client: Client, settings: Settings, tmp_path: Path) -> None:
+    sha_old = "1111111111111111111111111111111111111111"
+    sha_new = "2222222222222222222222222222222222222222"
+    settings.NETRECON_IMAGE = f"ghcr.io/skissane/netrecon:sha-{sha_old}"
+    client.force_login(User.objects.create_superuser(username="netadmin", password="x"))
+
+    UpdateCheckState.objects.create(
+        pk=1,
+        status=UpdateCheckState.Status.UPDATE_AVAILABLE,
+        running_sha=sha_old,
+        target_sha=sha_new,
+        ahead_by=2,
+        image_available=True,
+        checked_at=timezone.now() - timedelta(minutes=3),
+    )
+
+    # Unset NETRECON_UPGRADE_DIR: button hidden, no error message.
+    settings.NETRECON_UPGRADE_DIR = None
+    html = client.get("/admin/health/").content.decode()
+    assert "/admin/upgrade/start/" not in html
+    assert "Upgrade unavailable" not in html
+
+    # Preflight fails: button hidden, terse reason shown.
+    settings.NETRECON_UPGRADE_DIR = tmp_path
+    status_path = tmp_path / "status.json"
+    status_path.write_text(
+        json.dumps(
+            {
+                "state": "idle",
+                "from_sha": None,
+                "to_sha": None,
+                "started_at": None,
+                "finished_at": None,
+                "exit_code": None,
+                "preflight": {
+                    "ok": False,
+                    "branch": "dev",
+                    "dirty": False,
+                    "head": sha_old,
+                    "reason": "checkout is on branch 'dev'; must be on master",
+                    "checked_at": timezone.now().isoformat(),
+                },
+            }
+        ),
+        encoding="utf-8",
+    )
+    html = client.get("/admin/health/").content.decode()
+    assert "/admin/upgrade/start/" not in html
+    assert "Upgrade unavailable: checkout is on branch &#x27;dev&#x27;; must be on master" in html
+
+    # Preflight passes: POST Upgrade button shown.
+    status_path.write_text(
+        json.dumps(
+            {
+                "state": "idle",
+                "from_sha": None,
+                "to_sha": None,
+                "started_at": None,
+                "finished_at": None,
+                "exit_code": None,
+                "preflight": {
+                    "ok": True,
+                    "branch": "master",
+                    "dirty": False,
+                    "head": sha_old,
+                    "reason": None,
+                    "checked_at": timezone.now().isoformat(),
+                },
+            }
+        ),
+        encoding="utf-8",
+    )
+    html = client.get("/admin/health/").content.decode()
+    assert 'action="/admin/upgrade/start/"' in html
+    assert ">Upgrade</button>" in html
+
+    # Active upgrade: button replaced with link to /admin/upgrade/.
+    status_path.write_text(
+        json.dumps(
+            {
+                "state": "running",
+                "from_sha": sha_old,
+                "to_sha": None,
+                "started_at": timezone.now().isoformat(),
+                "finished_at": None,
+                "exit_code": None,
+                "preflight": {
+                    "ok": True,
+                    "branch": "master",
+                    "dirty": False,
+                    "head": sha_old,
+                    "reason": None,
+                    "checked_at": timezone.now().isoformat(),
+                },
+            }
+        ),
+        encoding="utf-8",
+    )
+    html = client.get("/admin/health/").content.decode()
+    assert "/admin/upgrade/start/" not in html
+    assert 'href="/admin/upgrade/"' in html

@@ -47,6 +47,7 @@ from netrecon.inventory.models import (
     ScanRun,
     SourceSchedule,
     UpdateCheckState,
+    UpgradeRun,
     heartbeat_is_fresh,
     online_devices_q,
 )
@@ -673,6 +674,21 @@ class UpdateCheckStateAdmin(ReadOnlyAdmin[UpdateCheckState]):
         "attempted_at",
         "last_error",
     )
+
+
+@admin.register(UpgradeRun)
+class UpgradeRunAdmin(ReadOnlyAdmin[UpgradeRun]):
+    list_display = (
+        "started_at",
+        "finished_at",
+        "duration_seconds",
+        "status",
+        "from_sha",
+        "to_sha",
+        "exit_code",
+    )
+    list_filter = ("status",)
+    date_hierarchy = "started_at"
 
 
 @admin.register(CastStatus)
