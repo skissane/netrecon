@@ -59,6 +59,11 @@ def make_activity(
     end: datetime | None = None,
     data: dict[str, object] | None = None,
     source_key: str | None = None,
+    attributed_to: Owner | None = None,
+    attribution: str | None = None,
+    attributed_by: str | None = None,
+    attributed_at: datetime | None = None,
+    attribution_note: dict[str, object] | None = None,
 ) -> Activity:
     return Activity.objects.create(
         device=device,
@@ -68,4 +73,9 @@ def make_activity(
         end=end,
         data=dict(data) if data is not None else {},
         source_key=source_key,
+        attributed_to=attributed_to,
+        attribution=attribution,
+        attributed_by=attributed_by,
+        attributed_at=attributed_at,
+        attribution_note=attribution_note,
     )
