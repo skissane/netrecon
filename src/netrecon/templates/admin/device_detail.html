@@ -65,6 +65,9 @@
           {% else %}
             <span class="dd-quiet">No recent LAN address</span>
           {% endif %}
+          {% if ai_usage_targets %}
+            <a class="button" href="{% url 'ai_usage' %}?device={{ device.pk }}">AI usage</a>
+          {% endif %}
           <a class="button"
              href="{% url 'admin:inventory_device_change' device.pk %}">Edit device</a>
         </div>

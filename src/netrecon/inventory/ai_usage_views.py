@@ -1,0 +1,837 @@
+"""Custom admin view for AI tool usage over time, burn-down, and pacing."""
+
+import statistics
+from collections import defaultdict
+from collections.abc import Mapping, Sequence
+from dataclasses import dataclass
+from datetime import datetime, timedelta
+from urllib.parse import urlencode
+
+from django.contrib import admin
+from django.db.models import F, Window
+from django.db.models.functions import RowNumber
+from django.http import HttpRequest, HttpResponse
+from django.template.response import TemplateResponse
+from django.urls import reverse
+from django.utils import timezone
+
+from netrecon.collector import health
+from netrecon.core.durations import format_duration
+from netrecon.inventory.models import AiUsageLimit, AiUsageSample, AiUsageTarget, CollectorHeartbeat, Device
+from netrecon.inventory.views import format_utc_iso
+
+RESET_JITTER_TOLERANCE = timedelta(minutes=5)
+FALLBACK_DROP_THRESHOLD = 0.05
+MIN_ELAPSED_FOR_BURN_RATE = 0.02
+LOGIN_EXPIRY_WARNING_WINDOW = timedelta(days=3)
+MAX_SAMPLES_PER_TARGET = 2000
+
+DEFAULT_RANGE = "7d"
+RANGE_OPTIONS: tuple[tuple[str, str, timedelta | None], ...] = (
+    ("24h", "24h", timedelta(hours=24)),
+    ("7d", "7d", timedelta(days=7)),
+    ("30d", "30d", timedelta(days=30)),
+    ("all", "All", None),
+)
+_RANGE_DELTAS: dict[str, timedelta | None] = {key: delta for key, _label, delta in RANGE_OPTIONS}
+
+CHART_WIDTH = 600
+CHART_HEIGHT = 180
+PAD_LEFT = 42.0
+PAD_RIGHT = 14.0
+PAD_TOP = 14.0
+PAD_BOTTOM = 16.0
+PLOT_WIDTH = CHART_WIDTH - PAD_LEFT - PAD_RIGHT
+PLOT_HEIGHT = CHART_HEIGHT - PAD_TOP - PAD_BOTTOM
+
+
+# --- Pure domain types --------------------------------------------------------
+
+
+@dataclass(frozen=True)
+class LimitPoint:
+    taken_at: datetime
+    used_fraction: float
+    resets_at: datetime | None
+
+
+@dataclass(frozen=True)
+class ResetMarker:
+    at: datetime
+    split_index: int
+
+
+@dataclass(frozen=True)
+class BurndownSummary:
+    period_start: datetime
+    period_start_iso: str
+    resets_at: datetime
+    resets_at_iso: str
+    window_label: str
+    used_pct: float
+    quota_remaining_pct: float
+    elapsed_pct: float
+    time_remaining_pct: float
+    pace_delta_pct: float
+    burn_rate: float | None
+    projected_exhaustion_at: datetime | None
+    projected_exhaustion_iso: str
+    status: str
+    status_label: str
+    indicator_label: str
+    period_points: tuple[LimitPoint, ...]
+
+
+@dataclass(frozen=True)
+class ChartPoint:
+    x: float
+    y: float
+    tooltip: str
+    is_latest: bool = False
+
+
+@dataclass(frozen=True)
+class ChartResetLine:
+    x: float
+    at: datetime
+    at_iso: str
+    tooltip: str
+
+
+@dataclass(frozen=True)
+class ChartGridLine:
+    y: float
+    label: str
+    is_limit: bool = False
+
+
+@dataclass(frozen=True)
+class UsageHistoryChart:
+    width: int
+    height: int
+    plot_left: float
+    plot_right: float
+    plot_top: float
+    plot_bottom: float
+    polylines: tuple[str, ...]
+    points: tuple[ChartPoint, ...]
+    reset_lines: tuple[ChartResetLine, ...]
+    grid_lines: tuple[ChartGridLine, ...]
+    span_start: datetime
+    span_start_iso: str
+    span_end: datetime
+    span_end_iso: str
+    max_y_pct: float
+
+
+@dataclass(frozen=True)
+class BurndownChart:
+    width: int
+    height: int
+    plot_left: float
+    plot_right: float
+    plot_top: float
+    plot_bottom: float
+    ideal_x1: float
+    ideal_y1: float
+    ideal_x2: float
+    ideal_y2: float
+    polyline: str
+    points: tuple[ChartPoint, ...]
+    latest_point: ChartPoint | None
+    now_x: float | None
+    grid_lines: tuple[ChartGridLine, ...]
+    period_start: datetime
+    period_start_iso: str
+    resets_at: datetime
+    resets_at_iso: str
+
+
+# --- Pure calculation helpers -------------------------------------------------
+
+
+def infer_window_duration(key: str, name: str, history: Sequence[LimitPoint]) -> timedelta | None:
+    """Infer a limit's reset period duration from its key/name or observed reset jumps."""
+    key_lower = key.strip().lower()
+    name_lower = name.strip().lower()
+
+    if (
+        key_lower == "five_hour"
+        or key_lower.endswith("-5h")
+        or key_lower == "5h"
+        or "five hour" in name_lower
+        or "5-hour" in name_lower
+    ):
+        return timedelta(hours=5)
+
+    if (
+        key_lower == "seven_day"
+        or key_lower.startswith("seven_day_")
+        or key_lower.endswith("-weekly")
+        or "weekly" in name_lower
+        or "7-day" in name_lower
+    ):
+        return timedelta(days=7)
+
+    clusters: list[datetime] = []
+    for point in history:
+        if point.resets_at is None:
+            continue
+        if not clusters or abs(point.resets_at - clusters[-1]) > RESET_JITTER_TOLERANCE:
+            clusters.append(point.resets_at)
+
+    deltas = [
+        (clusters[i] - clusters[i - 1]).total_seconds()
+        for i in range(1, len(clusters))
+        if clusters[i] > clusters[i - 1]
+    ]
+    if not deltas:
+        return None
+    return timedelta(seconds=round(statistics.median(deltas)))
+
+
+def detect_resets(points: Sequence[LimitPoint]) -> list[ResetMarker]:
+    """Detect quota resets across chronologically ordered ``points``."""
+    resets: list[ResetMarker] = []
+    for idx in range(1, len(points)):
+        prev = points[idx - 1]
+        curr = points[idx]
+        if prev.resets_at is not None and curr.resets_at is not None:
+            if curr.resets_at - prev.resets_at > RESET_JITTER_TOLERANCE:
+                marker_at = prev.resets_at if prev.taken_at <= prev.resets_at <= curr.taken_at else curr.taken_at
+                resets.append(ResetMarker(at=marker_at, split_index=idx))
+        elif prev.used_fraction - curr.used_fraction >= FALLBACK_DROP_THRESHOLD:
+            resets.append(ResetMarker(at=curr.taken_at, split_index=idx))
+    return resets
+
+
+def build_burndown(points: Sequence[LimitPoint], *, window: timedelta | None, now: datetime) -> BurndownSummary | None:
+    """Compute current-period burn-down and pacing metrics for a limit."""
+    if not points or window is None or window <= timedelta(0):
+        return None
+    latest = points[-1]
+    if latest.resets_at is None:
+        return None
+
+    resets_at = latest.resets_at
+    period_start = resets_at - window
+    resets = detect_resets(points)
+    last_reset_idx = resets[-1].split_index if resets else 0
+
+    period_points = tuple(
+        point
+        for point in points[last_reset_idx:]
+        if (
+            abs(point.resets_at - resets_at) <= RESET_JITTER_TOLERANCE
+            if point.resets_at is not None
+            else point.taken_at >= period_start
+        )
+    )
+
+    used = max(0.0, latest.used_fraction)
+    used_pct = used * 100.0
+    quota_remaining_pct = max(0.0, 1.0 - used) * 100.0
+    window_seconds = window.total_seconds()
+
+    if now >= resets_at:
+        elapsed_fraction = 1.0
+        elapsed_pct = 100.0
+        time_remaining_pct = 0.0
+        pace_delta_pct = (used - 1.0) * 100.0
+        burn_rate: float | None = used
+        projected_exhaustion_at: datetime | None = None
+        status = "stale"
+        status_label = "Reset due"
+        indicator_label = "Reset due"
+    else:
+        elapsed_fraction = max(0.0, min(1.0, (latest.taken_at - period_start).total_seconds() / window_seconds))
+        elapsed_pct = elapsed_fraction * 100.0
+        time_remaining_pct = (1.0 - elapsed_fraction) * 100.0
+        pace_delta_pct = (used - elapsed_fraction) * 100.0
+        burn_rate = (used / elapsed_fraction) if elapsed_fraction >= MIN_ELAPSED_FOR_BURN_RATE else None
+        projected_exhaustion_at = None
+        if burn_rate is not None and burn_rate > 1.0 and used < 1.0:
+            projected_exhaustion_at = period_start + timedelta(seconds=window_seconds / burn_rate)
+
+        if used >= 1.0:
+            status = "exhausted"
+            status_label = "Exhausted"
+            indicator_label = f"{used_pct:.0f}% used (exhausted)"
+        elif elapsed_fraction < MIN_ELAPSED_FOR_BURN_RATE:
+            status = "early"
+            status_label = "Just started"
+            indicator_label = f"{pace_delta_pct:+.0f}% vs pace (just started)"
+        elif pace_delta_pct >= 5.0 or (burn_rate is not None and burn_rate >= 1.15):
+            status = "ahead"
+            status_label = "Ahead of pace"
+            assert burn_rate is not None
+            indicator_label = f"{burn_rate:.1f}x burn rate ({pace_delta_pct:+.0f}% ahead)"
+        elif pace_delta_pct <= -5.0 or (burn_rate is not None and burn_rate <= 0.85):
+            status = "under"
+            status_label = "Under-utilizing"
+            assert burn_rate is not None
+            indicator_label = f"{burn_rate:.1f}x burn rate ({pace_delta_pct:+.0f}% under)"
+        else:
+            status = "on_pace"
+            status_label = "On pace"
+            assert burn_rate is not None
+            indicator_label = f"{burn_rate:.1f}x burn rate (on pace)"
+
+    return BurndownSummary(
+        period_start=period_start,
+        period_start_iso=format_utc_iso(period_start),
+        resets_at=resets_at,
+        resets_at_iso=format_utc_iso(resets_at),
+        window_label=format_duration(window, whole_seconds=True),
+        used_pct=used_pct,
+        quota_remaining_pct=quota_remaining_pct,
+        elapsed_pct=elapsed_pct,
+        time_remaining_pct=time_remaining_pct,
+        pace_delta_pct=pace_delta_pct,
+        burn_rate=burn_rate,
+        projected_exhaustion_at=projected_exhaustion_at,
+        projected_exhaustion_iso=format_utc_iso(projected_exhaustion_at) if projected_exhaustion_at else "",
+        status=status,
+        status_label=status_label,
+        indicator_label=indicator_label,
+        period_points=period_points,
+    )
+
+
+def _x_coord(at: datetime, span_start: datetime, span_seconds: float) -> float:
+    if span_seconds <= 0:
+        return round(PAD_LEFT + PLOT_WIDTH / 2.0, 2)
+    frac = max(0.0, min(1.0, (at - span_start).total_seconds() / span_seconds))
+    return round(PAD_LEFT + frac * PLOT_WIDTH, 2)
+
+
+def _y_coord(pct: float, max_y_pct: float) -> float:
+    clamped = max(0.0, min(max_y_pct, pct))
+    frac = clamped / max_y_pct if max_y_pct > 0 else 0.0
+    return round(PAD_TOP + (1.0 - frac) * PLOT_HEIGHT, 2)
+
+
+def build_usage_history_chart(
+    points: Sequence[LimitPoint],
+    *,
+    span_start: datetime,
+    span_end: datetime,
+    resets: Sequence[ResetMarker],
+) -> UsageHistoryChart:
+    """Build SVG geometry for a limit's used-% over time chart with reset markers."""
+    span_seconds = max(0.0, (span_end - span_start).total_seconds())
+    max_observed = max((max(0.0, point.used_fraction) * 100.0 for point in points), default=0.0)
+    max_y_pct = max(100.0, float(((int(max_observed) + 19) // 20) * 20)) if max_observed > 100.0 else 100.0
+
+    grid_pcts = (0.0, 50.0, 100.0) if max_y_pct == 100.0 else (0.0, 50.0, 100.0, max_y_pct)
+    grid_lines = tuple(
+        ChartGridLine(
+            y=_y_coord(pct, max_y_pct),
+            label=f"{pct:.0f}%",
+            is_limit=(pct == 100.0 and max_y_pct > 100.0),
+        )
+        for pct in grid_pcts
+    )
+
+    split_indices = sorted({r.split_index for r in resets if 0 < r.split_index < len(points)})
+    segment_bounds = [0, *split_indices, len(points)]
+
+    chart_points: list[ChartPoint] = []
+    polylines: list[str] = []
+    for seg_start, seg_end in zip(segment_bounds, segment_bounds[1:], strict=False):
+        seg_coords: list[str] = []
+        for idx in range(seg_start, seg_end):
+            point = points[idx]
+            pct = max(0.0, point.used_fraction) * 100.0
+            x = _x_coord(point.taken_at, span_start, span_seconds)
+            y = _y_coord(pct, max_y_pct)
+            tooltip = f"{pct:.1f}% used at {format_utc_iso(point.taken_at)}"
+            chart_points.append(ChartPoint(x=x, y=y, tooltip=tooltip, is_latest=(idx == len(points) - 1)))
+            seg_coords.append(f"{x},{y}")
+        if len(seg_coords) >= 2:
+            polylines.append(" ".join(seg_coords))
+
+    reset_lines = tuple(
+        ChartResetLine(
+            x=_x_coord(marker.at, span_start, span_seconds),
+            at=marker.at,
+            at_iso=format_utc_iso(marker.at),
+            tooltip=f"Reset at {format_utc_iso(marker.at)}",
+        )
+        for marker in resets
+        if span_start <= marker.at <= span_end
+    )
+
+    return UsageHistoryChart(
+        width=CHART_WIDTH,
+        height=CHART_HEIGHT,
+        plot_left=PAD_LEFT,
+        plot_right=CHART_WIDTH - PAD_RIGHT,
+        plot_top=PAD_TOP,
+        plot_bottom=CHART_HEIGHT - PAD_BOTTOM,
+        polylines=tuple(polylines),
+        points=tuple(chart_points),
+        reset_lines=reset_lines,
+        grid_lines=grid_lines,
+        span_start=span_start,
+        span_start_iso=format_utc_iso(span_start),
+        span_end=span_end,
+        span_end_iso=format_utc_iso(span_end),
+        max_y_pct=max_y_pct,
+    )
+
+
+def build_burndown_chart(
+    period_points: Sequence[LimitPoint],
+    *,
+    period_start: datetime,
+    resets_at: datetime,
+    now: datetime,
+) -> BurndownChart:
+    """Build SVG geometry for a current-period burn-down chart (remaining % vs ideal diagonal)."""
+    span_seconds = max(0.0, (resets_at - period_start).total_seconds())
+    grid_lines = tuple(ChartGridLine(y=_y_coord(pct, 100.0), label=f"{pct:.0f}%") for pct in (0.0, 50.0, 100.0))
+
+    chart_points: list[ChartPoint] = []
+    coords: list[str] = []
+    for idx, point in enumerate(period_points):
+        remaining_pct = max(0.0, 1.0 - max(0.0, point.used_fraction)) * 100.0
+        x = _x_coord(point.taken_at, period_start, span_seconds)
+        y = _y_coord(remaining_pct, 100.0)
+        tooltip = f"{remaining_pct:.1f}% remaining at {format_utc_iso(point.taken_at)}"
+        chart_points.append(ChartPoint(x=x, y=y, tooltip=tooltip, is_latest=(idx == len(period_points) - 1)))
+        coords.append(f"{x},{y}")
+
+    polyline = " ".join(coords) if len(coords) >= 2 else ""
+    latest_point = chart_points[-1] if chart_points else None
+    now_x: float | None = None
+    if period_points and period_points[-1].taken_at < now < resets_at:
+        now_x = _x_coord(now, period_start, span_seconds)
+
+    return BurndownChart(
+        width=CHART_WIDTH,
+        height=CHART_HEIGHT,
+        plot_left=PAD_LEFT,
+        plot_right=CHART_WIDTH - PAD_RIGHT,
+        plot_top=PAD_TOP,
+        plot_bottom=CHART_HEIGHT - PAD_BOTTOM,
+        ideal_x1=PAD_LEFT,
+        ideal_y1=PAD_TOP,
+        ideal_x2=CHART_WIDTH - PAD_RIGHT,
+        ideal_y2=CHART_HEIGHT - PAD_BOTTOM,
+        polyline=polyline,
+        points=tuple(chart_points),
+        latest_point=latest_point,
+        now_x=now_x,
+        grid_lines=grid_lines,
+        period_start=period_start,
+        period_start_iso=format_utc_iso(period_start),
+        resets_at=resets_at,
+        resets_at_iso=format_utc_iso(resets_at),
+    )
+
+
+# --- View models & view -------------------------------------------------------
+
+
+@dataclass(frozen=True)
+class LimitOverviewRow:
+    key: str
+    group: str
+    label: str
+    used_pct: float
+    bar_pct: float
+    is_exceeded: bool
+    resets_at: datetime | None
+    resets_at_iso: str
+    reset_countdown: str
+    pacing_status: str
+    pacing_label: str
+
+
+@dataclass(frozen=True)
+class LimitDetailCard:
+    key: str
+    group: str
+    label: str
+    used_pct: float
+    resets_at: datetime | None
+    resets_at_iso: str
+    reset_countdown: str
+    history_chart: UsageHistoryChart
+    burndown: BurndownSummary | None
+    burndown_chart: BurndownChart | None
+    burndown_note: str
+    sample_count: int
+
+
+@dataclass(frozen=True)
+class TargetSection:
+    target_id: int
+    device_id: int
+    device_name: str
+    device_is_unnamed: bool
+    tool: str
+    tool_label: str
+    os_user: str
+    enabled: bool
+    cli_version: str
+    email: str
+    org_name: str
+    plan: str
+    login_expires_at: datetime | None
+    login_expires_iso: str
+    login_expiry_status: str
+    login_expiry_label: str
+    last_attempt_at: datetime | None
+    last_attempt_iso: str
+    last_success_at: datetime | None
+    last_success_iso: str
+    freshness_label: str
+    last_error: str
+    overview_limits: tuple[LimitOverviewRow, ...]
+    detail_limits: tuple[LimitDetailCard, ...]
+    history_truncated: bool
+
+
+@dataclass(frozen=True)
+class RangeLink:
+    key: str
+    label: str
+    url: str
+    active: bool
+
+
+def _device_display_name(device: Device) -> tuple[str, bool]:
+    friendly = device.friendly_name.strip()
+    if friendly:
+        return friendly, False
+    if device.is_host():
+        return "This machine", False
+    return "", True
+
+
+def _limit_display_label(key: str, group: str, name: str) -> str:
+    label = name.strip() or key
+    if group.strip():
+        return f"{group.strip()} — {label}"
+    return label
+
+
+def _reset_countdown(resets_at: datetime | None, now: datetime) -> str:
+    if resets_at is None:
+        return "—"
+    if now >= resets_at:
+        return "Reset due"
+    return f"in {format_duration(resets_at - now, whole_seconds=True)}"
+
+
+def _login_expiry_info(expires_at: datetime | None, now: datetime) -> tuple[str, str]:
+    if expires_at is None:
+        return "", ""
+    if expires_at <= now:
+        return "expired", "Login expired"
+    remaining = expires_at - now
+    if remaining <= LOGIN_EXPIRY_WARNING_WINDOW:
+        return "soon", f"Expires in {format_duration(remaining, whole_seconds=True)}"
+    return "", ""
+
+
+def _parse_params(data: Mapping[str, str]) -> tuple[str, int | None]:
+    range_key = data.get("range", DEFAULT_RANGE)
+    if range_key not in _RANGE_DELTAS:
+        range_key = DEFAULT_RANGE
+    raw_device = data.get("device", "").strip()
+    device_id: int | None = None
+    if raw_device.isdigit():
+        parsed = int(raw_device)
+        if parsed > 0:
+            device_id = parsed
+    return range_key, device_id
+
+
+def _range_links(active_range: str, device_id: int | None) -> tuple[RangeLink, ...]:
+    base = reverse("ai_usage")
+    links: list[RangeLink] = []
+    for key, label, _delta in RANGE_OPTIONS:
+        params: dict[str, str] = {}
+        if key != DEFAULT_RANGE:
+            params["range"] = key
+        if device_id is not None:
+            params["device"] = str(device_id)
+        query = urlencode(params)
+        links.append(
+            RangeLink(key=key, label=label, url=f"{base}?{query}" if query else base, active=key == active_range)
+        )
+    return tuple(links)
+
+
+def _build_target_section(
+    target: AiUsageTarget,
+    *,
+    latest_sample: AiUsageSample | None,
+    historical_samples: Sequence[AiUsageSample],
+    history_truncated: bool,
+    range_cutoff: datetime | None,
+    now: datetime,
+) -> TargetSection:
+    device_name, device_is_unnamed = _device_display_name(target.device)
+
+    all_points_by_key: dict[str, list[LimitPoint]] = defaultdict(list)
+    meta_by_key: dict[str, tuple[str, str]] = {}
+    for sample in historical_samples:
+        for limit in sample.limits.all():
+            all_points_by_key[limit.key].append(
+                LimitPoint(taken_at=sample.taken_at, used_fraction=limit.used_fraction, resets_at=limit.resets_at)
+            )
+            meta_by_key[limit.key] = (limit.group, limit.name)
+
+    latest_limits_by_key: dict[str, AiUsageLimit] = {}
+    if latest_sample is not None:
+        for limit in latest_sample.limits.all():
+            latest_limits_by_key[limit.key] = limit
+            meta_by_key[limit.key] = (limit.group, limit.name)
+            if not all_points_by_key[limit.key] or all_points_by_key[limit.key][-1].taken_at < latest_sample.taken_at:
+                all_points_by_key[limit.key].append(
+                    LimitPoint(
+                        taken_at=latest_sample.taken_at,
+                        used_fraction=limit.used_fraction,
+                        resets_at=limit.resets_at,
+                    )
+                )
+
+    ordered_keys = sorted(
+        set(latest_limits_by_key) | set(all_points_by_key),
+        key=lambda k: (meta_by_key.get(k, ("", ""))[0].casefold(), k),
+    )
+
+    overview_limits: list[LimitOverviewRow] = []
+    detail_limits: list[LimitDetailCard] = []
+
+    for key in ordered_keys:
+        group, name = meta_by_key.get(key, ("", ""))
+        label = _limit_display_label(key, group, name)
+        full_points = all_points_by_key[key]
+        window = infer_window_duration(key, name, full_points)
+        burndown = build_burndown(full_points, window=window, now=now)
+
+        latest_limit = latest_limits_by_key.get(key)
+        if latest_limit is not None:
+            used_pct = max(0.0, latest_limit.used_fraction) * 100.0
+            overview_limits.append(
+                LimitOverviewRow(
+                    key=key,
+                    group=group,
+                    label=label,
+                    used_pct=used_pct,
+                    bar_pct=min(100.0, used_pct),
+                    is_exceeded=latest_limit.used_fraction >= 1.0,
+                    resets_at=latest_limit.resets_at,
+                    resets_at_iso=format_utc_iso(latest_limit.resets_at) if latest_limit.resets_at else "",
+                    reset_countdown=_reset_countdown(latest_limit.resets_at, now),
+                    pacing_status=burndown.status if burndown is not None else "",
+                    pacing_label=burndown.status_label if burndown is not None else "",
+                )
+            )
+
+        window_points = (
+            [p for p in full_points if p.taken_at >= range_cutoff] if range_cutoff is not None else list(full_points)
+        )
+        if not window_points and full_points:
+            window_points = [full_points[-1]]
+
+        if window_points:
+            resets = detect_resets(window_points)
+            span_start = range_cutoff if range_cutoff is not None else window_points[0].taken_at
+            span_end = max(now, window_points[-1].taken_at) if range_cutoff is not None else window_points[-1].taken_at
+            if span_start > window_points[0].taken_at:
+                span_start = window_points[0].taken_at
+            history_chart = build_usage_history_chart(
+                window_points,
+                span_start=span_start,
+                span_end=span_end,
+                resets=resets,
+            )
+
+            burndown_chart: BurndownChart | None = None
+            burndown_note = ""
+            if burndown is not None:
+                burndown_chart = build_burndown_chart(
+                    burndown.period_points,
+                    period_start=burndown.period_start,
+                    resets_at=burndown.resets_at,
+                    now=now,
+                )
+            elif full_points[-1].resets_at is None:
+                burndown_note = "Idle / no reset scheduled"
+            else:
+                burndown_note = "Period length unknown"
+
+            last_point = full_points[-1]
+            detail_limits.append(
+                LimitDetailCard(
+                    key=key,
+                    group=group,
+                    label=label,
+                    used_pct=max(0.0, last_point.used_fraction) * 100.0,
+                    resets_at=last_point.resets_at,
+                    resets_at_iso=format_utc_iso(last_point.resets_at) if last_point.resets_at else "",
+                    reset_countdown=_reset_countdown(last_point.resets_at, now),
+                    history_chart=history_chart,
+                    burndown=burndown,
+                    burndown_chart=burndown_chart,
+                    burndown_note=burndown_note,
+                    sample_count=len(window_points),
+                )
+            )
+
+    last_poll = target.last_success_at or target.last_attempt_at
+    freshness_label = (
+        f"{format_duration(now - last_poll, whole_seconds=True)} ago" if last_poll is not None else "Never"
+    )
+    login_expires_at = latest_sample.login_expires_at if latest_sample is not None else None
+    expiry_status, expiry_label = _login_expiry_info(login_expires_at, now)
+
+    return TargetSection(
+        target_id=target.pk,
+        device_id=target.device_id,
+        device_name=device_name,
+        device_is_unnamed=device_is_unnamed,
+        tool=target.tool,
+        tool_label=str(target.get_tool_display()),
+        os_user=target.os_user,
+        enabled=target.enabled,
+        cli_version=latest_sample.cli_version if latest_sample is not None else "",
+        email=latest_sample.email if latest_sample is not None else "",
+        org_name=latest_sample.org_name if latest_sample is not None else "",
+        plan=latest_sample.plan if latest_sample is not None else "",
+        login_expires_at=login_expires_at,
+        login_expires_iso=format_utc_iso(login_expires_at) if login_expires_at is not None else "",
+        login_expiry_status=expiry_status,
+        login_expiry_label=expiry_label,
+        last_attempt_at=target.last_attempt_at,
+        last_attempt_iso=format_utc_iso(target.last_attempt_at) if target.last_attempt_at is not None else "",
+        last_success_at=target.last_success_at,
+        last_success_iso=format_utc_iso(target.last_success_at) if target.last_success_at is not None else "",
+        freshness_label=freshness_label,
+        last_error=target.last_error,
+        overview_limits=tuple(overview_limits),
+        detail_limits=tuple(detail_limits),
+        history_truncated=history_truncated,
+    )
+
+
+def ai_usage_page(request: HttpRequest) -> HttpResponse:
+    """Render the AI tool usage overview, history charts, and burn-down/pacing view."""
+    now = timezone.now()
+    range_key, device_id = _parse_params(request.GET)
+    range_delta = _RANGE_DELTAS[range_key]
+    range_cutoff = (now - range_delta) if range_delta is not None else None
+
+    heartbeat_row = CollectorHeartbeat.objects.filter(pk=1).first()
+    heartbeat = health.check_heartbeat(heartbeat_row, now)
+
+    targets_qs = AiUsageTarget.objects.select_related("device").order_by(
+        "-enabled", "device__friendly_name", "device_id", "tool", "os_user", "pk"
+    )
+    filtered_device_name = ""
+    ignored_count = 0
+    if device_id is not None:
+        targets_qs = targets_qs.filter(device_id=device_id)
+        filtered_device = Device.objects.filter(pk=device_id).first()
+        if filtered_device is not None:
+            name, is_unnamed = _device_display_name(filtered_device)
+            filtered_device_name = "(unnamed)" if is_unnamed else name
+        else:
+            filtered_device_name = f"Device {device_id}"
+    else:
+        targets_qs = targets_qs.filter(device__ignored=False)
+        ignored_count = AiUsageTarget.objects.filter(device__ignored=True).count()
+
+    targets = list(targets_qs)
+    target_ids = [target.pk for target in targets]
+
+    latest_by_target: dict[int, AiUsageSample] = {}
+    history_by_target: dict[int, list[AiUsageSample]] = defaultdict(list)
+    truncated_targets: set[int] = set()
+
+    if target_ids:
+        latest_samples = (
+            AiUsageSample.objects.filter(target_id__in=target_ids)
+            .annotate(
+                row=Window(RowNumber(), partition_by=[F("target_id")], order_by=[F("taken_at").desc(), F("pk").desc()])
+            )
+            .filter(row=1)
+            .prefetch_related("limits")
+        )
+        for sample in latest_samples:
+            latest_by_target[sample.target_id] = sample
+
+        # Extend fetch cutoff back to the earliest active period start so 24h views
+        # still have full current-period history for 7-day burn-down charts.
+        fetch_cutoff = range_cutoff
+        if fetch_cutoff is not None:
+            for latest_sample in latest_by_target.values():
+                for limit in latest_sample.limits.all():
+                    if limit.resets_at is None:
+                        continue
+                    window = infer_window_duration(limit.key, limit.name, ())
+                    if window is not None:
+                        period_start = limit.resets_at - window
+                        if period_start < fetch_cutoff:
+                            fetch_cutoff = period_start
+
+        history_qs = AiUsageSample.objects.filter(target_id__in=target_ids)
+        if fetch_cutoff is not None:
+            history_qs = history_qs.filter(taken_at__gte=fetch_cutoff)
+        history_samples = (
+            history_qs.annotate(
+                row=Window(RowNumber(), partition_by=[F("target_id")], order_by=[F("taken_at").desc(), F("pk").desc()])
+            )
+            .filter(row__lte=MAX_SAMPLES_PER_TARGET + 1)
+            .prefetch_related("limits")
+        )
+        for sample in history_samples:
+            history_by_target[sample.target_id].append(sample)
+
+        for tid, samples in history_by_target.items():
+            if len(samples) > MAX_SAMPLES_PER_TARGET:
+                truncated_targets.add(tid)
+                samples.sort(key=lambda s: (s.taken_at, s.pk))
+                history_by_target[tid] = samples[-MAX_SAMPLES_PER_TARGET:]
+            else:
+                samples.sort(key=lambda s: (s.taken_at, s.pk))
+
+    sections = tuple(
+        _build_target_section(
+            target,
+            latest_sample=latest_by_target.get(target.pk),
+            historical_samples=history_by_target.get(target.pk, ()),
+            history_truncated=target.pk in truncated_targets,
+            range_cutoff=range_cutoff,
+            now=now,
+        )
+        for target in targets
+    )
+
+    error_count = sum(1 for section in sections if section.last_error)
+    disabled_count = sum(1 for section in sections if not section.enabled)
+
+    context = {
+        **admin.site.each_context(request),
+        "title": "AI usage",
+        "heartbeat": heartbeat,
+        "sections": sections,
+        "target_count": len(sections),
+        "error_count": error_count,
+        "disabled_count": disabled_count,
+        "ignored_count": ignored_count,
+        "range_key": range_key,
+        "range_links": _range_links(range_key, device_id),
+        "device_filter_id": device_id,
+        "device_filter_name": filtered_device_name,
+        "rendered_at": now,
+        "rendered_at_iso": format_utc_iso(now),
+        "max_samples_per_target": MAX_SAMPLES_PER_TARGET,
+    }
+    return TemplateResponse(request, "admin/ai_usage.html", context)

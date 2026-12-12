@@ -1,0 +1,517 @@
+"""Tests for the AI usage admin page, charts, burn-down/pacing math, and device detail link."""
+
+from datetime import UTC, datetime, timedelta
+
+import pytest
+from django.test import Client
+from django.urls import reverse
+from django.utils import timezone
+from pytest_django import DjangoAssertNumQueries
+from pytest_django.fixtures import Settings
+
+from netrecon.inventory import ai_usage_views
+from netrecon.inventory.ai_usage_views import (
+    CHART_HEIGHT,
+    CHART_WIDTH,
+    LimitPoint,
+    build_burndown,
+    build_burndown_chart,
+    build_usage_history_chart,
+    detect_resets,
+    infer_window_duration,
+)
+from netrecon.inventory.models import AiUsageTarget, CollectorHeartbeat, Device
+from tests.inventory.factories import T0, make_ai_usage_sample, make_ai_usage_target, make_interface
+
+pytestmark = pytest.mark.django_db
+
+
+# --- Pure unit tests ----------------------------------------------------------
+
+
+def test_infer_window_duration_known_and_fallback() -> None:
+    assert infer_window_duration("five_hour", "5-hour", ()) == timedelta(hours=5)
+    assert infer_window_duration("seven_day", "7-day", ()) == timedelta(days=7)
+    assert infer_window_duration("seven_day_sonnet", "7-day Sonnet", ()) == timedelta(days=7)
+    assert infer_window_duration("gemini-5h", "Five Hour Limit Remaining", ()) == timedelta(hours=5)
+    assert infer_window_duration("3p-weekly", "Weekly Limit Remaining", ()) == timedelta(days=7)
+    assert infer_window_duration("custom_key", "Five Hour quota", ()) == timedelta(hours=5)
+    assert infer_window_duration("custom_key", "Weekly quota", ()) == timedelta(days=7)
+
+    # Unknown key with no reset history returns None.
+    assert infer_window_duration("custom_bucket", "Custom Bucket", ()) is None
+    single = [LimitPoint(taken_at=T0, used_fraction=0.2, resets_at=T0 + timedelta(hours=6))]
+    assert infer_window_duration("custom_bucket", "Custom Bucket", single) is None
+
+    # Unknown key with observed reset jumps infers the median delta (ignoring jitter).
+    r1 = T0 + timedelta(hours=12)
+    r2 = r1 + timedelta(hours=24)
+    r3 = r2 + timedelta(hours=24)
+    history = [
+        LimitPoint(taken_at=T0, used_fraction=0.1, resets_at=r1),
+        LimitPoint(taken_at=T0 + timedelta(hours=1), used_fraction=0.2, resets_at=r1 + timedelta(seconds=1)),
+        LimitPoint(taken_at=T0 + timedelta(hours=13), used_fraction=0.05, resets_at=r2),
+        LimitPoint(taken_at=T0 + timedelta(hours=37), used_fraction=0.05, resets_at=r3),
+    ]
+    assert infer_window_duration("custom_bucket", "Custom Bucket", history) == timedelta(hours=24)
+
+
+def test_detect_resets_ignores_jitter_and_handles_missing_resets_at() -> None:
+    r1 = T0 + timedelta(hours=5)
+    r2 = r1 + timedelta(hours=5)
+    points = [
+        LimitPoint(taken_at=T0, used_fraction=0.20, resets_at=r1),
+        # Jitter of 1.5 seconds should NOT trigger a reset.
+        LimitPoint(taken_at=T0 + timedelta(hours=1), used_fraction=0.45, resets_at=r1 + timedelta(seconds=1.5)),
+        # Reset happened between T0+4h and T0+6h; prev.resets_at (T0+5h) falls inside the interval.
+        LimitPoint(taken_at=T0 + timedelta(hours=4), used_fraction=0.80, resets_at=r1),
+        LimitPoint(taken_at=T0 + timedelta(hours=6), used_fraction=0.10, resets_at=r2),
+    ]
+    resets = detect_resets(points)
+    assert len(resets) == 1
+    assert resets[0].split_index == 3
+    assert resets[0].at == r1
+
+    # Fallback drop detection when resets_at is None.
+    no_reset_ts = [
+        LimitPoint(taken_at=T0, used_fraction=0.40, resets_at=None),
+        LimitPoint(taken_at=T0 + timedelta(hours=1), used_fraction=0.38, resets_at=None),  # 2% drop: ignored
+        LimitPoint(taken_at=T0 + timedelta(hours=2), used_fraction=0.10, resets_at=None),  # 28% drop: reset
+    ]
+    fallback_resets = detect_resets(no_reset_ts)
+    assert len(fallback_resets) == 1
+    assert fallback_resets[0].split_index == 2
+    assert fallback_resets[0].at == T0 + timedelta(hours=2)
+
+
+def test_build_burndown_statuses_and_edge_cases() -> None:
+    window = timedelta(hours=5)
+    period_start = T0
+    resets_at = T0 + window
+
+    # Empty, unknown window, or null resets_at -> None.
+    assert build_burndown([], window=window, now=T0 + timedelta(hours=1)) is None
+    p_null = [LimitPoint(taken_at=T0 + timedelta(hours=1), used_fraction=0.2, resets_at=None)]
+    assert build_burndown(p_null, window=window, now=T0 + timedelta(hours=1)) is None
+    p_active = [LimitPoint(taken_at=T0 + timedelta(hours=1), used_fraction=0.2, resets_at=resets_at)]
+    assert build_burndown(p_active, window=None, now=T0 + timedelta(hours=1)) is None
+
+    # Ahead of pace: 50% elapsed (2.5h), 75% used -> 1.5x burn rate, +25% ahead, projected exhaustion before reset.
+    now_mid = period_start + timedelta(hours=2, minutes=30)
+    ahead = build_burndown(
+        [
+            LimitPoint(taken_at=period_start + timedelta(hours=1), used_fraction=0.30, resets_at=resets_at),
+            LimitPoint(taken_at=now_mid, used_fraction=0.75, resets_at=resets_at + timedelta(seconds=0.5)),
+        ],
+        window=window,
+        now=now_mid,
+    )
+    assert ahead is not None
+    assert ahead.status == "ahead"
+    assert ahead.quota_remaining_pct == pytest.approx(25.0)
+    assert ahead.time_remaining_pct == pytest.approx(50.0, abs=0.01)
+    assert ahead.pace_delta_pct == pytest.approx(25.0, abs=0.01)
+    assert ahead.burn_rate == pytest.approx(1.5, abs=0.01)
+    assert ahead.projected_exhaustion_at is not None
+    assert period_start < ahead.projected_exhaustion_at < resets_at
+    assert "1.5x burn rate" in ahead.indicator_label
+
+    # On pace: 50% elapsed, 51% used.
+    on_pace = build_burndown(
+        [LimitPoint(taken_at=now_mid, used_fraction=0.51, resets_at=resets_at)],
+        window=window,
+        now=now_mid,
+    )
+    assert on_pace is not None
+    assert on_pace.status == "on_pace"
+    assert on_pace.projected_exhaustion_at is not None  # 1.02x slightly > 1.0
+
+    # Under-utilizing: 50% elapsed, 20% used -> 0.4x burn rate, no projected exhaustion.
+    under = build_burndown(
+        [LimitPoint(taken_at=now_mid, used_fraction=0.20, resets_at=resets_at)],
+        window=window,
+        now=now_mid,
+    )
+    assert under is not None
+    assert under.status == "under"
+    assert under.burn_rate == pytest.approx(0.4)
+    assert under.projected_exhaustion_at is None
+    assert "under" in under.indicator_label
+
+    # Exhausted (>100% used): remaining clamped to 0%.
+    exhausted = build_burndown(
+        [LimitPoint(taken_at=now_mid, used_fraction=1.08, resets_at=resets_at)],
+        window=window,
+        now=now_mid,
+    )
+    assert exhausted is not None
+    assert exhausted.status == "exhausted"
+    assert exhausted.quota_remaining_pct == 0.0
+    assert exhausted.projected_exhaustion_at is None
+
+    # Early window guard (<2% elapsed = <6 minutes of 5h): burn_rate is None.
+    early_time = period_start + timedelta(minutes=2)
+    early = build_burndown(
+        [LimitPoint(taken_at=early_time, used_fraction=0.10, resets_at=resets_at)],
+        window=window,
+        now=early_time,
+    )
+    assert early is not None
+    assert early.status == "early"
+    assert early.burn_rate is None
+    assert early.projected_exhaustion_at is None
+
+    # Stale poll (now >= resets_at): remaining time clamped to 0%, status is stale.
+    stale = build_burndown(
+        [LimitPoint(taken_at=now_mid, used_fraction=0.60, resets_at=resets_at)],
+        window=window,
+        now=resets_at + timedelta(minutes=10),
+    )
+    assert stale is not None
+    assert stale.status == "stale"
+    assert stale.status_label == "Reset due"
+    assert stale.time_remaining_pct == 0.0
+    assert stale.projected_exhaustion_at is None
+
+
+def test_chart_builders_geometry_and_splitting() -> None:
+    r1 = T0 + timedelta(hours=5)
+    r2 = r1 + timedelta(hours=5)
+    points = [
+        LimitPoint(taken_at=T0, used_fraction=0.2, resets_at=r1),
+        LimitPoint(taken_at=T0 + timedelta(hours=3), used_fraction=1.05, resets_at=r1),
+        LimitPoint(taken_at=T0 + timedelta(hours=6), used_fraction=0.1, resets_at=r2),
+        LimitPoint(taken_at=T0 + timedelta(hours=8), used_fraction=0.4, resets_at=r2),
+    ]
+    resets = detect_resets(points)
+    chart = build_usage_history_chart(points, span_start=T0, span_end=T0 + timedelta(hours=10), resets=resets)
+    assert len(chart.polylines) == 2
+    assert len(chart.reset_lines) == 1
+    assert chart.max_y_pct > 100.0
+    assert any(line.is_limit for line in chart.grid_lines)
+    for pt in chart.points:
+        assert 0 <= pt.x <= CHART_WIDTH
+        assert 0 <= pt.y <= CHART_HEIGHT
+
+    # Single-point chart (span_start == span_end) does not divide by zero.
+    single = build_usage_history_chart([points[0]], span_start=T0, span_end=T0, resets=[])
+    assert len(single.points) == 1
+    assert single.polylines == ()
+
+    # Burn-down chart with "now" marker between latest sample and reset.
+    bd_chart = build_burndown_chart(
+        points[2:],
+        period_start=r1,
+        resets_at=r2,
+        now=T0 + timedelta(hours=9),
+    )
+    assert bd_chart.polyline != ""
+    assert bd_chart.now_x is not None
+    assert bd_chart.plot_left <= bd_chart.now_x <= bd_chart.plot_right
+    assert bd_chart.ideal_x1 == bd_chart.plot_left
+    assert bd_chart.ideal_y1 == bd_chart.plot_top
+    assert bd_chart.ideal_x2 == bd_chart.plot_right
+    assert bd_chart.ideal_y2 == bd_chart.plot_bottom
+
+
+# --- View & integration tests -------------------------------------------------
+
+
+def test_ai_usage_page_requires_login(client: Client) -> None:
+    response = client.get("/admin/ai-usage/")
+    assert response.status_code == 302
+    assert response["Location"] == "/admin/login/?next=/admin/ai-usage/"
+
+
+def test_ai_usage_link_in_top_bar(admin_client: Client) -> None:
+    assert 'href="/admin/ai-usage/"' in admin_client.get("/admin/").content.decode()
+    assert 'href="/admin/ai-usage/"' in admin_client.get("/admin/now/").content.decode()
+
+
+def test_ai_usage_page_empty_state(admin_client: Client) -> None:
+    response = admin_client.get("/admin/ai-usage/")
+    assert response.status_code == 200
+    content = response.content.decode()
+    assert "0 AI usage targets" in content
+    assert "No AI usage targets configured yet." in content
+    assert "Collector: not started yet." in content
+    assert "core/local_times.js" in content
+
+
+def test_ai_usage_page_full_rendering_claude_and_agy(
+    admin_client: Client,
+    django_assert_num_queries: DjangoAssertNumQueries,
+) -> None:
+    now = timezone.now()
+    CollectorHeartbeat.objects.create(pk=1, last_alive=now)
+
+    dev = Device.objects.create(friendly_name="Workstation", first_seen=now, last_seen=now)
+    claude = make_ai_usage_target(
+        dev,
+        os_user="alice",
+        tool=AiUsageTarget.Tool.CLAUDE,
+        last_attempt_at=now - timedelta(minutes=2),
+        last_success_at=now - timedelta(minutes=2),
+    )
+    prev_reset = now - timedelta(hours=3)
+    curr_reset_5h = now + timedelta(hours=2)
+    curr_reset_7d = now + timedelta(days=3)
+
+    # Earlier period sample, then two samples in current period -> triggers reset marker + burn-down.
+    make_ai_usage_sample(
+        claude,
+        taken_at=now - timedelta(hours=4),
+        cli_version="2.1.299",
+        email="alice@example.com",
+        org_name="Alice Org",
+        plan="pro",
+        limits=[
+            ("five_hour", "", "5-hour", 0.85, prev_reset),
+            ("seven_day", "", "7-day", 0.40, curr_reset_7d),
+        ],
+    )
+    make_ai_usage_sample(
+        claude,
+        taken_at=now - timedelta(hours=1),
+        cli_version="2.1.300",
+        email="alice@example.com",
+        org_name="Alice Org",
+        plan="pro",
+        login_expires_at=now + timedelta(days=1),
+        limits=[
+            ("five_hour", "", "5-hour", 0.50, curr_reset_5h),
+            ("seven_day", "", "7-day", 0.45, curr_reset_7d),
+            ("seven_day_sonnet", "", "7-day Sonnet", 0.0, None),
+        ],
+    )
+    make_ai_usage_sample(
+        claude,
+        taken_at=now - timedelta(minutes=2),
+        cli_version="2.1.300",
+        email="alice@example.com",
+        org_name="Alice Org",
+        plan="pro",
+        login_expires_at=now + timedelta(days=1),
+        limits=[
+            ("five_hour", "", "5-hour", 0.80, curr_reset_5h + timedelta(seconds=0.4)),
+            ("seven_day", "", "7-day", 0.50, curr_reset_7d),
+            ("seven_day_sonnet", "", "7-day Sonnet", 0.0, None),
+        ],
+    )
+
+    agy = make_ai_usage_target(
+        dev,
+        os_user="alice",
+        tool=AiUsageTarget.Tool.AGY,
+        last_attempt_at=now - timedelta(minutes=5),
+        last_success_at=now - timedelta(minutes=5),
+    )
+    make_ai_usage_sample(
+        agy,
+        taken_at=now - timedelta(minutes=5),
+        cli_version="1.4.2",
+        email="",
+        org_name="",
+        plan="",
+        limits=[
+            ("gemini-weekly", "Gemini Models", "Weekly Limit Remaining", 0.25, now + timedelta(days=4)),
+            ("3p-5h", "Claude and GPT models", "Five Hour Limit Remaining", 0.0, None),
+        ],
+    )
+
+    # Target with an error and no samples yet.
+    dev_err = Device.objects.create(friendly_name="Laptop", first_seen=now, last_seen=now)
+    make_ai_usage_target(
+        dev_err,
+        os_user="bob",
+        tool=AiUsageTarget.Tool.CLAUDE,
+        last_attempt_at=now - timedelta(minutes=1),
+        last_error="ssh connection refused",
+    )
+
+    # Ignored device target should be excluded and counted.
+    ignored_dev = Device.objects.create(friendly_name="Hidden Box", ignored=True, first_seen=now, last_seen=now)
+    make_ai_usage_target(ignored_dev, os_user="charlie", tool=AiUsageTarget.Tool.CLAUDE)
+
+    # Session + user (2) + heartbeat + targets + ignored count
+    # + latest samples + latest limits + history + history limits = 9.
+    with django_assert_num_queries(9):
+        response = admin_client.get("/admin/ai-usage/")
+
+    assert response.status_code == 200
+    content = response.content.decode()
+    assert "3 AI usage targets" in content
+    assert "1 with error" in content
+    assert "1 ignored" in content
+    assert "Workstation" in content
+    assert "Hidden Box" not in content
+    assert "2.1.300" in content
+    assert "1.4.2" in content
+    assert "alice@example.com" in content
+    assert "Alice Org" in content
+    assert "pro" in content
+    assert "ssh connection refused" in content
+    assert "No samples yet" in content
+    assert "Idle / no reset scheduled" in content
+    assert "aiu-ideal-line" in content
+    assert "aiu-reset-line" in content
+    assert "Ahead of pace" in content
+    assert "Quota remaining" in content
+    assert "Time remaining" in content
+    assert "Projected exhaustion" in content
+    assert reverse("device_detail", args=[dev.pk]) in content
+
+
+def test_ai_usage_page_range_and_device_filtering(admin_client: Client) -> None:
+    now = timezone.now()
+    dev1 = Device.objects.create(friendly_name="Desktop", first_seen=now, last_seen=now)
+    dev2 = Device.objects.create(friendly_name="Server", first_seen=now, last_seen=now)
+    t1 = make_ai_usage_target(dev1, os_user="alice", tool=AiUsageTarget.Tool.CLAUDE, last_success_at=now)
+    t2 = make_ai_usage_target(dev2, os_user="bob", tool=AiUsageTarget.Tool.AGY, last_success_at=now)
+
+    # Old sample (10 days ago) and recent sample (2 hours ago) on t1.
+    make_ai_usage_sample(
+        t1,
+        taken_at=now - timedelta(days=10),
+        limits=[("seven_day", "", "7-day", 0.15, now - timedelta(days=5))],
+    )
+    make_ai_usage_sample(
+        t1,
+        taken_at=now - timedelta(hours=2),
+        limits=[("seven_day", "", "7-day", 0.35, now + timedelta(days=4))],
+    )
+    make_ai_usage_sample(
+        t2,
+        taken_at=now - timedelta(hours=1),
+        limits=[("gemini-5h", "Gemini", "5h", 0.10, now + timedelta(hours=3))],
+    )
+
+    # Invalid range falls back to default 7d.
+    resp_invalid = admin_client.get("/admin/ai-usage/?range=bogus")
+    assert resp_invalid.context["range_key"] == "7d"
+
+    # 24h range excludes the 10-day-old sample from the history chart.
+    resp_24h = admin_client.get("/admin/ai-usage/?range=24h")
+    assert resp_24h.context["range_key"] == "24h"
+    t1_section = next(s for s in resp_24h.context["sections"] if s.target_id == t1.pk)
+    assert t1_section.detail_limits[0].sample_count == 1
+
+    # All range includes both samples.
+    resp_all = admin_client.get("/admin/ai-usage/?range=all")
+    assert resp_all.context["range_key"] == "all"
+    t1_all = next(s for s in resp_all.context["sections"] if s.target_id == t1.pk)
+    assert t1_all.detail_limits[0].sample_count == 2
+
+    # Device filter shows only dev1 and displays the filter banner.
+    resp_dev = admin_client.get(f"/admin/ai-usage/?device={dev1.pk}")
+    assert resp_dev.status_code == 200
+    assert [s.target_id for s in resp_dev.context["sections"]] == [t1.pk]
+    content = resp_dev.content.decode()
+    assert "Filtered to device" in content
+    assert "Show all targets" in content
+    assert "Server" not in content
+
+
+def test_ai_usage_page_fallback_times_utc_and_escaping(admin_client: Client, settings: Settings) -> None:
+    settings.TIME_ZONE = "Australia/Sydney"
+    taken = datetime(2026, 1, 1, 12, 0, tzinfo=UTC)
+    dev = Device.objects.create(friendly_name="<script>alert(1)</script>", first_seen=taken, last_seen=taken)
+    target = make_ai_usage_target(
+        dev,
+        os_user="alice",
+        tool=AiUsageTarget.Tool.CLAUDE,
+        last_attempt_at=taken,
+        last_success_at=taken,
+        last_error="<img src=x onerror=1>",
+    )
+    make_ai_usage_sample(
+        target,
+        taken_at=taken,
+        cli_version="<b>2.1</b>",
+        email="alice@example.com",
+        org_name="<svg onload=1>",
+        plan="<i>pro</i>",
+        limits=[("custom_limit", "", "<script>bad</script>", 0.5, taken + timedelta(hours=2))],
+    )
+
+    response = admin_client.get("/admin/ai-usage/?range=all")
+    assert response.status_code == 200
+    content = response.content.decode()
+    assert "<script>alert(1)</script>" not in content
+    assert "&lt;script&gt;alert(1)&lt;/script&gt;" in content
+    assert "<img src=x onerror=1>" not in content
+    assert "&lt;img src=x onerror=1&gt;" in content
+    assert "<svg onload=1>" not in content
+    assert "&lt;svg onload=1&gt;" in content
+    assert "2026-01-01 12:00 UTC" in content
+    assert 'datetime="2026-01-01T12:00:00Z"' in content
+    assert "Period length unknown" in content
+
+
+def test_ai_usage_page_truncation_notice(admin_client: Client, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(ai_usage_views, "MAX_SAMPLES_PER_TARGET", 2)
+    now = timezone.now()
+    dev = Device.objects.create(friendly_name="Dev", first_seen=now, last_seen=now)
+    target = make_ai_usage_target(dev, os_user="alice", tool=AiUsageTarget.Tool.CLAUDE, last_success_at=now)
+    for idx in range(3):
+        make_ai_usage_sample(
+            target,
+            taken_at=now - timedelta(minutes=30 - idx * 10),
+            limits=[("five_hour", "", "5-hour", 0.1 * (idx + 1), now + timedelta(hours=4))],
+        )
+
+    response = admin_client.get("/admin/ai-usage/?range=all")
+    assert response.status_code == 200
+    assert "Showing the latest 2 samples for this target." in response.content.decode()
+
+
+def test_device_detail_links_to_ai_usage_only_when_target_exists(admin_client: Client) -> None:
+    now = timezone.now()
+    iface = make_interface("02:00:5e:00:00:91", first_seen=now, last_seen=now)
+    device = iface.device
+    detail_url = reverse("device_detail", args=[device.pk])
+    ai_usage_url = f"{reverse('ai_usage')}?device={device.pk}"
+
+    # Without an AiUsageTarget, no AI usage link is shown.
+    resp_without = admin_client.get(detail_url)
+    assert resp_without.status_code == 200
+    assert resp_without.context["ai_usage_targets"] == []
+    assert ai_usage_url not in resp_without.content.decode()
+
+    # With an AiUsageTarget, the AI usage link appears.
+    make_ai_usage_target(device, os_user="alice", tool=AiUsageTarget.Tool.CLAUDE)
+    resp_with = admin_client.get(detail_url)
+    assert resp_with.status_code == 200
+    assert len(resp_with.context["ai_usage_targets"]) == 1
+    assert f'href="{ai_usage_url}"' in resp_with.content.decode()
+
+
+def test_ai_usage_page_disabled_unnamed_expired_login_and_missing_device_filter(admin_client: Client) -> None:
+    now = timezone.now()
+    unnamed = Device.objects.create(friendly_name="", first_seen=now, last_seen=now)
+    target = make_ai_usage_target(
+        unnamed,
+        os_user="alice",
+        tool=AiUsageTarget.Tool.CLAUDE,
+        enabled=False,
+        last_success_at=now - timedelta(days=2),
+    )
+    make_ai_usage_sample(
+        target,
+        taken_at=now - timedelta(days=2),
+        login_expires_at=now - timedelta(hours=1),
+        limits=[("five_hour", "", "5-hour", 0.50, now - timedelta(days=1))],
+    )
+
+    resp = admin_client.get("/admin/ai-usage/?range=24h")
+    assert resp.status_code == 200
+    content = resp.content.decode()
+    assert "(unnamed)" in content
+    assert "Disabled" in content
+    assert "Login expired" in content
+    assert "Reset due" in content
+
+    missing = admin_client.get("/admin/ai-usage/?device=999999")
+    assert missing.status_code == 200
+    assert "Device 999999" in missing.content.decode()
+    assert "No AI usage targets configured for this device." in missing.content.decode()

@@ -7,6 +7,7 @@ from netrecon.core.health import healthz
 from netrecon.core.htmx import htmx_admin_view
 from netrecon.core.upgrade_views import start_upgrade, upgrade_page, upgrade_status_partial
 from netrecon.core.views import set_fingerbank_api_key, settings_page
+from netrecon.inventory.ai_usage_views import ai_usage_page
 from netrecon.inventory.views import (
     acknowledge_all_events,
     acknowledge_event,
@@ -24,6 +25,7 @@ urlpatterns = [
     # Ahead of the admin's own URLs, which would take them for an app's.
     path("admin/now/", htmx_admin_view(now_page), name="now"),
     path("admin/cast/", admin.site.admin_view(cast_page), name="cast"),
+    path("admin/ai-usage/", admin.site.admin_view(ai_usage_page), name="ai_usage"),
     path("admin/events/", admin.site.admin_view(events_page), name="events"),
     path(
         "admin/events/<int:event_id>/acknowledge/",
