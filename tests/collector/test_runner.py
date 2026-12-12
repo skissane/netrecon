@@ -1773,6 +1773,30 @@ def test_ai_usage_job(monkeypatch: pytest.MonkeyPatch, settings: Settings) -> No
     assert calls == [20]
 
 
+def test_ai_usage_job_host_address(monkeypatch: pytest.MonkeyPatch) -> None:
+    host_addresses: list[ai_usage.HostAddress] = []
+
+    def fake_prober(key_file: object, host_address: ai_usage.HostAddress) -> ai_usage.Prober:
+        host_addresses.append(host_address)
+        return lambda target, deadline: ""
+
+    monkeypatch.setattr(ai_usage, "ssh_prober", fake_prober)
+    monkeypatch.setattr(ai_usage, "run", lambda *, timeout, prober: True)
+    runner.ai_usage_job().run(5)
+    host_address = host_addresses[0]
+
+    gateway = lan.HostGateway(interface="eth0", address=ipaddress.IPv4Address("198.51.100.1"))
+    monkeypatch.setattr(runner, "find_lan_interface", lambda: LAN)
+    monkeypatch.setattr(runner, "find_host_gateway", lambda interface: gateway)
+    assert host_address() == gateway.address
+    monkeypatch.setattr(runner, "find_host_gateway", lambda interface: None)
+    with pytest.raises(activitywatch.PullError, match="^this machine: no bridge gateway$"):
+        host_address()
+    monkeypatch.setattr(runner, "find_lan_interface", lambda: None)
+    with pytest.raises(activitywatch.PullError, match="^this machine: no LAN interface$"):
+        host_address()
+
+
 @pytest.mark.django_db
 def test_run_creates_ssh_client_key(settings: Settings) -> None:
     stop = threading.Event()

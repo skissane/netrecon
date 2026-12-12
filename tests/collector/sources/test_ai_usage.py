@@ -233,19 +233,31 @@ def test_target_address(settings: Settings) -> None:
     assert ai_usage.target_address(target, lambda: gateway) == ipaddress.ip_address("192.0.2.30")
     settings.NETRECON_HOST_MACS = {target.device.interfaces.get().mac}
     assert ai_usage.target_address(target, lambda: gateway) == gateway
-    assert ai_usage.target_address(target, lambda: None) is None
+
+
+def no_gateway() -> ipaddress.IPv4Address:
+    raise aw.PullError("this machine: no bridge gateway")
 
 
 @pytest.mark.django_db
 def test_ssh_prober_errors(tmp_path: Path) -> None:
     target = make_target()
-    prober = ai_usage.ssh_prober(tmp_path / "missing_key", lambda: None)
+    prober = ai_usage.ssh_prober(tmp_path / "missing_key", no_gateway)
     with pytest.raises(aw.PullError, match="^client key: "):
         prober(target, time.monotonic() + 5)
     no_address = make_interface(next(_macs)).device
     other = AiUsageTarget.objects.create(device=no_address, os_user="bob", tool=AiUsageTarget.Tool.AGY)
-    with pytest.raises(aw.PullError, match="^no address$"):
+    with pytest.raises(aw.PullError, match=r"^no LAN address seen \(not this machine\)$"):
         prober(other, time.monotonic() + 5)
+
+
+@pytest.mark.django_db
+def test_ssh_prober_host_without_gateway(settings: Settings, tmp_path: Path) -> None:
+    target = make_target()
+    settings.NETRECON_HOST_MACS = {target.device.interfaces.get().mac}
+    prober = ai_usage.ssh_prober(tmp_path / "missing_key", no_gateway)
+    with pytest.raises(aw.PullError, match="^this machine: no bridge gateway$"):
+        prober(target, time.monotonic() + 5)
 
 
 # --- SSH exec, against an in-process paramiko server ----------------------------

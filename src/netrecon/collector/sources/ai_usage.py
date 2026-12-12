@@ -357,14 +357,18 @@ def store(target: AiUsageTarget, probe: Probe, now: datetime) -> AiUsageSample:
 
 
 Prober = Callable[[AiUsageTarget, float], str]
-HostAddress = Callable[[], ipaddress.IPv4Address | None]
+# netrecon's own host's bridge gateway; raises PullError saying why there isn't one.
+HostAddress = Callable[[], ipaddress.IPv4Address]
 
 
-def target_address(target: AiUsageTarget, host_address: HostAddress) -> IPAddress | None:
+def target_address(target: AiUsageTarget, host_address: HostAddress) -> IPAddress:
     """netrecon's own host over the bridge gateway, else the device's latest LAN address."""
     if target.device.is_host():
         return host_address()
-    return activitywatch.target_address(target.device)
+    address = activitywatch.target_address(target.device)
+    if address is None:
+        raise PullError("no LAN address seen (not this machine)")
+    return address
 
 
 def ssh_prober(key_file: Path, host_address: HostAddress) -> Prober:
@@ -372,8 +376,6 @@ def ssh_prober(key_file: Path, host_address: HostAddress) -> Prober:
 
     def probe_target(target: AiUsageTarget, deadline: float) -> str:
         address = target_address(target, host_address)
-        if address is None:
-            raise PullError("no address")
         try:
             key = sshkey.load_private_key(key_file)
         except (OSError, paramiko.SSHException) as error:
