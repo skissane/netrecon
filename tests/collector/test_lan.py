@@ -110,6 +110,38 @@ def test_parse_host_gateway_rejects_off_link_ipv6_and_empty_routes() -> None:
     assert lan.parse_host_gateway("", links, lan_link, [SUBNET], LAN_GATEWAY) is None
 
 
+def test_bridge_first_address() -> None:
+    links = lan.parse_ip_addr(read_fixture("ip_addr.json"))
+    lan_link = lan.find_lan_interface(links, [SUBNET])
+    assert lan.bridge_first_address(links, lan_link, [SUBNET], LAN_GATEWAY) == lan.HostGateway(
+        interface="eth0", address=ipaddress.IPv4Address("198.51.100.1")
+    )
+    # Never on the LAN link, in a LAN subnet, or the LAN gateway.
+    assert lan.bridge_first_address(links, links[1], [SUBNET], LAN_GATEWAY) is None
+    assert lan.bridge_first_address(links, lan_link, [SUBNET, ipaddress.ip_network("198.51.100.0/24")]) is None
+    assert lan.bridge_first_address(links, lan_link, [SUBNET], ipaddress.ip_address("198.51.100.1")) is None
+    # Not the link's own address, and not from a /31 or /32.
+    own = lan.Link("eth0", "02:00:5e:00:00:02", (ipaddress.ip_interface("198.51.100.1/24"),))
+    tiny = lan.Link("eth0", "02:00:5e:00:00:02", (ipaddress.ip_interface("198.51.100.2/31"),))
+    assert lan.bridge_first_address([own, tiny, lan_link], lan_link, [SUBNET]) is None
+
+
+def test_detect_host_gateway_without_bridge_default_route(monkeypatch: pytest.MonkeyPatch) -> None:
+    # gw_priority didn't take effect: the only default route is via the LAN.
+    links = lan.parse_ip_addr(read_fixture("ip_addr.json"))
+    lan_link = lan.find_lan_interface(links, [SUBNET])
+
+    def fake_run_tool(args: list[str], *, timeout: float) -> str:
+        if args == ["ip", "-j", "route", "show", "default"]:
+            return json.dumps([{"dst": "default", "gateway": "192.0.2.1", "dev": "eth1", "flags": []}])
+        return read_fixture("ip_addr.json")
+
+    monkeypatch.setattr(lan, "run_tool", fake_run_tool)
+    assert lan.detect_host_gateway(lan_link, [SUBNET, SUBNET6], LAN_GATEWAY) == lan.HostGateway(
+        interface="eth0", address=ipaddress.IPv4Address("198.51.100.1")
+    )
+
+
 def test_detect_host_gateway_and_tool_error(monkeypatch: pytest.MonkeyPatch) -> None:
     links = lan.parse_ip_addr(read_fixture("ip_addr.json"))
     lan_link = lan.find_lan_interface(links, [SUBNET])

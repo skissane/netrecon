@@ -3,7 +3,10 @@
 The container has two interfaces, on the default network and on the macvlan,
 and their names aren't fixed. The LAN one is the one with an address in
 ``NETRECON_LAN_SUBNET`` (or ``NETRECON_LAN_SUBNET6``); the host's address on
-the default (bridge) network is the IPv4 default gateway on the other interface.
+the default (bridge) network is the IPv4 default gateway on the other interface,
+or, when the default route goes via the LAN instead (Compose's ``gw_priority``
+doesn't always take effect), the first address of that interface's network,
+which Docker's IPAM makes the bridge's gateway unless told otherwise.
 """
 
 import dataclasses
@@ -124,6 +127,27 @@ def parse_host_gateway(
     return None
 
 
+def bridge_first_address(
+    links: Iterable[Link],
+    lan_link: Link,
+    lan_subnets: Sequence[IPNetwork],
+    lan_gateway: IPAddress | None = None,
+) -> HostGateway | None:
+    """The first address of the IPv4 network on a non-LAN Ethernet link: Docker's
+    default bridge gateway. For when no default route goes via the bridge."""
+    for link in links:
+        if link.name == lan_link.name or link.mac is None:
+            continue
+        for addr in link.addresses:
+            if not isinstance(addr, ipaddress.IPv4Interface) or addr.network.num_addresses < 4:
+                continue
+            gateway = addr.network.network_address + 1
+            if gateway == addr.ip or gateway == lan_gateway or any(gateway in subnet for subnet in lan_subnets):
+                continue
+            return HostGateway(interface=link.name, address=gateway)
+    return None
+
+
 def detect_host_gateway(
     lan_link: Link,
     lan_subnets: Sequence[IPNetwork],
@@ -132,7 +156,10 @@ def detect_host_gateway(
     timeout: float = 10,
 ) -> HostGateway | None:
     """Run ``ip -j route show default`` and ``ip -j addr show`` and return
-    the host's IPv4 bridge gateway, or ``None`` if there isn't a valid one."""
+    the host's IPv4 bridge gateway (from the default route, else the bridge
+    network's first address), or ``None`` if there isn't a valid one."""
     route_json = run_tool(["ip", "-j", "route", "show", "default"], timeout=timeout)
     links = parse_ip_addr(run_tool(["ip", "-j", "addr", "show"], timeout=timeout))
-    return parse_host_gateway(route_json, links, lan_link, lan_subnets, lan_gateway)
+    return parse_host_gateway(route_json, links, lan_link, lan_subnets, lan_gateway) or bridge_first_address(
+        links, lan_link, lan_subnets, lan_gateway
+    )

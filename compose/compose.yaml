@@ -123,8 +123,9 @@ services:
       # The host sees those probes from the bridge subnet rather than the LAN,
       # so host firewall rules and ListenAddress settings apply to that subnet.
       default:
-        # Keep the IPv4 default route on the bridge, not the macvlan, so the
-        # host's bridge gateway can be found (needs Docker Engine 28 or later).
+        # Keep the IPv4 default route on the bridge, not the macvlan (needs
+        # Docker Engine 28 or later). Where it doesn't take effect, the
+        # collector takes the bridge network's first address as the gateway.
         gw_priority: 1
       lan:
         # Fixed, so the collector stays the same device when it's recreated
