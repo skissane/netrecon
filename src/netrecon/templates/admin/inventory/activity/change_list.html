@@ -1,5 +1,11 @@
 {% extends "admin/change_list.html" %}
 
+{% load static %}
+
+{% block extrastyle %}
+  {{ block.super }}
+  <link rel="stylesheet" href="{% static 'inventory/object_tools.css' %}">
+{% endblock extrastyle %}
 {% block object-tools-items %}
   <li>
     <a href="{% url 'admin:inventory_activity_export' %}">Download JSONL</a>
@@ -10,9 +16,10 @@
     </li>
     <li>
       <form method="post"
-            action="{% url 'admin:inventory_activity_apply_rules' %}">
+            action="{% url 'admin:inventory_activity_apply_rules' %}"
+            class="object-tools-form">
         {% csrf_token %}
-        <button type="submit" class="button">Apply owner rules</button>
+        <button type="submit">Apply owner rules</button>
       </form>
     </li>
   {% endif %}

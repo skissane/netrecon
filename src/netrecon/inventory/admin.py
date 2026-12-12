@@ -382,7 +382,7 @@ class DeviceAdmin(admin.ModelAdmin[Device]):
     @override
     def save_model(self, request: HttpRequest, obj: Device, form: Any, change: bool) -> None:
         super().save_model(request, obj, form, change)
-        if obj.owner_id is not None and obj.owner is not None and obj.owner.kind == Owner.Kind.PERSON:
+        if "owner" in form.changed_data:
             apply_owner_rules(device_ids=[obj.pk])
 
     @admin.display(description="device", ordering="friendly_name")
@@ -1205,5 +1205,12 @@ class ActivityWatchTargetAdmin(admin.ModelAdmin[ActivityWatchTarget]):
     @override
     def save_model(self, request: HttpRequest, obj: ActivityWatchTarget, form: Any, change: bool) -> None:
         super().save_model(request, obj, form, change)
-        if obj.owner_id is not None and obj.owner is not None and obj.owner.kind == Owner.Kind.PERSON:
-            apply_owner_rules(device_ids=[obj.device_id])
+        if {"device", "os_user", "owner", "enabled"} & set(form.changed_data):
+            old_device = form.initial.get("device")
+            apply_owner_rules(device_ids={obj.device_id, old_device} - {None})
+
+    @override
+    def delete_model(self, request: HttpRequest, obj: ActivityWatchTarget) -> None:
+        device_id = obj.device_id
+        super().delete_model(request, obj)
+        apply_owner_rules(device_ids=[device_id])

@@ -48,8 +48,8 @@ def test_resolve_owner_rule_pure() -> None:
     open_cast = Activity(device=alice_device, source=Activity.Source.CAST, subject="YouTube", start=T0, end=None)
     assert resolve_owner_rule(open_cast, aw_target_owners={}) is None
 
-    # Already-attributed intervals (human, ai, rule, unknown) are skipped.
-    for by in (Activity.AttributedBy.HUMAN, Activity.AttributedBy.AI, Activity.AttributedBy.RULE):
+    # Human and AI attributions (owner or unknown) are skipped.
+    for by in (Activity.AttributedBy.HUMAN, Activity.AttributedBy.AI):
         attributed = Activity(
             device=alice_device,
             source=Activity.Source.CAST,
@@ -74,6 +74,20 @@ def test_resolve_owner_rule_pure() -> None:
         attributed_at=t1,
     )
     assert resolve_owner_rule(unknown, aw_target_owners={}) is None
+
+    # Rule attributions are recomputed.
+    prior_rule = Activity(
+        device=alice_device,
+        source=Activity.Source.CAST,
+        subject="YouTube",
+        start=T0,
+        end=t1,
+        attribution=Activity.Attribution.OWNER,
+        attributed_to=bob,
+        attributed_by=Activity.AttributedBy.RULE,
+        attributed_at=t1,
+    )
+    assert resolve_owner_rule(prior_rule, aw_target_owners={}) == RuleMatch(owner=alice, note={"rule": "device_owner"})
 
     # Closed Cast activity on person-owned device matches device_owner.
     closed_cast = Activity(device=alice_device, source=Activity.Source.CAST, subject="YouTube", start=T0, end=t1)
@@ -119,6 +133,11 @@ def test_format_rule_result_message() -> None:
     assert (
         format_rule_result_message(RuleAttributionResult(3, 1, 2))
         == "attributed 3 activities by rule (2 from ActivityWatch target, 1 from device owner)"
+    )
+    assert format_rule_result_message(RuleAttributionResult(0, 0, 0, cleared=1)) == "cleared 1 rule attribution"
+    assert (
+        format_rule_result_message(RuleAttributionResult(1, 1, 0, cleared=2))
+        == "attributed 1 activity by rule (from device owner); cleared 2 rule attributions"
     )
 
 
@@ -266,7 +285,7 @@ def test_apply_owner_rules_preserves_existing_attributions() -> None:
         attribution_note={"rule": "device_owner"},
     )
 
-    assert apply_owner_rules(now=t1 + timedelta(hours=1)) == RuleAttributionResult(0, 0, 0)
+    assert apply_owner_rules(now=t1 + timedelta(hours=1)) == RuleAttributionResult(1, 1, 0)
 
     human_owner.refresh_from_db()
     assert (human_owner.attributed_to, human_owner.attributed_by, human_owner.attribution_note) == (
@@ -286,8 +305,45 @@ def test_apply_owner_rules_preserves_existing_attributions() -> None:
         Activity.Attribution.UNKNOWN,
         Activity.AttributedBy.AI,
     )
+    # The stale rule attribution is recomputed from the current device owner.
     prior_rule.refresh_from_db()
-    assert (prior_rule.attributed_to, prior_rule.attributed_by) == (bob, Activity.AttributedBy.RULE)
+    assert (prior_rule.attributed_to, prior_rule.attributed_by) == (alice, Activity.AttributedBy.RULE)
+
+
+@pytest.mark.django_db
+def test_apply_owner_rules_recomputes_rule_attributions() -> None:
+    alice = make_owner("Alice", kind=Owner.Kind.PERSON)
+    bob = make_owner("Bob", kind=Owner.Kind.PERSON)
+    room = make_owner("Study", kind=Owner.Kind.ROOM)
+    dev = make_interface("02:00:5e:00:00:30").device
+    dev.owner = alice
+    dev.save(update_fields=["owner"])
+    target = ActivityWatchTarget.objects.create(device=dev, os_user="bob")
+    t1 = T0 + timedelta(minutes=5)
+    aw = make_activity(dev, source=Activity.Source.AW, subject="bob/aw-watcher-window_desk", start=T0, end=t1)
+
+    # No target owner yet: the device owner rule applies.
+    assert apply_owner_rules(now=t1) == RuleAttributionResult(1, 1, 0)
+    aw.refresh_from_db()
+    assert aw.attributed_to == alice
+
+    # Setting the target owner moves it.
+    target.owner = bob
+    target.save(update_fields=["owner"])
+    assert apply_owner_rules(now=t1) == RuleAttributionResult(1, 0, 1)
+    aw.refresh_from_db()
+    assert (aw.attributed_to, aw.attribution_note) == (bob, {"rule": "activitywatch_target", "os_user": "bob"})
+
+    # No rule matches any more: cleared.
+    target.owner = None
+    target.save(update_fields=["owner"])
+    dev.owner = room
+    dev.save(update_fields=["owner"])
+    assert apply_owner_rules(now=t1) == RuleAttributionResult(0, 0, 0, cleared=1)
+    aw.refresh_from_db()
+    assert aw.attribution is None
+    assert aw.attributed_to_id is None
+    assert aw.attributed_by is None
 
 
 @pytest.mark.django_db

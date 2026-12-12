@@ -1,14 +1,15 @@
 """Rule-based automatic attribution of closed ``Activity`` intervals.
 
-Rules attribute unattributed, closed intervals (``attributed_by="rule"``)
-whenever ownership already identifies a single person:
+Rules attribute closed intervals (``attributed_by="rule"``) whenever ownership
+already identifies a single person:
 
 1. An ``ActivityWatchTarget`` with a person ``owner`` (highest precedence for
    ``source="aw"`` matching ``(device_id, os_user)``).
 2. A ``Device`` whose ``owner`` is a person (fallback for all sources).
 
-Existing attributions (``human``, ``ai``, or ``rule``) and open intervals are
-never modified.
+Human and AI attributions and open intervals are never modified.
+Rule attributions are recomputed on each run: changed when ownership changes,
+cleared when no rule matches any more.
 """
 
 import dataclasses
@@ -41,6 +42,7 @@ class RuleAttributionResult:
     attributed: int
     by_device_owner: int
     by_aw_target: int
+    cleared: int = 0
 
 
 def aw_os_user(subject: str) -> str | None:
@@ -56,8 +58,13 @@ def resolve_owner_rule(
     *,
     aw_target_owners: Mapping[tuple[int, str], Owner | None],
 ) -> RuleMatch | None:
-    """Return the matching owner rule for ``activity``, or ``None`` if no rule applies."""
-    if activity.end is None or activity.attribution is not None or activity.attributed_by is not None:
+    """Return the matching owner rule for ``activity``, or ``None`` if no rule applies.
+
+    Rule attributions are ignored so they can be recomputed.
+    """
+    if activity.end is None:
+        return None
+    if activity.attributed_by is not None and activity.attributed_by != Activity.AttributedBy.RULE:
         return None
 
     if activity.source == Activity.Source.AW:
@@ -120,12 +127,13 @@ def apply_owner_rules(
     device_ids: Collection[int] | None = None,
     now: datetime | None = None,
 ) -> RuleAttributionResult:
-    """Attribute unattributed closed activities matching owner rules atomically."""
+    """Attribute closed activities by owner rules and recompute earlier rule attributions, atomically."""
     if (activity_ids is not None and not activity_ids) or (device_ids is not None and not device_ids):
         return RuleAttributionResult(attributed=0, by_device_owner=0, by_aw_target=0)
 
     by_device_owner = 0
     by_aw_target = 0
+    cleared = 0
 
     with transaction.atomic():
         applied_at = now if now is not None else timezone.now()
@@ -137,19 +145,29 @@ def apply_owner_rules(
             owner_filter |= Q(source=Activity.Source.AW, device_id__in=aw_device_ids)
 
         base_qs = (
-            Activity.objects.filter(end__isnull=False, attribution__isnull=True)
-            .filter(owner_filter)
+            Activity.objects.filter(end__isnull=False)
+            .filter((Q(attribution__isnull=True) & owner_filter) | Q(attributed_by=Activity.AttributedBy.RULE))
             .select_related("device", "device__owner")
         )
         if device_ids is not None:
             base_qs = base_qs.filter(device_id__in=device_ids)
 
         def process_batch(activities: list[Activity]) -> None:
-            nonlocal by_device_owner, by_aw_target
+            nonlocal by_device_owner, by_aw_target, cleared
             to_update: list[Activity] = []
             for activity in activities:
                 match = resolve_owner_rule(activity, aw_target_owners=aw_target_owners)
                 if match is None:
+                    if activity.attributed_by == Activity.AttributedBy.RULE:
+                        activity.clear_attribution()
+                        to_update.append(activity)
+                        cleared += 1
+                    continue
+                if (
+                    activity.attributed_by == Activity.AttributedBy.RULE
+                    and activity.attributed_to_id == match.owner.pk
+                    and activity.attribution_note == match.note
+                ):
                     continue
                 activity.attribute_to(
                     match.owner,
@@ -183,13 +201,15 @@ def apply_owner_rules(
         attributed=by_device_owner + by_aw_target,
         by_device_owner=by_device_owner,
         by_aw_target=by_aw_target,
+        cleared=cleared,
     )
 
 
 def format_rule_result_message(result: RuleAttributionResult) -> str:
     """Return a terse summary message for the admin flash banner."""
+    cleared = f"cleared {result.cleared} rule {'attribution' if result.cleared == 1 else 'attributions'}"
     if result.attributed == 0:
-        return "no activities matched owner rules"
+        return cleared if result.cleared else "no activities matched owner rules"
     noun = "activity" if result.attributed == 1 else "activities"
     if result.by_aw_target and result.by_device_owner:
         detail = f"{result.by_aw_target} from ActivityWatch target, {result.by_device_owner} from device owner"
@@ -197,4 +217,5 @@ def format_rule_result_message(result: RuleAttributionResult) -> str:
         detail = "from ActivityWatch target"
     else:
         detail = "from device owner"
-    return f"attributed {result.attributed} {noun} by rule ({detail})"
+    attributed = f"attributed {result.attributed} {noun} by rule ({detail})"
+    return f"{attributed}; {cleared}" if result.cleared else attributed

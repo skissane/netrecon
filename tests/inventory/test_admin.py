@@ -1327,28 +1327,38 @@ def test_device_admin_save_backfills_owner_rules(admin_client: Client) -> None:
         attributed_at=t1,
     )
 
-    resp = admin_client.post(
-        reverse("admin:inventory_device_change", args=[device.pk]),
-        {
-            "friendly_name": "Alice TV",
-            "owner": str(alice.pk),
-            "category": "TV",
-            "notes": "",
-            "interfaces-TOTAL_FORMS": "1",
-            "interfaces-INITIAL_FORMS": "1",
-            "interfaces-MIN_NUM_FORMS": "0",
-            "interfaces-MAX_NUM_FORMS": "1000",
-            "interfaces-0-id": str(device.interfaces.get().pk),
-            "interfaces-0-device": str(device.pk),
-        },
-    )
-    assert resp.status_code == 302
+    def post_owner(owner: Owner) -> int:
+        resp = admin_client.post(
+            reverse("admin:inventory_device_change", args=[device.pk]),
+            {
+                "friendly_name": "Alice TV",
+                "owner": str(owner.pk),
+                "category": "TV",
+                "notes": "",
+                "interfaces-TOTAL_FORMS": "1",
+                "interfaces-INITIAL_FORMS": "1",
+                "interfaces-MIN_NUM_FORMS": "0",
+                "interfaces-MAX_NUM_FORMS": "1000",
+                "interfaces-0-id": str(device.interfaces.get().pk),
+                "interfaces-0-device": str(device.pk),
+            },
+        )
+        return resp.status_code
+
+    assert post_owner(alice) == 302
 
     closed_cast.refresh_from_db()
     open_cast.refresh_from_db()
     ai_cast.refresh_from_db()
     assert (closed_cast.attributed_to, closed_cast.attributed_by) == (alice, Activity.AttributedBy.RULE)
     assert open_cast.attribution is None
+    assert (ai_cast.attributed_to, ai_cast.attributed_by) == (bob, Activity.AttributedBy.AI)
+
+    # A room owner matches no rule, so the rule attribution is cleared.
+    assert post_owner(make_owner("Lounge", kind=Owner.Kind.ROOM)) == 302
+    closed_cast.refresh_from_db()
+    ai_cast.refresh_from_db()
+    assert closed_cast.attribution is None
     assert (ai_cast.attributed_to, ai_cast.attributed_by) == (bob, Activity.AttributedBy.AI)
 
 

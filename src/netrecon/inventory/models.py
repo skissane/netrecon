@@ -729,7 +729,7 @@ class ActivityWatchTarget(models.Model):
     @override
     def clean(self) -> None:
         super().clean()
-        if self.owner_id is not None and self.owner is not None and self.owner.kind != Owner.Kind.PERSON:
+        if self.owner is not None and self.owner.kind != Owner.Kind.PERSON:
             raise ValidationError({"owner": "must be a person"})
 
     @override
