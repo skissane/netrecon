@@ -10,6 +10,53 @@ permissions:
   contents: read
 
 jobs:
+  review:
+    if: >-
+      github.event_name == 'pull_request' &&
+      github.event.pull_request.head.repo.full_name == github.repository &&
+      github.event.pull_request.user.login != 'dependabot[bot]' &&
+      github.actor != 'dependabot[bot]' && github.triggering_actor != 'dependabot[bot]'
+    strategy:
+      fail-fast: false
+      matrix:
+        report: [long-files, added-strings]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      pull-requests: write
+    concurrency: ${{ matrix.report }}-${{ github.event.pull_request.number }}
+    steps:
+      - uses: actions/checkout@v7.0.1
+        with:
+          persist-credentials: false
+          ref: ${{ github.event.pull_request.base.sha || github.sha }}
+
+      - name: Set up uv and just
+        uses: sjktools/repoutils/.github/actions/setup-uv-just@v0.6.3
+        with:
+          uv-version: "0.13.5"
+          just-version: "1.58.0"
+          enable-cache: false
+
+      # Only read files and Git history here. Run uv from the trusted base.
+      - uses: actions/checkout@v7.0.1
+        with:
+          persist-credentials: false
+          ref: ${{ github.event.pull_request.head.sha }}
+          fetch-depth: 0
+          path: head
+
+      - name: Update the review notice
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+          REPORT: ${{ matrix.report }}
+          PR: ${{ github.event.pull_request.number }}
+          BASE: ${{ github.event.pull_request.base.sha }}
+          COMMIT: ${{ github.event.pull_request.head.sha }}
+        run: |
+          uv run --locked --only-group repoutils repoutils "$REPORT" --directory head \
+            --base "$BASE" --commit "$COMMIT" --post "$PR" --author 'github-actions[bot]'
+
   test:
     runs-on: ubuntu-latest
     steps:
