@@ -30,6 +30,7 @@ repoutils = ["repoutils>=0.6.3"]
 dev = [
     { include-group = "repoutils" },
     "coverage>=7.17.0",
+    "diff-cover>=11.0.5",
     "django-stubs[compatible-mypy]>=6.1.2",
     "djlint>=1.49.2",
     "pytest>=9.2.0",
@@ -59,8 +60,8 @@ tolerated = ["ios", "pyemscripten"]
 
 [tool.repoutils.justfile]
 omit = [
-    # CI reports overall coverage and has no PR comment or status jobs.
-    "patch-coverage", "diff-cover", "patch-coverage-post", "coverage-status-post", "wait-for-base-coverage",
+    # Posting jobs use the trusted base directly, including before this justfile lands.
+    "patch-coverage-post", "coverage-status-post",
     "long-files", "added-strings",
     # Strict mypy is the type checker. Dependencies live in uv.lock.
     "pyright", "requirements-check", "requirements-fix",

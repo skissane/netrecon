@@ -101,6 +101,17 @@ test:
 coverage:
     uv run --group dev pytest --cov=src/netrecon --cov=install --cov-report=term --cov-report=xml --junitxml=junit.xml -o junit_family=legacy
 
+# Measure changed lines and branches against the merge base
+patch-coverage base='origin/master': coverage (diff-cover base)
+
+[positional-arguments]
+diff-cover base='origin/master' *args:
+    base="$1"; shift; uv run --locked --group dev diff-cover coverage.xml --branch-coverage --compare-branch="$base" "$@"
+
+[positional-arguments]
+wait-for-base-coverage *args:
+    uv run --locked --only-group repoutils repoutils wait-for-base-coverage "$@"
+
 # Check that compose/compose.yaml is valid with compose/example.env's values
 compose-check:
     docker compose --env-file compose/example.env -f compose/compose.yaml config --quiet
@@ -158,4 +169,4 @@ check: whitespace-check sentence-per-line-check links-check doubled-spaces-check
 fix: doubled-spaces-fix pins-fix actions-lock lint-fix fmt templates-fmt just-fmt
 
 # Run everything the CI workflow runs
-ci: lock-check sync check coverage compose-check docker-build docker-smoke
+ci: lock-check sync check patch-coverage compose-check docker-build docker-smoke
