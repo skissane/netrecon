@@ -38,7 +38,7 @@ When you change the CI workflow's steps, change the `ci` recipe to match.
 `just check-justfile` checks recipe names and dependencies against the repoutils standard.
 The omissions in `pyproject.toml` explain which recipes do not apply here.
 `just check-pins` checks tool versions and consistent action references.
-Locking actions to commits belongs to phase 3.
+`just actions-lock-check` verifies the workflow lock and `just actions-lock` refreshes it.
 
 Keep `repoutils check-prose` advisory.
 The default limits flag the module descriptions here, README instructions and the manual checklist.
