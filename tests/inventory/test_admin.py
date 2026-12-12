@@ -1235,3 +1235,169 @@ def test_activity_upload_permissions(client: Client) -> None:
 
     assert "Upload JSONL" in client.get(changelist_url).content.decode()
     assert client.get(upload_url).status_code == 200
+
+
+def test_activitywatch_target_admin_owner_and_backfill(admin_client: Client) -> None:
+    alice = make_owner("Alice", kind=Owner.Kind.PERSON)
+    bob = make_owner("Bob", kind=Owner.Kind.PERSON)
+    room = make_owner("Living Room", kind=Owner.Kind.ROOM)
+    household = make_owner("Household", kind=Owner.Kind.HOUSEHOLD)
+    device = make_interface().device
+    t1 = T0 + timedelta(minutes=10)
+
+    closed_aw = make_activity(
+        device, source=Activity.Source.AW, subject="alice/aw-watcher-window_desk", start=T0, end=t1, source_key="1"
+    )
+    other_aw = make_activity(
+        device, source=Activity.Source.AW, subject="bob/aw-watcher-window_desk", start=T0, end=t1, source_key="2"
+    )
+    human_aw = make_activity(
+        device,
+        source=Activity.Source.AW,
+        subject="alice/aw-watcher-window_desk",
+        start=t1,
+        end=t1 + timedelta(minutes=5),
+        source_key="3",
+        attributed_to=bob,
+        attribution=Activity.Attribution.OWNER,
+        attributed_by=Activity.AttributedBy.HUMAN,
+        attributed_at=t1,
+    )
+
+    add_url = reverse("admin:inventory_activitywatchtarget_add")
+    add_html = admin_client.get(add_url).content.decode()
+    assert alice.name in add_html
+    assert room.name not in add_html
+    assert household.name not in add_html
+
+    resp = admin_client.post(
+        add_url,
+        {
+            "device": str(device.pk),
+            "os_user": "alice",
+            "owner": str(alice.pk),
+            "port": "5601",
+            "ssh_user": "netrecon-aw",
+            "api_key": "secret-key",
+            "enabled": "on",
+        },
+    )
+    assert resp.status_code == 302
+    target = ActivityWatchTarget.objects.get(device=device, os_user="alice")
+    assert target.owner == alice
+
+    closed_aw.refresh_from_db()
+    other_aw.refresh_from_db()
+    human_aw.refresh_from_db()
+    assert (closed_aw.attributed_to, closed_aw.attributed_by) == (alice, Activity.AttributedBy.RULE)
+    assert other_aw.attribution is None
+    assert (human_aw.attributed_to, human_aw.attributed_by) == (bob, Activity.AttributedBy.HUMAN)
+
+    changelist_html = admin_client.get(reverse("admin:inventory_activitywatchtarget_changelist")).content.decode()
+    assert alice.name in changelist_html
+
+    # OwnerAdminForm blocks changing a person's kind while referenced by an ActivityWatchTarget.
+    kind_resp = admin_client.post(
+        reverse("admin:inventory_owner_change", args=[alice.pk]),
+        {"name": "Alice", "kind": Owner.Kind.HOUSEHOLD, "notes": ""},
+    )
+    assert kind_resp.status_code == 200
+    assert "Clear this person from ActivityWatch targets before changing kind." in kind_resp.content.decode()
+    alice.refresh_from_db()
+    assert alice.kind == Owner.Kind.PERSON
+
+
+def test_device_admin_save_backfills_owner_rules(admin_client: Client) -> None:
+    alice = make_owner("Alice", kind=Owner.Kind.PERSON)
+    bob = make_owner("Bob", kind=Owner.Kind.PERSON)
+    device = make_interface().device
+    t1 = T0 + timedelta(minutes=10)
+
+    closed_cast = make_activity(device, source=Activity.Source.CAST, subject="YouTube", start=T0, end=t1)
+    open_cast = make_activity(device, source=Activity.Source.CAST, subject="Netflix", start=t1, end=None)
+    ai_cast = make_activity(
+        device,
+        source=Activity.Source.CAST,
+        subject="Spotify",
+        start=T0 + timedelta(minutes=2),
+        end=t1,
+        attributed_to=bob,
+        attribution=Activity.Attribution.OWNER,
+        attributed_by=Activity.AttributedBy.AI,
+        attributed_at=t1,
+    )
+
+    def post_owner(owner: Owner) -> int:
+        resp = admin_client.post(
+            reverse("admin:inventory_device_change", args=[device.pk]),
+            {
+                "friendly_name": "Alice TV",
+                "owner": str(owner.pk),
+                "category": "TV",
+                "notes": "",
+                "interfaces-TOTAL_FORMS": "1",
+                "interfaces-INITIAL_FORMS": "1",
+                "interfaces-MIN_NUM_FORMS": "0",
+                "interfaces-MAX_NUM_FORMS": "1000",
+                "interfaces-0-id": str(device.interfaces.get().pk),
+                "interfaces-0-device": str(device.pk),
+            },
+        )
+        return resp.status_code
+
+    assert post_owner(alice) == 302
+
+    closed_cast.refresh_from_db()
+    open_cast.refresh_from_db()
+    ai_cast.refresh_from_db()
+    assert (closed_cast.attributed_to, closed_cast.attributed_by) == (alice, Activity.AttributedBy.RULE)
+    assert open_cast.attribution is None
+    assert (ai_cast.attributed_to, ai_cast.attributed_by) == (bob, Activity.AttributedBy.AI)
+
+    # A room owner matches no rule, so the rule attribution is cleared.
+    assert post_owner(make_owner("Lounge", kind=Owner.Kind.ROOM)) == 302
+    closed_cast.refresh_from_db()
+    ai_cast.refresh_from_db()
+    assert closed_cast.attribution is None
+    assert (ai_cast.attributed_to, ai_cast.attributed_by) == (bob, Activity.AttributedBy.AI)
+
+
+def test_activity_admin_apply_rules_view_and_permissions(client: Client) -> None:
+    alice = make_owner("Alice", kind=Owner.Kind.PERSON)
+    device = make_interface().device
+    device.owner = alice
+    device.save(update_fields=["owner"])
+    activity = make_activity(device, start=T0, end=T0 + timedelta(minutes=5))
+
+    changelist_url = reverse("admin:inventory_activity_changelist")
+    apply_url = reverse("admin:inventory_activity_apply_rules")
+
+    # Anonymous user redirects to login.
+    anon = client.post(apply_url)
+    assert anon.status_code == 302
+    assert "/login/" in anon["Location"]
+
+    # Staff user with only view_activity gets 403 and does not see the button.
+    staff = User.objects.create_user(username="rules_viewer", password="x", is_staff=True)
+    activity_ct = ContentType.objects.get_for_model(Activity)
+    staff.user_permissions.add(Permission.objects.get(content_type=activity_ct, codename="view_activity"))
+    client.force_login(staff)
+    assert "Apply owner rules" not in client.get(changelist_url).content.decode()
+    assert client.post(apply_url).status_code == 403
+    assert client.get(apply_url).status_code == 403
+
+    # Superuser sees the button, GET is rejected with 405, POST applies rules and flashes summary.
+    client.force_login(User.objects.create_superuser(username="rules_admin", password="x"))
+    changelist_html = client.get(changelist_url).content.decode()
+    assert apply_url in changelist_html
+    assert "Apply owner rules" in changelist_html
+    assert client.get(apply_url).status_code == 405
+
+    post_resp = client.post(apply_url)
+    assert post_resp.status_code == 302
+    assert post_resp["Location"] == changelist_url
+    assert [str(m) for m in get_messages(post_resp.wsgi_request)] == [
+        "attributed 1 activity by rule (from device owner)"
+    ]
+    activity.refresh_from_db()
+    assert (activity.attributed_to, activity.attributed_by) == (alice, Activity.AttributedBy.RULE)

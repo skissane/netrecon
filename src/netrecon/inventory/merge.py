@@ -16,6 +16,7 @@ from django.db import transaction
 from django.db.models import Max, Min, Q
 from django.utils import timezone
 
+from netrecon.inventory.activity_rules import apply_owner_rules
 from netrecon.inventory.models import Activity, ActivityWatchTarget, Device, Event, Fact, Interface, ScanRequest
 
 _IGNORED_HOSTNAMES = frozenset({"localhost"})
@@ -128,7 +129,9 @@ def merge_devices(
         moved_events = Event.objects.filter(device_id__in=source_ids).update(device=target_obj)
         moved_activities = Activity.objects.filter(device_id__in=source_ids).update(device=target_obj)
         ScanRequest.objects.filter(device_id__in=source_ids).update(device=target_obj)
-        ActivityWatchTarget.objects.filter(device_id__in=source_ids).update(device=target_obj)
+        moved_aw_targets = ActivityWatchTarget.objects.filter(device_id__in=source_ids).update(device=target_obj)
+        if moved_activities or moved_aw_targets:
+            apply_owner_rules(device_ids=[target_obj.pk], now=when)
 
         bounds = target_obj.interfaces.aggregate(first=Min("first_seen"), last=Max("last_seen"))
         target_obj.first_seen = bounds["first"] if bounds["first"] is not None else fallback_first

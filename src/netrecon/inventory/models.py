@@ -701,6 +701,15 @@ class ActivityWatchTarget(models.Model):
 
     device = models.ForeignKey(Device, on_delete=models.CASCADE, related_name="activitywatch_targets")
     os_user = models.CharField("OS user", max_length=100)
+    owner = models.ForeignKey(
+        Owner,
+        on_delete=models.SET_NULL,
+        null=True,
+        blank=True,
+        related_name="activitywatch_targets",
+        limit_choices_to={"kind": Owner.Kind.PERSON},
+        help_text="Person who uses this OS account; their ActivityWatch activities are attributed to them.",
+    )
     port = models.PositiveIntegerField(
         default=5601, validators=[MinValueValidator(1), MaxValueValidator(65535)], help_text="On 127.0.0.1."
     )
@@ -716,6 +725,12 @@ class ActivityWatchTarget(models.Model):
 
     class Meta:
         verbose_name = "ActivityWatch target"
+
+    @override
+    def clean(self) -> None:
+        super().clean()
+        if self.owner is not None and self.owner.kind != Owner.Kind.PERSON:
+            raise ValidationError({"owner": "must be a person"})
 
     @override
     def __str__(self) -> str:

@@ -20,7 +20,14 @@ from django.db.models import Case, Count, DurationField, ExpressionWrapper, F, M
 from django.db.models.functions import Concat
 from django.forms.renderers import BaseRenderer
 from django.forms.widgets import TextInput
-from django.http import HttpRequest, HttpResponse, HttpResponseBase, HttpResponseRedirect, StreamingHttpResponse
+from django.http import (
+    HttpRequest,
+    HttpResponse,
+    HttpResponseBase,
+    HttpResponseNotAllowed,
+    HttpResponseRedirect,
+    StreamingHttpResponse,
+)
 from django.shortcuts import get_object_or_404
 from django.template.response import TemplateResponse
 from django.urls import URLPattern, path, reverse
@@ -46,6 +53,7 @@ from netrecon.inventory.activity_import import (
     plan_attribution_import,
     serialize_parsed_rows,
 )
+from netrecon.inventory.activity_rules import apply_owner_rules, format_rule_result_message
 from netrecon.inventory.addresses import address_sort_key
 from netrecon.inventory.merge import (
     can_split,
@@ -242,6 +250,8 @@ class OwnerAdminForm(forms.ModelForm[Owner]):
             self.add_error("kind", "Remove this person from rooms' usual people before changing kind.")
         if kind == Owner.Kind.ROOM and self.instance.pk and self.instance.attributed_activities.exists():
             self.add_error("kind", "Clear activities attributed to this owner before changing kind to room.")
+        if kind != Owner.Kind.PERSON and self.instance.pk and self.instance.activitywatch_targets.exists():
+            self.add_error("kind", "Clear this person from ActivityWatch targets before changing kind.")
         return cleaned
 
 
@@ -368,6 +378,12 @@ class DeviceAdmin(admin.ModelAdmin[Device]):
             "category": DatalistTextInput(_category_suggestions()),
         }
         return super().get_form(request, obj, change, **kwargs)
+
+    @override
+    def save_model(self, request: HttpRequest, obj: Device, form: Any, change: bool) -> None:
+        super().save_model(request, obj, form, change)
+        if "owner" in form.changed_data:
+            apply_owner_rules(device_ids=[obj.pk])
 
     @admin.display(description="device", ordering="friendly_name")
     def name(self, device: Device) -> SafeString:
@@ -960,8 +976,22 @@ class ActivityAdmin(ReadOnlyAdmin[Activity]):
         custom = [
             path("export/", self.admin_site.admin_view(self.export_view), name="inventory_activity_export"),
             path("upload/", self.admin_site.admin_view(self.upload_view), name="inventory_activity_upload"),
+            path(
+                "apply-rules/",
+                self.admin_site.admin_view(self.apply_rules_view),
+                name="inventory_activity_apply_rules",
+            ),
         ]
         return custom + super().get_urls()
+
+    def apply_rules_view(self, request: HttpRequest) -> HttpResponse:
+        if not self.has_attribute_permission(request):
+            raise PermissionDenied
+        if request.method != "POST":
+            return HttpResponseNotAllowed(["POST"])
+        result = apply_owner_rules()
+        self.message_user(request, format_rule_result_message(result), level=messages.SUCCESS)
+        return HttpResponseRedirect(reverse("admin:inventory_activity_changelist"))
 
     @override
     def changelist_view(self, request: HttpRequest, extra_context: dict[str, Any] | None = None) -> HttpResponse:
@@ -1159,15 +1189,28 @@ class ActivityAdmin(ReadOnlyAdmin[Activity]):
 class ActivityWatchTargetForm(forms.ModelForm[ActivityWatchTarget]):
     class Meta:
         model = ActivityWatchTarget
-        fields = ("device", "os_user", "port", "ssh_user", "api_key", "enabled")
+        fields = ("device", "os_user", "owner", "port", "ssh_user", "api_key", "enabled")
         widgets = {"api_key": forms.PasswordInput(render_value=True, attrs={"autocomplete": "off"})}
 
 
 @admin.register(ActivityWatchTarget)
 class ActivityWatchTargetAdmin(admin.ModelAdmin[ActivityWatchTarget]):
     form = ActivityWatchTargetForm
-    list_display = ("os_user", "device", "port", "enabled", "last_success_at", "last_error")
-    list_filter = ("enabled",)
-    list_select_related = ("device",)
+    list_display = ("os_user", "owner", "device", "port", "enabled", "last_success_at", "last_error")
+    list_filter = ("enabled", "owner")
+    list_select_related = ("device", "owner")
     autocomplete_fields = ("device",)
     readonly_fields = ("last_attempt_at", "last_success_at", "last_error", "last_window_at", "last_titled_window_at")
+
+    @override
+    def save_model(self, request: HttpRequest, obj: ActivityWatchTarget, form: Any, change: bool) -> None:
+        super().save_model(request, obj, form, change)
+        if {"device", "os_user", "owner", "enabled"} & set(form.changed_data):
+            old_device = form.initial.get("device")
+            apply_owner_rules(device_ids={obj.device_id, old_device} - {None})
+
+    @override
+    def delete_model(self, request: HttpRequest, obj: ActivityWatchTarget) -> None:
+        device_id = obj.device_id
+        super().delete_model(request, obj)
+        apply_owner_rules(device_ids=[device_id])

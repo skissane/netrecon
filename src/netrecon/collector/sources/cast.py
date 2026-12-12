@@ -39,6 +39,7 @@ from pychromecast.models import CastInfo, HostServiceInfo
 from netrecon.collector import events, ingest, lan
 from netrecon.collector.sources import neigh
 from netrecon.collector.tools import ToolError
+from netrecon.inventory.activity_rules import apply_owner_rules
 from netrecon.inventory.addresses import IPAddress
 from netrecon.inventory.models import Activity, AddressSighting, CastStatus, Interface, ScanRun, online_since
 
@@ -531,6 +532,7 @@ def _sync_cast_activities(
 
     if to_close:
         Activity.objects.bulk_update(to_close, ["end"])
+        apply_owner_rules(activity_ids=[interval.pk for interval in to_close], now=started)
     if to_create:
         Activity.objects.bulk_create(to_create)
 

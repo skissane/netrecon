@@ -15,6 +15,7 @@ from pytest_django.fixtures import Settings
 from netrecon.inventory.models import (
     HEARTBEAT_MAX_AGE,
     Activity,
+    ActivityWatchTarget,
     AddressSighting,
     CollectorHeartbeat,
     Device,
@@ -576,3 +577,28 @@ def test_device_is_host_and_online_tracks_heartbeat(settings: Settings) -> None:
     assert not beat.is_fresh(T0)
     assert not host_device.is_online(T0)
     assert list(Device.objects.filter(online_devices_q(T0)).values_list("pk", flat=True)) == [other_device.pk]
+
+
+def test_activitywatch_target_owner_validation_and_set_null(interface: Interface) -> None:
+    alice = Owner.objects.create(name="Alice", kind=Owner.Kind.PERSON)
+    room = Owner.objects.create(name="Living Room", kind=Owner.Kind.ROOM)
+    household = Owner.objects.create(name="Household", kind=Owner.Kind.HOUSEHOLD)
+
+    no_owner = ActivityWatchTarget(device=interface.device, os_user="alice", port=5601, api_key="k1")
+    no_owner.full_clean()
+
+    person_target = ActivityWatchTarget(device=interface.device, os_user="alice", owner=alice, port=5601, api_key="k1")
+    person_target.full_clean()
+    person_target.save()
+
+    for bad_owner in (room, household):
+        bad_target = ActivityWatchTarget(
+            device=interface.device, os_user="bob", owner=bad_owner, port=5602, api_key="k2"
+        )
+        with pytest.raises(ValidationError) as exc_info:
+            bad_target.full_clean()
+        assert "owner" in exc_info.value.message_dict
+
+    alice.delete()
+    person_target.refresh_from_db()
+    assert person_target.owner is None
