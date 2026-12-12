@@ -18,6 +18,8 @@ from netrecon.collector.sources import activitywatch, fingerbank
 from netrecon.core import cf_access
 from netrecon.inventory.models import (
     ActivityWatchTarget,
+    AiUsageSample,
+    AiUsageTarget,
     CollectorHeartbeat,
     Event,
     FingerbankCache,
@@ -219,8 +221,10 @@ def test_overall() -> None:
 @pytest.mark.django_db
 def test_sources_follow_settings(settings: Settings) -> None:
     settings.NETRECON_LAN_SUBNETS = SUBNETS
-    assert "activitywatch" not in {source.name for source in health.sources()}
-    ActivityWatchTarget.objects.create(device=make_interface().device, os_user="alice", api_key="k")
+    assert {"activitywatch", "ai_usage"}.isdisjoint(source.name for source in health.sources())
+    device = make_interface().device
+    ActivityWatchTarget.objects.create(device=device, os_user="alice", api_key="k")
+    AiUsageTarget.objects.create(device=device, os_user="alice", tool=AiUsageTarget.Tool.CLAUDE)
     settings.NETRECON_ARP_SCAN_INTERVAL = timedelta(minutes=7)
     settings.NETRECON_PASSIVE_ENABLED = True
     settings.NETRECON_PASSIVE_REPORT_INTERVAL = timedelta(minutes=6)
@@ -671,6 +675,52 @@ def test_run_checks_includes_activitywatch_targets(settings: Settings, tmp_path:
     assert "SSH client key" in names
     assert f"ActivityWatch alice@{device}" in names
     assert f"ActivityWatch bob@{device}" not in names
+
+
+@pytest.mark.django_db
+def test_check_ai_usage_target() -> None:
+    device = make_interface().device
+    device.friendly_name = "desk"
+    device.save()
+    target = AiUsageTarget.objects.create(device=device, os_user="alice", tool=AiUsageTarget.Tool.CLAUDE)
+    name = "AI usage Claude Code alice@desk"
+    assert health.check_ai_usage_target(target, T0) == Check(name, Status.PENDING, "no poll yet")
+
+    target.last_attempt_at = T0 - timedelta(minutes=1)
+    target.last_error = "auth failed"
+    check = health.check_ai_usage_target(target, T0)
+    assert (check.status, check.detail) == (Status.FAILED, "last poll failed (1m ago): auth failed")
+
+    target.last_error = ""
+    target.last_success_at = T0 - timedelta(minutes=1)
+    assert health.check_ai_usage_target(target, T0) == Check(name, Status.OK, "last poll 1m ago")
+
+    sample = AiUsageSample.objects.create(
+        target=target, taken_at=T0, cli_version="2.1.300", login_expires_at=T0 + timedelta(days=10)
+    )
+    check = health.check_ai_usage_target(target, T0)
+    assert (check.status, check.detail) == (Status.OK, "last poll 1m ago; 2.1.300; login expires in 10d")
+
+    sample.login_expires_at = T0 + timedelta(days=2)
+    sample.save()
+    check = health.check_ai_usage_target(target, T0)
+    assert (check.status, check.detail) == (Status.FAILED, "login expires in 2d")
+    sample.login_expires_at = T0 - timedelta(minutes=5)
+    sample.save()
+    assert health.check_ai_usage_target(target, T0).detail == "login expired"
+
+
+@pytest.mark.django_db
+def test_run_checks_includes_ai_usage_targets(settings: Settings, tmp_path: Path) -> None:
+    settings.NETRECON_SSH_CLIENT_KEY_FILE = tmp_path / "ssh_client_key"
+    device = make_interface().device
+    AiUsageTarget.objects.create(device=device, os_user="alice", tool=AiUsageTarget.Tool.AGY)
+    AiUsageTarget.objects.create(device=device, os_user="bob", tool=AiUsageTarget.Tool.AGY, enabled=False)
+    names = [check.name for check in health.run_checks(T0)]
+    assert "Source ai_usage" in names
+    assert "SSH client key" in names
+    assert f"AI usage Antigravity alice@{device}" in names
+    assert f"AI usage Antigravity bob@{device}" not in names
 
 
 @pytest.mark.django_db

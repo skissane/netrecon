@@ -79,6 +79,7 @@ def settings_rows() -> list[tuple[str, str]]:
         ("NETRECON_TUYA_INTERVAL_SECONDS", _show(settings.NETRECON_TUYA_INTERVAL)),
         ("NETRECON_FINGERBANK_INTERVAL_SECONDS", _show(settings.NETRECON_FINGERBANK_INTERVAL)),
         ("NETRECON_AW_INTERVAL_SECONDS", _show(settings.NETRECON_AW_INTERVAL)),
+        ("NETRECON_AI_USAGE_INTERVAL_SECONDS", _show(settings.NETRECON_AI_USAGE_INTERVAL)),
         ("NETRECON_UPDATE_CHECK_INTERVAL_SECONDS", _show(settings.NETRECON_UPDATE_CHECK_INTERVAL)),
         ("NETRECON_SSH_CLIENT_KEY_FILE", _show(settings.NETRECON_SSH_CLIENT_KEY_FILE)),
         ("NETRECON_FINGERBANK_API_KEY_FILE", _show(settings.NETRECON_FINGERBANK_API_KEY_FILE)),
@@ -114,6 +115,17 @@ def collector_sources() -> list[str]:
 def aw_setup_command(public_key: str) -> str:
     """The command that sets an ActivityWatch desktop up (``install/aw_setup.py``), with USER to fill in."""
     args = ["sudo", "python3", "aw_setup.py", "--user", "USER", "--key", public_key]
+    sources = collector_sources()
+    if sources:
+        args += ["--from", ",".join(sources)]
+    return shlex.join(args)
+
+
+def ai_usage_setup_command(public_key: str) -> str:
+    """The command that sets a machine up for AI usage polling (``install/ai_usage_setup.py``), run as the user.
+
+    On netrecon's own host, add ``--docker-network netrecon_default``."""
+    args = ["python3", "install/ai_usage_setup.py", "--key", public_key]
     sources = collector_sources()
     if sources:
         args += ["--from", ",".join(sources)]
@@ -170,6 +182,7 @@ def settings_page(request: HttpRequest) -> HttpResponse:
         "ssh_public_key": ssh_public_key,
         "ssh_key_error": ssh_key_error,
         "aw_setup_command": aw_setup_command(ssh_public_key) if ssh_public_key else "",
+        "ai_usage_setup_command": ai_usage_setup_command(ssh_public_key) if ssh_public_key else "",
     }
     return TemplateResponse(request, "admin/settings.html", context)
 

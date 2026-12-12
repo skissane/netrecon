@@ -759,3 +759,77 @@ class UpgradeRun(models.Model):
     @override
     def __str__(self) -> str:
         return f"{self.status} at {self.started_at:%Y-%m-%d %H:%M:%S} ({self.duration_seconds:.1f}s)"
+
+
+class AiUsageTarget(models.Model):
+    """An AI coding CLI signed in as an OS user on a device, polled over SSH (``sources/ai_usage.py``).
+
+    netrecon's key runs ``netrecon-ai-usage`` as ``os_user`` (``install/ai_usage_setup.py``).
+    The collector writes the ``last_*`` fields after each poll.
+    """
+
+    class Tool(models.TextChoices):
+        CLAUDE = "claude", "Claude Code"
+        AGY = "agy", "Antigravity"
+
+    device = models.ForeignKey(Device, on_delete=models.CASCADE, related_name="ai_usage_targets")
+    os_user = models.CharField("OS user", max_length=32, help_text="Also the SSH user.")
+    tool = models.CharField(max_length=20, choices=Tool)
+    enabled = models.BooleanField(default=True)
+    last_attempt_at = models.DateTimeField(null=True, blank=True)
+    last_success_at = models.DateTimeField(null=True, blank=True)
+    last_error = models.CharField(max_length=300, blank=True, default="")
+
+    class Meta:
+        verbose_name = "AI usage target"
+        constraints = [
+            models.UniqueConstraint(fields=["device", "os_user", "tool"], name="unique_ai_usage_target"),
+        ]
+
+    @override
+    def __str__(self) -> str:
+        return f"{self.get_tool_display()} {self.os_user}@{self.device}"
+
+
+class AiUsageSample(models.Model):
+    """One successful poll of an ``AiUsageTarget``: the CLI's version and login, with its limits."""
+
+    target = models.ForeignKey(AiUsageTarget, on_delete=models.CASCADE, related_name="samples")
+    taken_at = models.DateTimeField()
+    cli_version = models.CharField("CLI version", max_length=100, blank=True, default="")
+    email = models.CharField(max_length=254, blank=True, default="")
+    org_id = models.CharField("org id", max_length=100, blank=True, default="")
+    org_name = models.CharField("org name", max_length=200, blank=True, default="")
+    plan = models.CharField(max_length=100, blank=True, default="")
+    login_expires_at = models.DateTimeField(null=True, blank=True)
+
+    class Meta:
+        verbose_name = "AI usage sample"
+        ordering = ["-taken_at", "-pk"]
+        indexes = [models.Index(fields=["target", "-taken_at"])]
+
+    @override
+    def __str__(self) -> str:
+        return f"{self.target} at {self.taken_at:%Y-%m-%d %H:%M:%S}"
+
+
+class AiUsageLimit(models.Model):
+    """One usage limit in a sample, such as Claude's ``five_hour`` or Antigravity's ``gemini-weekly``."""
+
+    sample = models.ForeignKey(AiUsageSample, on_delete=models.CASCADE, related_name="limits")
+    key = models.CharField(max_length=100)
+    group = models.CharField(max_length=200, blank=True, default="")
+    name = models.CharField(max_length=200, blank=True, default="")
+    # 0 to 1, or more once a limit is exceeded.
+    used_fraction = models.FloatField()
+    # As the tool reported it (Claude's jitters by fractions of a second between polls).
+    resets_at = models.DateTimeField(null=True, blank=True)
+
+    class Meta:
+        verbose_name = "AI usage limit"
+        ordering = ["sample", "key"]
+        constraints = [models.UniqueConstraint(fields=["sample", "key"], name="unique_ai_usage_limit")]
+
+    @override
+    def __str__(self) -> str:
+        return f"{self.key}: {self.used_fraction:.1%}"

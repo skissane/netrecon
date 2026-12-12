@@ -23,6 +23,7 @@ from netrecon.collector import events, ingest, lan, sshkey
 from netrecon.collector.scheduler import MAX_SLEEP, Job, JobSnapshot, Scheduler
 from netrecon.collector.sources import (
     activitywatch,
+    ai_usage,
     arp_scan,
     cast,
     fingerbank,
@@ -98,6 +99,10 @@ FINGERBANK_TIMEOUT = 60.0
 
 # How long pulling every ActivityWatch target over SSH may take.
 AW_TIMEOUT = 120.0
+
+# How long polling every AI usage target over SSH may take (a Claude Code poll
+# starts mitmdump and three CLI commands; the first one also downloads mitmproxy).
+AI_USAGE_TIMEOUT = 300.0
 
 # How long checking GitHub and GHCR for a newer version may take.
 UPDATE_CHECK_TIMEOUT = 30.0
@@ -568,6 +573,24 @@ def activitywatch_job() -> Job:
     return Job(name=activitywatch.SOURCE, interval=interval.total_seconds(), timeout=AW_TIMEOUT, run=run)
 
 
+def ai_usage_job() -> Job:
+    """Poll Claude Code and Antigravity usage limits from AI usage targets over SSH."""
+    interval = settings.NETRECON_AI_USAGE_INTERVAL
+
+    def host_address() -> ipaddress.IPv4Address | None:
+        interface = find_lan_interface()
+        if interface is None:
+            return None
+        gateway = find_host_gateway(interface)
+        return gateway.address if gateway is not None else None
+
+    def run(timeout: float) -> bool:
+        prober = ai_usage.ssh_prober(settings.NETRECON_SSH_CLIENT_KEY_FILE, host_address)
+        return ai_usage.run(timeout=timeout, prober=prober)
+
+    return Job(name=ai_usage.SOURCE, interval=interval.total_seconds(), timeout=AI_USAGE_TIMEOUT, run=run)
+
+
 def update_check_job() -> Job:
     """Check GitHub and GHCR for a newer published image."""
     interval = settings.NETRECON_UPDATE_CHECK_INTERVAL
@@ -804,6 +827,7 @@ def jobs(stop: threading.Event | None = None) -> list[Job]:
         cast_job(),
         fingerbank_job(),
         activitywatch_job(),
+        ai_usage_job(),
         update_check_job(),
     ]
     if stop is not None:

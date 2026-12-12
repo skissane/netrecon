@@ -20,6 +20,7 @@ from netrecon.collector import events, ingest, lan, runner, sshkey
 from netrecon.collector.scheduler import Job, JobSnapshot, Scheduler
 from netrecon.collector.sources import (
     activitywatch,
+    ai_usage,
     arp_scan,
     cast,
     ipv6_sweep,
@@ -115,6 +116,7 @@ def test_run_schedules_the_jobs(monkeypatch: pytest.MonkeyPatch, settings: Setti
         "cast",
         "fingerbank",
         "activitywatch",
+        "ai_usage",
         "update_check",
         "passive",
         "nmap",
@@ -1751,6 +1753,22 @@ def test_activitywatch_job(monkeypatch: pytest.MonkeyPatch, settings: Settings) 
     monkeypatch.setattr(activitywatch, "run", fake_run)
     job = runner.activitywatch_job()
     assert (job.name, job.interval, job.timeout) == ("activitywatch", 120, runner.AW_TIMEOUT)
+    assert job.run(20)
+    assert calls == [20]
+
+
+@pytest.mark.django_db
+def test_ai_usage_job(monkeypatch: pytest.MonkeyPatch, settings: Settings) -> None:
+    settings.NETRECON_AI_USAGE_INTERVAL = timedelta(seconds=600)
+    calls: list[float] = []
+
+    def fake_run(*, timeout: float, prober: ai_usage.Prober) -> bool:
+        calls.append(timeout)
+        return True
+
+    monkeypatch.setattr(ai_usage, "run", fake_run)
+    job = runner.ai_usage_job()
+    assert (job.name, job.interval, job.timeout) == ("ai_usage", 600, runner.AI_USAGE_TIMEOUT)
     assert job.run(20)
     assert calls == [20]
 

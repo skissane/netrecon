@@ -1,0 +1,35 @@
+{
+  "tool": "claude",
+  "commands": [
+    {"cmd": ["claude", "--version"], "returncode": 0, "stdout": "2.1.300 (Claude Code)\n", "stderr": ""},
+    {
+      "cmd": ["claude", "auth", "status"],
+      "returncode": 0,
+      "stdout": "{\"loggedIn\": true, \"authMethod\": \"claude.ai\", \"loginExpiresAt\": \"2026-01-15T10:00:00.000Z\", \"email\": \"alice@example.com\", \"orgId\": \"00000000-0000-4000-8000-000000000001\", \"orgName\": \"alice@example.com's Organization\", \"subscriptionType\": \"pro\", \"planTier\": \"pro\"}\n",
+      "stderr": ""
+    },
+    {
+      "cmd": ["claude", "-p", "/usage"],
+      "returncode": 0,
+      "stdout": "Current session: 8% used\nCurrent week (all models): 73% used\n",
+      "stderr": ""
+    }
+  ],
+  "responses": {
+    "usage": {
+      "five_hour": {"utilization": 8.0, "utilization_precise": 7.3, "resets_at": "2026-01-01T16:59:59.654679+00:00"},
+      "seven_day": {"utilization": 73.0, "utilization_precise": 72.2, "resets_at": "2026-01-04T23:59:59.654696+00:00"},
+      "seven_day_opus": null,
+      "seven_day_sonnet": {"utilization": 12.0, "resets_at": null},
+      "extra_usage": {"is_enabled": false, "utilization": null},
+      "made_up_codename": null,
+      "limits": [{"kind": "session", "percent": 8}]
+    },
+    "profile": {
+      "account": {"uuid": "00000000-0000-4000-8000-000000000002", "full_name": "Alice", "email": "alice@example.com"},
+      "organization": {"uuid": "00000000-0000-4000-8000-000000000001", "name": "alice@example.com's Organization", "organization_type": "claude_pro"}
+    }
+  },
+  "credentials": {"refreshed": false, "refresh_token_rotated": false, "written_back": false},
+  "error": null
+}
