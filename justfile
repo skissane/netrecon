@@ -38,6 +38,14 @@ doubled-spaces-fix:
 lock-platforms-check:
     {{ repoutils }} check-lock-platforms
 
+# Verify the workflow action lock
+actions-lock-check:
+    gh actions-lock --verify
+
+# Regenerate the workflow action lock if stale
+actions-lock:
+    {{ repoutils }} actions-lock
+
 # Check uv, just and GitHub Actions version references
 check-pins:
     {{ repoutils }} check-pins
@@ -144,10 +152,10 @@ just-fmt-check:
     {{ quote(just_executable()) }} --justfile {{ quote(justfile()) }} --fmt --check
 
 # Run every check (no fixes, no tests)
-check: whitespace-check sentence-per-line-check links-check doubled-spaces-check lock-platforms-check check-pins check-justfile lint fmt-check mypy templates-lint templates-fmt-check just-fmt-check
+check: whitespace-check sentence-per-line-check links-check doubled-spaces-check lock-platforms-check check-pins actions-lock-check check-justfile lint fmt-check mypy templates-lint templates-fmt-check just-fmt-check
 
 # Autofix lint issues and reformat code, templates and the justfile
-fix: doubled-spaces-fix pins-fix lint-fix fmt templates-fmt just-fmt
+fix: doubled-spaces-fix pins-fix actions-lock lint-fix fmt templates-fmt just-fmt
 
 # Run everything the CI workflow runs
 ci: lock-check sync check coverage compose-check docker-build docker-smoke

@@ -66,9 +66,9 @@ omit = [
     "pyright", "requirements-check", "requirements-fix",
     # No mechanical reformat to ignore. See AGENTS.md for the prose assessment.
     "blame-ignore-revs-check", "prose-check",
-    # Workflow policy and action locking belong to the next migration phase.
+    # Workflow policy belongs to the next migration phase.
     "lint-workflows", "check-checkout-credentials", "secrets-workflows-check", "variables-workflows-check",
-    "check-workflows", "check-dependabot", "actions-lock-check", "actions-lock",
+    "check-workflows", "check-dependabot",
     # No build hooks, secret export or repository administration in local checks.
     "check-build-hooks", "secrets-export-test", "github-settings-check", "github-settings-ensure",
     "inspect-secrets", "export-secrets",
