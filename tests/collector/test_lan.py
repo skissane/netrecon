@@ -158,6 +158,17 @@ def test_detect_host_gateway_and_tool_error(monkeypatch: pytest.MonkeyPatch) -> 
         interface="eth0", address=ipaddress.IPv4Address("198.51.100.1")
     )
 
+    # A default route via the bridge wins over the network's first address.
+    def other_gateway_run_tool(args: list[str], *, timeout: float) -> str:
+        if args == ["ip", "-j", "route", "show", "default"]:
+            return read_fixture("ip_route_default_bridge.json").replace("198.51.100.1", "198.51.100.254")
+        return fake_run_tool(args, timeout=timeout)
+
+    monkeypatch.setattr(lan, "run_tool", other_gateway_run_tool)
+    assert lan.detect_host_gateway(lan_link, [SUBNET, SUBNET6], LAN_GATEWAY) == lan.HostGateway(
+        interface="eth0", address=ipaddress.IPv4Address("198.51.100.254")
+    )
+
     def failing_run_tool(args: list[str], *, timeout: float) -> str:
         raise ToolError("ip failed")
 
