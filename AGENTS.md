@@ -26,6 +26,7 @@ CI (`.github/workflows/ci.yml`) runs the `justfile`'s recipes; `just ci` runs ev
 When you change the CI workflow's steps, change the `ci` recipe to match.
 
 - `just sync` installs the dependencies, including the dev group.
+- The dev group includes repoutils, which runs the whitespace and sentence checks and makes `just lint` fail on Ruff warnings.
 - `just check` runs every check without fixing anything; `just fix` applies the automatic fixes.
 - `just test` runs the tests; `just coverage` runs them with a coverage report.
 - `just run` runs the development server against a database in the repository root.
@@ -43,7 +44,6 @@ When you change the CI workflow's steps, change the `ci` recipe to match.
   `install/ai_usage_setup.py` sets a machine up for the AI usage source, installing `install/ai_usage.py` as the forced command netrecon's key runs there.
 - `tests/fixtures/` holds synthetic tool output for the parser tests.
 - `compose/` holds the static Compose file and an example of the per-host env file.
-- `scripts/` holds the repository's own check scripts, which use only the standard library.
 - `docs/spike.md` records how Docker behaved on a real host (the Phase 0 spike).
 - `docs/checklist.md` is the manual checklist to run on the real host after each phase.
 - `PLAN.md` is the design; the GitHub issues track the work, labelled by phase.

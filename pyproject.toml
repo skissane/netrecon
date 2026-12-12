@@ -26,7 +26,9 @@ build-backend = "hatchling.build"
 packages = ["src/netrecon"]
 
 [dependency-groups]
+repoutils = ["repoutils>=0.6.3"]
 dev = [
+    { include-group = "repoutils" },
     "coverage>=7.17.0",
     "django-stubs[compatible-mypy]>=6.1.2",
     "djlint>=1.49.2",
@@ -37,6 +39,11 @@ dev = [
     "ruff>=0.17.3",
     "types-paramiko>=5.1.0.20261125",
 ]
+
+[tool.repoutils]
+comment-prefix = "netrecon"
+default-branch = "master"
+features = ["djlint"]
 
 [tool.ruff]
 line-length = 120
@@ -70,7 +77,7 @@ addopts = "-n auto"
 filterwarnings = ["error"]
 
 [tool.coverage.run]
-source = ["src/netrecon", "scripts", "install"]
+source = ["src/netrecon", "install"]
 branch = true
 omit = ["*/migrations/*"]
 parallel = true
@@ -93,8 +100,8 @@ environments = [
 plugins = ["mypy_django_plugin.main"]
 python_version = "3.14"
 strict = true
-files = ["src", "scripts", "install", "tests", "manage.py"]
-# Resolve `netrecon` from src, and `scripts`, `install` and `tests` from the repo root, so
+files = ["src", "install", "tests", "manage.py"]
+# Resolve `netrecon` from src, and `install` and `tests` from the repo root, so
 # each file has one module name.
 mypy_path = "src"
 explicit_package_bases = true

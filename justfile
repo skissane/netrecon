@@ -14,15 +14,15 @@ sync:
 
 # Check Git-tracked text files for trailing whitespace and bad newlines
 whitespace-check:
-    uv run --no-project python scripts/check_whitespace.py
+    uv run --only-group repoutils repoutils check-whitespace
 
 # Check AGENTS.md and README.md stay one sentence per line
 sentence-per-line-check:
-    uv run --no-project python scripts/check_sentence_per_line.py
+    uv run --only-group repoutils repoutils check-sentence-per-line AGENTS.md README.md
 
 # Lint Python code with ruff
 lint:
-    uv run --group dev ruff check .
+    uv run --group dev repoutils ruff-check .
 
 # Autofix Python lint issues with ruff
 lint-fix:
@@ -61,7 +61,7 @@ test:
 
 # Run the test suite, print a coverage report, and write coverage.xml and junit.xml
 coverage:
-    uv run --group dev pytest --cov=src/netrecon --cov=scripts --cov=install --cov-report=term --cov-report=xml --junitxml=junit.xml -o junit_family=legacy
+    uv run --group dev pytest --cov=src/netrecon --cov=install --cov-report=term --cov-report=xml --junitxml=junit.xml -o junit_family=legacy
 
 # Check that compose/compose.yaml is valid with compose/example.env's values
 compose-check:
