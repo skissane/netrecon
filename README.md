@@ -106,14 +106,14 @@ The script adds the GNOME Shell extension to that user's enabled extensions with
 ## AI tool usage (Claude Code, Antigravity)
 
 netrecon can record Claude Code's and Antigravity's usage limits over time, with each CLI's version and login, from a machine where they're installed and signed in (netrecon's own host included).
-netrecon's SSH key can run only `netrecon-ai-usage` there, as that user.
+netrecon's SSH key can run only `netrecon-ai-usage` there, as that user, and setting it up needs no root.
 For Claude Code, the script runs `claude -p /usage` through a local `mitmdump` (via `uvx`) and keeps the official client's own `/api/oauth/usage` and `/api/oauth/profile` responses, so `uvx` must be installed too.
 
 1. Let the SSH source see the machine's host key, as for ActivityWatch.
-2. From a checkout of this repository on that machine, run the command the **Settings** page shows under **SSH client key** for AI usage, with the OS user in place of `USER`; on netrecon's own host, add `--docker-network netrecon_default`.
+2. As the user signed in to the tools, from a checkout of this repository on that machine, run the command the **Settings** page shows under **SSH client key** for AI usage; on netrecon's own host, add `--docker-network netrecon_default` (which needs the `docker` group).
 3. Add an **AI usage target** in the admin for each tool, with the device and OS user.
 
-`sudo python3 install/ai_usage_setup.py --user USER --check` checks that machine's side, running each tool once, and the **Health** page shows each target's last poll and when its login expires.
+`python3 install/ai_usage_setup.py --check` checks that machine's side, running each tool once, and the **Health** page shows each target's last poll and when its login expires.
 
 ## Development
 

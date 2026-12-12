@@ -122,10 +122,10 @@ def aw_setup_command(public_key: str) -> str:
 
 
 def ai_usage_setup_command(public_key: str) -> str:
-    """The command that sets a machine up for AI usage polling (``install/ai_usage_setup.py``), with USER to fill in.
+    """The command that sets a machine up for AI usage polling (``install/ai_usage_setup.py``), run as the user.
 
     On netrecon's own host, add ``--docker-network netrecon_default``."""
-    args = ["sudo", "python3", "install/ai_usage_setup.py", "--user", "USER", "--key", public_key]
+    args = ["python3", "install/ai_usage_setup.py", "--key", public_key]
     sources = collector_sources()
     if sources:
         args += ["--from", ",".join(sources)]

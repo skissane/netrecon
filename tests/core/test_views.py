@@ -132,8 +132,7 @@ def test_settings_page_ssh_client_key(client: Client, settings: Settings, tmp_pa
         in content
     )
     assert (
-        f"sudo python3 install/ai_usage_setup.py --user USER --key &#x27;{public}&#x27; "
-        "--from 192.0.2.250/32,2001:db8:0:1::7" in content
+        f"python3 install/ai_usage_setup.py --key &#x27;{public}&#x27; --from 192.0.2.250/32,2001:db8:0:1::7" in content
     )
 
 
@@ -141,7 +140,7 @@ def test_ai_usage_setup_command(settings: Settings) -> None:
     settings.NETRECON_LAN_IP_RANGE = None
     settings.NETRECON_LAN_IP6 = None
     assert views.ai_usage_setup_command("ssh-ed25519 AAAA netrecon") == (
-        "sudo python3 install/ai_usage_setup.py --user USER --key 'ssh-ed25519 AAAA netrecon'"
+        "python3 install/ai_usage_setup.py --key 'ssh-ed25519 AAAA netrecon'"
     )
 
 

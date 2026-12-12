@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Report an AI coding CLI's usage limits, version and login, for netrecon's ``ai_usage`` source.
 
-``ai_usage_setup.py`` installs this as ``/usr/local/bin/netrecon-ai-usage`` and
+``ai_usage_setup.py`` installs this as ``~/.local/bin/netrecon-ai-usage`` and
 makes it the forced command of netrecon's key in the user's ``authorized_keys``,
 so the collector can run it and nothing else. The tool comes from the SSH
 command line (``SSH_ORIGINAL_COMMAND``) or the first argument, and must be one of:
