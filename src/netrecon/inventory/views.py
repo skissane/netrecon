@@ -28,6 +28,7 @@ from netrecon.inventory.addresses import Scope, address_scope, address_sort_key
 from netrecon.inventory.models import (
     Activity,
     AddressSighting,
+    AiUsageTarget,
     CastStatus,
     CollectorHeartbeat,
     Device,
@@ -1063,6 +1064,7 @@ def device_detail_page(request: HttpRequest, device_id: int) -> HttpResponse:
     nmap_profiles = [(choice.value, str(choice.label)) for choice in ScanRequest.Profile]
     nmap_requests, has_active_nmap_scan = _nmap_request_rows(device, now)
     can_scan_device = bool(nmap_targets) and collector_alive
+    has_ai_usage = AiUsageTarget.objects.filter(device=device).exists()
 
     friendly = device.friendly_name.strip()
     if friendly:
@@ -1102,5 +1104,6 @@ def device_detail_page(request: HttpRequest, device_id: int) -> HttpResponse:
         "has_active_nmap_scan": has_active_nmap_scan,
         "nmap_refresh_seconds": _nmap_refresh_seconds(),
         "can_scan_device": can_scan_device,
+        "has_ai_usage": has_ai_usage,
     }
     return TemplateResponse(request, "admin/device_detail.html", context)

@@ -1,0 +1,340 @@
+/* Styles for the admin's AI usage page, using Django admin CSS variables. */
+
+.aiu-filter-banner {
+  margin-bottom: 12px;
+  padding: 8px 14px;
+  border-radius: 4px;
+  border: 1px solid var(--hairline-color);
+  background: var(--message-info-bg, var(--darkened-bg));
+}
+
+.aiu-controls {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 4px 8px;
+}
+
+.aiu-range-group {
+  display: inline-flex;
+  align-items: baseline;
+  gap: 6px;
+}
+
+.aiu-empty-box {
+  padding: 14px 16px;
+}
+
+.aiu-empty-box p:last-child {
+  margin-bottom: 0;
+}
+
+.aiu-row-disabled {
+  color: var(--body-quiet-color);
+}
+
+.aiu-target-title {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+  font-weight: 600;
+}
+
+.aiu-limit-list {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  min-width: 220px;
+}
+
+.aiu-limit-row {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+}
+
+.aiu-limit-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+}
+
+.aiu-limit-name {
+  font-weight: 500;
+}
+
+.aiu-limit-pct {
+  font-family: var(--font-family-monospace);
+  font-size: 0.9em;
+}
+
+.aiu-limit-exceeded {
+  color: var(--error-fg);
+  font-weight: 600;
+}
+
+.aiu-bar-track {
+  height: 8px;
+  border-radius: 3px;
+  background: var(--darkened-bg);
+  border: 1px solid var(--hairline-color);
+  overflow: hidden;
+}
+
+.aiu-bar-svg {
+  display: block;
+  width: 100%;
+  height: 100%;
+}
+
+.aiu-bar-fill {
+  fill: var(--link-fg);
+}
+
+.aiu-bar-ahead {
+  fill: var(--error-fg);
+}
+
+.aiu-bar-exhausted,
+.aiu-bar-exceeded {
+  fill: var(--error-fg);
+}
+
+.aiu-bar-under {
+  fill: var(--secondary);
+}
+
+.aiu-badge {
+  display: inline-block;
+  padding: 1px 6px;
+  border-radius: 3px;
+  font-size: 0.8em;
+  font-weight: 600;
+  border: 1px solid var(--hairline-color);
+  background: var(--darkened-bg);
+  color: var(--body-fg);
+}
+
+.aiu-badge-muted {
+  color: var(--body-quiet-color);
+}
+
+.aiu-badge-error,
+.aiu-expiry-expired,
+.aiu-pace-exhausted {
+  background: var(--message-error-bg);
+  border-color: var(--error-fg);
+  color: var(--body-fg);
+}
+
+.aiu-expiry-soon,
+.aiu-pace-ahead,
+.aiu-pace-stale {
+  background: var(--message-warning-bg);
+  border-color: var(--border-color);
+  color: var(--body-fg);
+}
+
+.aiu-pace-on_pace {
+  background: var(--message-success-bg);
+  border-color: var(--border-color);
+  color: var(--body-fg);
+}
+
+.aiu-pace-under,
+.aiu-pace-early {
+  background: var(--message-info-bg, var(--darkened-bg));
+  border-color: var(--hairline-color);
+  color: var(--body-fg);
+}
+
+.aiu-error {
+  margin-top: 4px;
+  font-size: 0.9em;
+  color: var(--error-fg);
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px;
+}
+
+.aiu-note {
+  padding: 10px 14px;
+  margin: 0;
+  color: var(--body-quiet-color);
+}
+
+.aiu-cards {
+  display: flex;
+  flex-direction: column;
+}
+
+.aiu-card {
+  padding: 12px 14px;
+  border-bottom: 1px solid var(--hairline-color);
+}
+
+.aiu-card:last-child {
+  border-bottom: none;
+}
+
+.aiu-card-header {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: space-between;
+  align-items: baseline;
+  gap: 6px 14px;
+  margin-bottom: 10px;
+}
+
+.aiu-card-header h3 {
+  margin: 0;
+  font-size: 1em;
+  display: inline;
+  margin-right: 8px;
+}
+
+.aiu-card-meta {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+
+.aiu-chart-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(300px, 1fr));
+  gap: 14px;
+}
+
+.aiu-chart-panel {
+  border: 1px solid var(--hairline-color);
+  border-radius: 4px;
+  padding: 10px 12px;
+  background: var(--body-bg);
+}
+
+.aiu-chart-panel h4 {
+  margin: 0 0 8px;
+  font-size: 0.9em;
+  color: var(--body-quiet-color);
+}
+
+.aiu-svg {
+  display: block;
+  width: 100%;
+  height: auto;
+}
+
+.aiu-grid-line {
+  stroke: var(--hairline-color);
+  stroke-width: 1;
+}
+
+.aiu-grid-limit {
+  stroke: var(--error-fg);
+  stroke-dasharray: 4 3;
+}
+
+.aiu-axis-label {
+  fill: var(--body-quiet-color);
+  font-size: 10px;
+  font-family: var(--font-family-monospace);
+}
+
+.aiu-reset-line {
+  stroke: var(--error-fg);
+  stroke-width: 1.25;
+  stroke-dasharray: 4 3;
+  opacity: 0.85;
+}
+
+.aiu-ideal-line {
+  stroke: var(--body-quiet-color);
+  stroke-width: 1.25;
+  stroke-dasharray: 5 4;
+}
+
+.aiu-now-line {
+  stroke: var(--secondary);
+  stroke-width: 1;
+  stroke-dasharray: 2 3;
+}
+
+.aiu-series-line,
+.aiu-burndown-line {
+  fill: none;
+  stroke: var(--link-fg);
+  stroke-width: 2;
+  stroke-linejoin: round;
+  stroke-linecap: round;
+}
+
+.aiu-series-dot,
+.aiu-burndown-dot {
+  fill: var(--link-fg);
+}
+
+.aiu-burndown-ahead,
+.aiu-burndown-exhausted {
+  stroke: var(--error-fg);
+  fill: var(--error-fg);
+}
+
+.aiu-burndown-line.aiu-burndown-ahead,
+.aiu-burndown-line.aiu-burndown-exhausted {
+  fill: none;
+}
+
+.aiu-series-dot-latest {
+  stroke: var(--body-bg);
+  stroke-width: 1.5;
+}
+
+.aiu-axis-times {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 8px;
+  margin-top: 4px;
+  font-size: 0.8em;
+  color: var(--body-quiet-color);
+}
+
+.aiu-legend-reset {
+  color: var(--error-fg);
+}
+
+.aiu-legend-ideal {
+  color: var(--body-quiet-color);
+}
+
+.aiu-pacing-stats {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(120px, 1fr));
+  gap: 6px 12px;
+  margin: 10px 0 0;
+  padding-top: 8px;
+  border-top: 1px solid var(--hairline-color);
+}
+
+.aiu-pacing-stats dt {
+  font-size: 0.8em;
+  color: var(--body-quiet-color);
+  margin: 0;
+}
+
+.aiu-pacing-stats dd {
+  margin: 2px 0 0;
+  font-size: 0.9em;
+  font-weight: 600;
+}
+
+.aiu-burndown-empty {
+  margin: 20px 0;
+  text-align: center;
+  color: var(--body-quiet-color);
+  font-size: 0.9em;
+}

@@ -1,0 +1,343 @@
+{% extends "admin/base_site.html" %}
+
+{% load static tz %}
+
+{% block extrahead %}
+  {{ block.super }}
+  <script src="{% static 'core/local_times.js' %}" defer></script>
+{% endblock extrahead %}
+{% block extrastyle %}
+  {{ block.super }}
+  <link rel="stylesheet" href="{% static 'inventory/now.css' %}">
+  <link rel="stylesheet" href="{% static 'inventory/ai_usage.css' %}">
+{% endblock extrastyle %}
+{% block breadcrumbs %}
+  <div class="breadcrumbs">
+    <a href="{% url 'admin:index' %}">Home</a>
+    › AI usage
+  </div>
+{% endblock breadcrumbs %}
+{% block content %}
+  <div id="content-main">
+    <div class="now-banner now-banner-{{ heartbeat.status }}" role="status">
+      Collector: {{ heartbeat.detail }}.
+      <a href="{% url 'health' %}">Health</a>
+    </div>
+    {% if device_filter_id %}
+      <div class="aiu-filter-banner">
+        Device: <strong><a href="{% url 'device_detail' device_filter_id %}">{{ device_filter_name }}</a></strong>
+        · <a href="{% url 'ai_usage' %}">All targets</a>
+      </div>
+    {% endif %}
+    <div class="now-toolbar">
+      <div class="now-summary">
+        <strong>{{ target_count }} AI usage target{{ target_count|pluralize }}</strong>
+        {% if error_count %}· {{ error_count }} with error{{ error_count|pluralize }}{% endif %}
+        {% if disabled_count %}· {{ disabled_count }} disabled{% endif %}
+        {% if ignored_count %}· {{ ignored_count }} ignored{% endif %}.
+        Updated
+        <time data-lt-local datetime="{{ rendered_at_iso }}">{{ rendered_at|utc|date:"Y-m-d H:i" }} UTC</time>.
+        <span data-lt-local-only hidden>
+          Times in <span data-lt-time-zone></span>.
+        </span>
+      </div>
+      <div class="now-controls aiu-controls">
+        <span class="aiu-range-group">
+          Window:
+          {% for link in range_links %}
+            {% if link.active %}
+              <strong>{{ link.label }}</strong>
+            {% else %}
+              <a href="{{ link.url }}">{{ link.label }}</a>
+            {% endif %}
+            {% if not forloop.last %}·{% endif %}
+          {% endfor %}
+        </span>
+        · <a href="{% url 'admin:inventory_aiusagetarget_changelist' %}">Targets</a>
+        · <a href="{% url 'admin:inventory_aiusagesample_changelist' %}">Samples</a>
+      </div>
+    </div>
+    {% if not sections %}
+      <div class="module aiu-empty-box">
+        {% if device_filter_id %}
+          <p>No AI usage targets for this device.</p>
+          <p>
+            <a href="{% url 'ai_usage' %}">All targets</a>
+            · <a href="{% url 'admin:inventory_aiusagetarget_add' %}">Add target</a>
+          </p>
+        {% else %}
+          <p>No AI usage targets yet.</p>
+          <p>
+            <a href="{% url 'settings' %}">Setup</a>
+            · <a href="{% url 'admin:inventory_aiusagetarget_add' %}">Add target</a>
+          </p>
+        {% endif %}
+      </div>
+    {% else %}
+      <section class="module now-group">
+        <h2>Targets ({{ target_count }})</h2>
+        <table class="now-table aiu-table">
+          <thead>
+            <tr>
+              <th scope="col">Target</th>
+              <th scope="col">Latest limits</th>
+              <th scope="col">CLI version</th>
+              <th scope="col">Account</th>
+              <th scope="col">Plan</th>
+              <th scope="col">Last poll</th>
+            </tr>
+          </thead>
+          <tbody>
+            {% for section in sections %}
+              <tr class="{% if not section.enabled %}aiu-row-disabled{% endif %}">
+                <td>
+                  <div class="aiu-target-title">
+                    <a href="#target-{{ section.target_id }}">{{ section.tool_label }}</a>
+                    {% if not section.enabled %}<span class="aiu-badge aiu-badge-muted">Disabled</span>{% endif %}
+                  </div>
+                  <div class="now-meta">
+                    <span class="now-mono">{{ section.os_user }}</span>@<a href="{% url 'device_detail' section.device_id %}">
+                      {% if section.device_is_unnamed %}
+                        (unnamed)
+                      {% else %}
+                        {{ section.device_name }}
+                      {% endif %}
+                    </a>
+                  </div>
+                </td>
+                <td>
+                  {% if section.overview_limits %}
+                    <div class="aiu-limit-list">
+                      {% for limit in section.overview_limits %}
+                        <div class="aiu-limit-row">
+                          <div class="aiu-limit-head">
+                            <span class="aiu-limit-name">{{ limit.label }}</span>
+                            <span class="aiu-limit-pct{% if limit.is_exceeded %} aiu-limit-exceeded{% endif %}">
+                              {{ limit.used_pct|floatformat:1 }}%
+                            </span>
+                            {% if limit.pacing_status %}
+                              <span class="aiu-badge aiu-pace-{{ limit.pacing_status }}">{{ limit.pacing_label }}</span>
+                            {% endif %}
+                          </div>
+                          <div class="aiu-bar-track">
+                            <svg class="aiu-bar-svg"
+                                 viewBox="0 0 100 8"
+                                 preserveAspectRatio="none"
+                                 aria-hidden="true">
+                              <rect class="aiu-bar-fill{% if limit.is_exceeded %} aiu-bar-exceeded{% elif limit.pacing_status %} aiu-bar-{{ limit.pacing_status }}{% endif %}" x="0" y="0" width="{{ limit.bar_pct }}" height="8"></rect>
+                            </svg>
+                          </div>
+                          <div class="now-meta">
+                            {% if limit.resets_at %}
+                              Resets {{ limit.reset_countdown }} (
+                              <time data-lt-local
+                                    datetime="{{ limit.resets_at_iso }}">{{ limit.resets_at|utc|date:"Y-m-d H:i" }} UTC</time>
+                              )
+                            {% else %}
+                              Reset: —
+                            {% endif %}
+                          </div>
+                        </div>
+                      {% endfor %}
+                    </div>
+                  {% else %}
+                    <span class="now-meta">No samples yet</span>
+                  {% endif %}
+                </td>
+                <td class="now-mono">{{ section.cli_version|default:"—" }}</td>
+                <td>
+                  {% if section.email or section.org_name %}
+                    {% if section.email %}<div>{{ section.email }}</div>{% endif %}
+                    {% if section.org_name %}<div class="now-meta">{{ section.org_name }}</div>{% endif %}
+                    {% if section.login_expiry_status %}
+                      <div>
+                        <span class="aiu-badge aiu-expiry-{{ section.login_expiry_status }}">{{ section.login_expiry_label }}</span>
+                      </div>
+                    {% endif %}
+                  {% else %}
+                    —
+                  {% endif %}
+                </td>
+                <td>{{ section.plan|default:"—" }}</td>
+                <td>
+                  <div>{{ section.freshness_label }}</div>
+                  {% if section.last_success_at %}
+                    <div class="now-meta">
+                      <time data-lt-local
+                            datetime="{{ section.last_success_iso }}">{{ section.last_success_at|utc|date:"Y-m-d H:i" }} UTC</time>
+                    </div>
+                  {% elif section.last_attempt_at %}
+                    <div class="now-meta">
+                      Attempted
+                      <time data-lt-local
+                            datetime="{{ section.last_attempt_iso }}">{{ section.last_attempt_at|utc|date:"Y-m-d H:i" }} UTC</time>
+                    </div>
+                  {% endif %}
+                  {% if section.last_error %}
+                    <div class="aiu-error">
+                      <span class="aiu-badge aiu-badge-error">Error</span>
+                      <span>{{ section.last_error }}</span>
+                    </div>
+                  {% endif %}
+                </td>
+              </tr>
+            {% endfor %}
+          </tbody>
+        </table>
+      </section>
+      {% for section in sections %}
+        <section class="module now-group aiu-target-section"
+                 id="target-{{ section.target_id }}">
+          <h2>
+            {{ section.tool_label }} — {{ section.os_user }}@
+            {% if section.device_is_unnamed %}
+              (unnamed)
+            {% else %}
+              {{ section.device_name }}
+            {% endif %}
+            {% if not section.enabled %}(disabled){% endif %}
+          </h2>
+          {% if section.history_truncated %}
+            <p class="aiu-note">Latest {{ max_samples_per_target }} samples only.</p>
+          {% endif %}
+          {% if not section.detail_limits %}
+            <p class="aiu-note">No samples yet.</p>
+          {% else %}
+            <div class="aiu-cards">
+              {% for limit in section.detail_limits %}
+                <article class="aiu-card">
+                  <header class="aiu-card-header">
+                    <div>
+                      <h3>{{ limit.label }}</h3>
+                      <span class="now-meta">{{ limit.used_pct|floatformat:1 }}% used · {{ limit.sample_count }} sample{{ limit.sample_count|pluralize }}</span>
+                    </div>
+                    <div class="aiu-card-meta">
+                      {% if limit.resets_at %}
+                        <span class="now-meta">
+                          Resets {{ limit.reset_countdown }} (
+                          <time data-lt-local
+                                datetime="{{ limit.resets_at_iso }}">{{ limit.resets_at|utc|date:"Y-m-d H:i" }} UTC</time>
+                          )
+                        </span>
+                      {% endif %}
+                      {% if limit.burndown %}
+                        <span class="aiu-badge aiu-pace-{{ limit.burndown.status }}">{{ limit.burndown.status_label }}</span>
+                      {% endif %}
+                    </div>
+                  </header>
+                  <div class="aiu-chart-grid">
+                    <div class="aiu-chart-panel">
+                      <h4>Used % over time ({{ range_key }})</h4>
+                      <svg class="aiu-svg"
+                           viewBox="0 0 {{ limit.history_chart.width }} {{ limit.history_chart.height }}"
+                           role="img"
+                           aria-label="Used percentage over time for {{ limit.label }}">
+                        {% for grid in limit.history_chart.grid_lines %}
+                          <line class="aiu-grid-line{% if grid.is_limit %} aiu-grid-limit{% endif %}" x1="{{ limit.history_chart.plot_left }}" y1="{{ grid.y }}" x2="{{ limit.history_chart.plot_right }}" y2="{{ grid.y }}"></line>
+                          <text class="aiu-axis-label" x="{{ limit.history_chart.plot_left|add:-6 }}" y="{{ grid.y }}" text-anchor="end" dominant-baseline="middle">{{ grid.label }}</text>
+                        {% endfor %}
+                        {% for reset in limit.history_chart.reset_lines %}
+                          <line class="aiu-reset-line" x1="{{ reset.x }}" y1="{{ limit.history_chart.plot_top }}" x2="{{ reset.x }}" y2="{{ limit.history_chart.plot_bottom }}">
+                          <title>{{ reset.tooltip }}</title>
+                          </line>
+                        {% endfor %}
+                        {% for poly in limit.history_chart.polylines %}
+                          <polyline class="aiu-series-line" points="{{ poly }}"></polyline>
+                        {% endfor %}
+                        {% for pt in limit.history_chart.points %}
+                          <circle class="aiu-series-dot{% if pt.is_latest %} aiu-series-dot-latest{% endif %}" cx="{{ pt.x }}" cy="{{ pt.y }}" r="{% if pt.is_latest %}3.5{% else %}2.2{% endif %}">
+                          <title>{{ pt.tooltip }}</title>
+                          </circle>
+                        {% endfor %}
+                      </svg>
+                      <div class="aiu-axis-times">
+                        <time data-lt-local
+                              datetime="{{ limit.history_chart.span_start_iso }}">{{ limit.history_chart.span_start|utc|date:"Y-m-d H:i" }} UTC</time>
+                        {% if limit.history_chart.reset_lines %}
+                          <span class="aiu-legend-reset">--- Reset ({{ limit.history_chart.reset_lines|length }})</span>
+                        {% endif %}
+                        <time data-lt-local
+                              datetime="{{ limit.history_chart.span_end_iso }}">{{ limit.history_chart.span_end|utc|date:"Y-m-d H:i" }} UTC</time>
+                      </div>
+                    </div>
+                    <div class="aiu-chart-panel">
+                      <h4>
+                        Burn-down &amp; pacing
+                        {% if limit.burndown %}({{ limit.burndown.window_label }} window){% endif %}
+                      </h4>
+                      {% if limit.burndown and limit.burndown_chart %}
+                        <svg class="aiu-svg"
+                             viewBox="0 0 {{ limit.burndown_chart.width }} {{ limit.burndown_chart.height }}"
+                             role="img"
+                             aria-label="Quota burn-down for {{ limit.label }}">
+                          {% for grid in limit.burndown_chart.grid_lines %}
+                            <line class="aiu-grid-line" x1="{{ limit.burndown_chart.plot_left }}" y1="{{ grid.y }}" x2="{{ limit.burndown_chart.plot_right }}" y2="{{ grid.y }}"></line>
+                            <text class="aiu-axis-label" x="{{ limit.burndown_chart.plot_left|add:-6 }}" y="{{ grid.y }}" text-anchor="end" dominant-baseline="middle">{{ grid.label }}</text>
+                          {% endfor %}
+                          <line class="aiu-ideal-line" x1="{{ limit.burndown_chart.ideal_x1 }}" y1="{{ limit.burndown_chart.ideal_y1 }}" x2="{{ limit.burndown_chart.ideal_x2 }}" y2="{{ limit.burndown_chart.ideal_y2 }}">
+                          <title>Ideal linear burn-down (100% to 0%)</title>
+                          </line>
+                          {% if limit.burndown_chart.now_x is not None %}
+                            <line class="aiu-now-line" x1="{{ limit.burndown_chart.now_x }}" y1="{{ limit.burndown_chart.plot_top }}" x2="{{ limit.burndown_chart.now_x }}" y2="{{ limit.burndown_chart.plot_bottom }}">
+                            <title>Current time</title>
+                            </line>
+                          {% endif %}
+                          {% if limit.burndown_chart.polyline %}
+                            <polyline class="aiu-burndown-line aiu-burndown-{{ limit.burndown.status }}" points="{{ limit.burndown_chart.polyline }}"></polyline>
+                          {% endif %}
+                          {% for pt in limit.burndown_chart.points %}
+                            <circle class="aiu-burndown-dot aiu-burndown-{{ limit.burndown.status }}{% if pt.is_latest %} aiu-series-dot-latest{% endif %}" cx="{{ pt.x }}" cy="{{ pt.y }}" r="{% if pt.is_latest %}4{% else %}2.2{% endif %}">
+                            <title>{{ pt.tooltip }}</title>
+                            </circle>
+                          {% endfor %}
+                        </svg>
+                        <div class="aiu-axis-times">
+                          <time data-lt-local
+                                datetime="{{ limit.burndown_chart.period_start_iso }}">{{ limit.burndown_chart.period_start|utc|date:"Y-m-d H:i" }} UTC</time>
+                          <span class="aiu-legend-ideal">--- Ideal pace</span>
+                          <time data-lt-local
+                                datetime="{{ limit.burndown_chart.resets_at_iso }}">{{ limit.burndown_chart.resets_at|utc|date:"Y-m-d H:i" }} UTC</time>
+                        </div>
+                        <dl class="aiu-pacing-stats">
+                          <div>
+                            <dt>Quota remaining</dt>
+                            <dd>
+                              {{ limit.burndown.quota_remaining_pct|floatformat:1 }}%
+                            </dd>
+                          </div>
+                          <div>
+                            <dt>Time remaining</dt>
+                            <dd>
+                              {{ limit.burndown.time_remaining_pct|floatformat:1 }}%
+                            </dd>
+                          </div>
+                          <div>
+                            <dt>Pacing</dt>
+                            <dd>
+                              {{ limit.burndown.indicator_label }}
+                            </dd>
+                          </div>
+                          {% if limit.burndown.projected_exhaustion_at %}
+                            <div>
+                              <dt>Projected exhaustion</dt>
+                              <dd>
+                                <time data-lt-local
+                                      datetime="{{ limit.burndown.projected_exhaustion_iso }}">{{ limit.burndown.projected_exhaustion_at|utc|date:"Y-m-d H:i" }} UTC</time>
+                              </dd>
+                            </div>
+                          {% endif %}
+                        </dl>
+                      {% else %}
+                        <p class="aiu-burndown-empty">{{ limit.burndown_note }}</p>
+                      {% endif %}
+                    </div>
+                  </div>
+                </article>
+              {% endfor %}
+            </div>
+          {% endif %}
+        </section>
+      {% endfor %}
+    {% endif %}
+  </div>
+{% endblock content %}
