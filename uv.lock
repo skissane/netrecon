@@ -489,8 +489,12 @@ dev = [
     { name = "pytest-cov" },
     { name = "pytest-django" },
     { name = "pytest-xdist" },
+    { name = "repoutils" },
     { name = "ruff" },
     { name = "types-paramiko" },
+]
+repoutils = [
+    { name = "repoutils" },
 ]
 
 [package.metadata]
@@ -515,9 +519,11 @@ dev = [
     { name = "pytest-cov", specifier = ">=7.1.0" },
     { name = "pytest-django", specifier = ">=4.14.0" },
     { name = "pytest-xdist", specifier = ">=3.8.0" },
+    { name = "repoutils", specifier = ">=0.6.3" },
     { name = "ruff", specifier = ">=0.17.3" },
     { name = "types-paramiko", specifier = ">=5.1.0.20261125" },
 ]
+repoutils = [{ name = "repoutils", specifier = ">=0.6.3" }]
 
 [[package]]
 name = "packaging"
@@ -737,6 +743,15 @@ wheels = [
     { url = "https://files.pythonhosted.org/packages/92/2d/247fc7d8f03f5d50214d4299bb1d1423db926f1993dbd6fb13cce2f2aec5/regex-2026.11.25-cp314-cp314t-manylinux2014_x86_64.manylinux_2_17_x86_64.manylinux_2_28_x86_64.whl", hash = "sha256:41e8af4901110956eef9dd3aaaeb827a93d6a4a2def130f210c14f479bf94186", size = 836023, upload-time = "2026-11-26T01:31:29.789Z" },
     { url = "https://files.pythonhosted.org/packages/60/a0/a584979a136bb2d1d91b5915a233e3426cb207c7c98c4b2199b968591794/regex-2026.11.25-cp314-cp314t-musllinux_1_2_aarch64.whl", hash = "sha256:55c6d6e8e07cc90282046f30b4983aa9ffb47c8a35687ef6dbd02128190dcd70", size = 820281, upload-time = "2026-11-26T01:31:32.511Z" },
     { url = "https://files.pythonhosted.org/packages/71/28/008c0e1e22ca65b7ab4f9e9f0c14f38ab92e0ec816b6261b7730b07dda8a/regex-2026.11.25-cp314-cp314t-musllinux_1_2_x86_64.whl", hash = "sha256:3035b65568abb6d5984e137ce96d2e4fe98847cfabec09d7de5529c4afe2d436", size = 821973, upload-time = "2026-11-26T01:31:37.766Z" },
+]
+
+[[package]]
+name = "repoutils"
+version = "0.6.3"
+source = { registry = "https://pypi.org/simple" }
+sdist = { url = "https://files.pythonhosted.org/packages/53/60/4a1cd607cfbe10bd59d6090ef4602bb1e530d49d84d73d29c8e1b9c4c4c1/repoutils-0.6.3.tar.gz", hash = "sha256:b0a5681d037b27c5b10e87a809bec91754b96d6a766f0d5d503de1f606b581f8", size = 746280, upload-time = "2026-12-11T01:31:23.705Z" }
+wheels = [
+    { url = "https://files.pythonhosted.org/packages/dd/67/91df8d3b5de3dc06e5ca20961fc7f5c115327fa8fd09891262a7b3450602/repoutils-0.6.3-py3-none-any.whl", hash = "sha256:fed2c87c7642dc6a90d60656b42eed25f082c5c28fc474d7c3c5f824ddc5a02c", size = 378954, upload-time = "2026-12-11T01:31:22.191Z" },
 ]
 
 [[package]]
