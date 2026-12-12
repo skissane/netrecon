@@ -577,12 +577,14 @@ def ai_usage_job() -> Job:
     """Poll Claude Code and Antigravity usage limits from AI usage targets over SSH."""
     interval = settings.NETRECON_AI_USAGE_INTERVAL
 
-    def host_address() -> ipaddress.IPv4Address | None:
+    def host_address() -> ipaddress.IPv4Address:
         interface = find_lan_interface()
         if interface is None:
-            return None
+            raise activitywatch.PullError("this machine: no LAN interface")
         gateway = find_host_gateway(interface)
-        return gateway.address if gateway is not None else None
+        if gateway is None:
+            raise activitywatch.PullError("this machine: no bridge gateway")
+        return gateway.address
 
     def run(timeout: float) -> bool:
         prober = ai_usage.ssh_prober(settings.NETRECON_SSH_CLIENT_KEY_FILE, host_address)
