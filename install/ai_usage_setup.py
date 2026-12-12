@@ -139,7 +139,7 @@ def authorized_keys_line(key: str, command: str, sources: Sequence[str]) -> str:
 
 
 def is_ours(line: str) -> bool:
-    return f'command="{SCRIPT}' in line
+    return not line.lstrip().startswith("#") and f'command="{SCRIPT}' in line
 
 
 @dataclasses.dataclass(frozen=True)
@@ -270,9 +270,9 @@ def write_private(path: Path, text: str) -> None:
     path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
     fd, temp = tempfile.mkstemp(dir=path.parent, prefix=f".{path.name}.")
     try:
-        os.fchmod(fd, 0o600)
-        os.write(fd, text.encode())
-        os.close(fd)
+        with os.fdopen(fd, "wb") as handle:
+            os.fchmod(handle.fileno(), 0o600)
+            handle.write(text.encode())
         os.replace(temp, path)
     except BaseException:
         os.unlink(temp)
@@ -289,9 +289,9 @@ def write_root_file(path: Path, data: bytes, mode: int) -> bool:
     path.parent.mkdir(parents=True, exist_ok=True)
     fd, temp = tempfile.mkstemp(dir=path.parent, prefix=f".{path.name}.")
     try:
-        os.fchmod(fd, mode)
-        os.write(fd, data)
-        os.close(fd)
+        with os.fdopen(fd, "wb") as handle:
+            os.fchmod(handle.fileno(), mode)
+            handle.write(data)
         os.replace(temp, path)
     except BaseException:
         os.unlink(temp)
@@ -304,7 +304,8 @@ def write_root_file(path: Path, data: bytes, mode: int) -> bool:
 
 def find_tools(system: System, user: str) -> dict[str, str]:
     """Where the user's login shell finds each tool."""
-    script = "command -v " + " ".join((*TOOLS, *HELPERS))
+    # One name per ``command -v``: dash (Debian's sh) looks only at the first.
+    script = "; ".join(f"command -v {name}" for name in (*TOOLS, *HELPERS))
     return parse_found(system.output(["sudo", "-u", user, "-i", "sh", "-c", script]))
 
 

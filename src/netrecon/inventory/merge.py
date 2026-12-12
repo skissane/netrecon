@@ -20,6 +20,7 @@ from netrecon.inventory.activity_rules import apply_owner_rules
 from netrecon.inventory.models import (
     Activity,
     ActivityWatchTarget,
+    AiUsageSample,
     AiUsageTarget,
     Device,
     Event,
@@ -97,6 +98,21 @@ def _normalize_hostname(value: str) -> str:
     return name.split(".", 1)[0]
 
 
+def _move_ai_usage_targets(source_ids: Sequence[int], target: Device) -> None:
+    """Move AI usage targets to ``target``; one that duplicates a target already there
+    (same OS user and tool) hands its samples over and is deleted."""
+    kept = {(t.os_user, t.tool): t for t in AiUsageTarget.objects.filter(device=target)}
+    for ai_target in AiUsageTarget.objects.filter(device_id__in=source_ids).order_by("pk"):
+        existing = kept.get((ai_target.os_user, ai_target.tool))
+        if existing is None:
+            ai_target.device = target
+            ai_target.save(update_fields=["device"])
+            kept[(ai_target.os_user, ai_target.tool)] = ai_target
+        else:
+            AiUsageSample.objects.filter(target=ai_target).update(target=existing)
+            ai_target.delete()
+
+
 def merge_devices(
     target: Device,
     sources: Sequence[Device],
@@ -139,7 +155,7 @@ def merge_devices(
         moved_activities = Activity.objects.filter(device_id__in=source_ids).update(device=target_obj)
         ScanRequest.objects.filter(device_id__in=source_ids).update(device=target_obj)
         moved_aw_targets = ActivityWatchTarget.objects.filter(device_id__in=source_ids).update(device=target_obj)
-        AiUsageTarget.objects.filter(device_id__in=source_ids).update(device=target_obj)
+        _move_ai_usage_targets(source_ids, target_obj)
         if moved_activities or moved_aw_targets:
             apply_owner_rules(device_ids=[target_obj.pk], now=when)
 

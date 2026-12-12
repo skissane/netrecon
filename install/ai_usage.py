@@ -189,16 +189,36 @@ def _free_port() -> int:
         return port
 
 
-def _wait_for_port(port: int, proc: subprocess.Popen[bytes], deadline: float) -> None:
+def _log_tail(log: Path, limit: int = 300) -> str:
+    try:
+        lines = log.read_text(encoding="utf-8", errors="replace").strip().splitlines()
+    except OSError:
+        return ""
+    return lines[-1][-limit:] if lines else ""
+
+
+def _wait_for_port(port: int, proc: subprocess.Popen[bytes], deadline: float, log: Path) -> None:
     while time.monotonic() < deadline:
         if proc.poll() is not None:
-            raise ProbeError(f"mitmdump exited {proc.returncode}")
+            tail = _log_tail(log)
+            raise ProbeError(f"mitmdump exited {proc.returncode}" + (f": {tail}" if tail else ""))
         try:
             with socket.create_connection(("127.0.0.1", port), timeout=0.2):
                 return
         except OSError:
             time.sleep(0.2)
     raise ProbeError("mitmdump did not start")
+
+
+def _stop_group(proc: subprocess.Popen[bytes]) -> None:
+    for sig in (signal.SIGTERM, signal.SIGKILL):
+        with contextlib.suppress(ProcessLookupError):
+            os.killpg(proc.pid, sig)
+        try:
+            proc.wait(timeout=5)
+        except subprocess.TimeoutExpired:
+            continue
+        break
 
 
 @contextlib.contextmanager
@@ -237,25 +257,26 @@ def mitmdump(confdir: Path, work: Path, env: dict[str, str]) -> Iterator[Proxy]:
     log = work / "mitmdump.log"
     with log.open("wb") as log_file:
         try:
+            # Its own process group, so stopping uvx stops mitmdump too.
             proc = subprocess.Popen(
-                cmd, cwd=work, env=proxy_env, stdin=subprocess.DEVNULL, stdout=log_file, stderr=subprocess.STDOUT
+                cmd,
+                cwd=work,
+                env=proxy_env,
+                stdin=subprocess.DEVNULL,
+                stdout=log_file,
+                stderr=subprocess.STDOUT,
+                start_new_session=True,
             )
         except FileNotFoundError:
             raise ProbeError("uvx: not found") from None
     try:
-        _wait_for_port(port, proc, time.monotonic() + PROXY_START_TIMEOUT)
+        _wait_for_port(port, proc, time.monotonic() + PROXY_START_TIMEOUT, log)
         ca_cert = confdir / "mitmproxy-ca-cert.pem"
         if not ca_cert.is_file():
             raise ProbeError(f"{ca_cert}: not found")
         yield Proxy(port=port, ca_cert=ca_cert, traffic=traffic)
     finally:
-        if proc.poll() is None:
-            proc.send_signal(signal.SIGTERM)
-            try:
-                proc.wait(timeout=5)
-            except subprocess.TimeoutExpired:
-                proc.kill()
-                proc.wait()
+        _stop_group(proc)
 
 
 def read_traffic(path: Path) -> dict[str, Any]:
@@ -296,10 +317,11 @@ def _oauth(data: bytes) -> dict[str, Any]:
 def _write_atomic(path: Path, data: bytes) -> None:
     fd, temp = tempfile.mkstemp(dir=path.parent, prefix=f".{path.name}.")
     try:
-        os.fchmod(fd, 0o600)
-        os.write(fd, data)
-        os.fsync(fd)
-        os.close(fd)
+        with os.fdopen(fd, "wb") as handle:
+            os.fchmod(handle.fileno(), 0o600)
+            handle.write(data)
+            handle.flush()
+            os.fsync(handle.fileno())
         os.replace(temp, path)
     except BaseException:
         with contextlib.suppress(OSError):
@@ -325,7 +347,12 @@ def write_back(real: Path, original: bytes, copy: Path) -> dict[str, bool]:
     }
     if not refreshed or not after.get("accessToken"):
         return status
-    if real.read_bytes() != original:
+    try:
+        current = real.read_bytes()
+    except OSError:
+        # Logged out meanwhile: don't bring the login back.
+        return status
+    if current != original:
         # The real Claude Code refreshed it too; its copy wins.
         return status
     _write_atomic(real, updated)
@@ -374,8 +401,10 @@ def probe_claude(env: dict[str, str], home: Path, work: Path, start_proxy: Proxy
         usage = commands[-1]
         if usage["returncode"] != 0:
             error = _failure(usage)
-        elif not isinstance(traffic.get("usage"), dict) or "http_status" in traffic["usage"]:
+        elif not isinstance(traffic.get("usage"), dict):
             error = "no usage response"
+        elif "http_status" in traffic["usage"]:
+            error = f"usage HTTP {traffic['usage']['http_status']}"
     return {"tool": "claude", "commands": commands, "responses": traffic, "credentials": credentials, "error": error}
 
 

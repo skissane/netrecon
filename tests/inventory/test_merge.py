@@ -9,6 +9,7 @@ from netrecon.inventory.merge import can_split, merge_devices, order_devices_for
 from netrecon.inventory.models import (
     Activity,
     ActivityWatchTarget,
+    AiUsageSample,
     AiUsageTarget,
     Device,
     Event,
@@ -520,3 +521,22 @@ def test_merge_moves_ai_usage_targets() -> None:
     merge_devices(target, [source])
     ai_target.refresh_from_db()
     assert ai_target.device_id == target.pk
+
+
+def test_merge_folds_duplicate_ai_usage_targets() -> None:
+    target = make_interface("02:00:5e:00:00:01").device
+    source = make_interface("02:00:5e:00:00:02").device
+    other = make_interface("02:00:5e:00:00:03").device
+    kept = AiUsageTarget.objects.create(device=target, os_user="alice", tool=AiUsageTarget.Tool.CLAUDE)
+    duplicate = AiUsageTarget.objects.create(device=source, os_user="alice", tool=AiUsageTarget.Tool.CLAUDE)
+    second = AiUsageTarget.objects.create(device=other, os_user="bob", tool=AiUsageTarget.Tool.CLAUDE)
+    third = AiUsageTarget.objects.create(device=source, os_user="bob", tool=AiUsageTarget.Tool.CLAUDE)
+    AiUsageSample.objects.create(target=duplicate, taken_at=T0)
+    AiUsageSample.objects.create(target=third, taken_at=T0)
+    merge_devices(target, [source, other])
+    assert not AiUsageTarget.objects.filter(pk=duplicate.pk).exists()
+    assert AiUsageSample.objects.filter(target=kept).count() == 1
+    assert set(AiUsageTarget.objects.values_list("device_id", "os_user")) == {(target.pk, "alice"), (target.pk, "bob")}
+    survivor = AiUsageTarget.objects.get(os_user="bob")
+    assert survivor.pk in (second.pk, third.pk)
+    assert AiUsageSample.objects.filter(target=survivor).count() == 1

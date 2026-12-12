@@ -65,7 +65,7 @@ class FakeSystem(setup.System):
         self.commands.append(args)
         match args:
             case ["sudo", "-u", _, "-i", "sh", "-c", script]:
-                assert script == "command -v claude agy uvx"
+                assert script == "command -v claude; command -v agy; command -v uvx"
                 return self.found
             case ["sudo", "-u", _, "-H", *_command, tool]:
                 return self.probes[tool]
@@ -159,6 +159,17 @@ def test_authorized_keys_line_round_trip() -> None:
         KEY, COMMAND, ["192.0.2.250", "172.18.0.0/16"]
     )
     assert setup.parse_line("ssh-ed25519 AAAA other\n") is None
+    assert setup.parse_line(f"# {line}\n") is None
+
+
+def test_find_tools_runs_one_command_v_per_name(tmp_path: Path) -> None:
+    # dash's command -v looks only at its first operand.
+    system = FakeSystem(tmp_path)
+    assert setup.find_tools(system, "alice") == {
+        "claude": "/home/alice/.local/bin",
+        "agy": "/opt/agy/bin",
+        "uvx": "/home/alice/.local/bin",
+    }
 
 
 def test_replace_line() -> None:

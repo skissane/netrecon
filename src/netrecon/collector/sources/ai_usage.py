@@ -311,8 +311,18 @@ def run_script(transport: paramiko.Transport, tool: str, deadline: float) -> str
             raise PullError(f"exec failed: {error}") from None
     output = b"".join(chunks).decode(errors="replace")
     if not output.strip():
-        raise PullError("no output")
+        stderr = _stderr_tail(channel)
+        raise PullError(f"no output: {stderr}" if stderr else "no output")
     return output
+
+
+def _stderr_tail(channel: paramiko.Channel, limit: int = 200) -> str:
+    """The last line of what's already buffered on stderr (a missing script, a traceback)."""
+    data = b""
+    while channel.recv_stderr_ready() and len(data) < 65536:
+        data += channel.recv_stderr(4096)
+    lines = data.decode(errors="replace").strip().splitlines()
+    return lines[-1][-limit:] if lines else ""
 
 
 # --- Storing -----------------------------------------------------------------------

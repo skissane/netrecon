@@ -280,7 +280,8 @@ class ExecServer(paramiko.ServerInterface):
 
 
 class ExecFixture:
-    def __init__(self, output: bytes) -> None:
+    def __init__(self, output: bytes, stderr: bytes = b"") -> None:
+        self.stderr = stderr
         self.host_key = new_key()
         self.client_key = new_key()
         self.server = ExecServer(self.client_key, output)
@@ -306,6 +307,8 @@ class ExecFixture:
         channel = transport.accept(timeout=5)
         if channel is None or not self.server.ready.wait(5):
             return
+        if self.stderr:
+            channel.sendall_stderr(self.stderr)
         channel.sendall(self.server.output)
         channel.send_exit_status(0)
         channel.close()
@@ -330,8 +333,8 @@ class ExecFixture:
 
 
 @contextlib.contextmanager
-def exec_server(output: bytes) -> Iterator[ExecFixture]:
-    fixture = ExecFixture(output)
+def exec_server(output: bytes, stderr: bytes = b"") -> Iterator[ExecFixture]:
+    fixture = ExecFixture(output, stderr)
     try:
         yield fixture
     finally:
@@ -347,6 +350,13 @@ def test_run_script() -> None:
 def test_run_script_no_output() -> None:
     with exec_server(b"") as server, pytest.raises(aw.PullError, match="^no output$"):
         server.run("agy")
+
+
+def test_run_script_no_output_shows_stderr() -> None:
+    stderr = b"Traceback (most recent call last):\nModuleNotFoundError: No module named 'x'\n"
+    with exec_server(b"", stderr) as server:
+        with pytest.raises(aw.PullError, match="^no output: ModuleNotFoundError: No module named 'x'$"):
+            server.run("agy")
 
 
 def test_run_script_output_too_large() -> None:

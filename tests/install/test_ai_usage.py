@@ -4,6 +4,8 @@ import contextlib
 import json
 import os
 import stat
+import subprocess
+import time
 from collections.abc import Iterator
 from pathlib import Path
 
@@ -123,6 +125,45 @@ def test_write_back_ignores_a_broken_copy(tmp_path: Path) -> None:
     status = ai_usage.write_back(real, original, copy)
     assert (status["refreshed"], status["written_back"]) == (True, False)
     assert real.read_bytes() == original
+
+
+def test_write_back_after_logout(tmp_path: Path) -> None:
+    real, copy = tmp_path / "real", tmp_path / "copy"
+    original = creds("a1", "r1")
+    copy.write_bytes(creds("a2", "r2"))
+    assert ai_usage.write_back(real, original, copy)["written_back"] is False
+    assert not real.exists()
+
+
+def test_mitmdump_exit_reports_log_tail(tmp_path: Path) -> None:
+    log = tmp_path / "mitmdump.log"
+    log.write_text("starting\nError: address in use\n")
+    proc = subprocess.Popen(["sh", "-c", "exit 3"])
+    proc.wait()
+    with pytest.raises(ai_usage.ProbeError, match="^mitmdump exited 3: Error: address in use$"):
+        ai_usage._wait_for_port(1, proc, time.monotonic() + 5, log)
+
+
+def test_stop_group_kills_children(tmp_path: Path) -> None:
+    pid_file = tmp_path / "child.pid"
+    proc = subprocess.Popen(["sh", "-c", f"sleep 60 & echo $! > {pid_file}; wait"], start_new_session=True)
+    while not pid_file.exists() or not pid_file.read_text().strip():
+        time.sleep(0.05)
+    child = int(pid_file.read_text())
+    ai_usage._stop_group(proc)
+    assert proc.returncode is not None
+    # Gone, or a zombie waiting for a container's PID 1 to reap it.
+    deadline = time.monotonic() + 5
+    while time.monotonic() < deadline and process_state(child) not in (None, "Z"):
+        time.sleep(0.05)
+    assert process_state(child) in (None, "Z")
+
+
+def process_state(pid: int) -> str | None:
+    try:
+        return Path(f"/proc/{pid}/stat").read_text().rsplit(")", 1)[1].split()[0]
+    except FileNotFoundError:
+        return None
 
 
 # --- agy ----------------------------------------------------------------------------
@@ -252,6 +293,12 @@ def test_probe_claude_usage_failed(tmp_path: Path, claude_home: Path) -> None:
 def test_probe_claude_no_usage_response(tmp_path: Path, claude_home: Path) -> None:
     result = probe_claude(tmp_path, claude_home, FAKE_TRAFFIC="")
     assert result["error"] == "no usage response"
+
+
+def test_probe_claude_usage_http_error(tmp_path: Path, claude_home: Path) -> None:
+    traffic = json.dumps({"name": "usage", "status": 429, "body": "slow down"})
+    result = probe_claude(tmp_path, claude_home, FAKE_TRAFFIC=traffic)
+    assert result["error"] == "usage HTTP 429"
 
 
 def test_probe_claude_proxy_failed(tmp_path: Path, claude_home: Path) -> None:
