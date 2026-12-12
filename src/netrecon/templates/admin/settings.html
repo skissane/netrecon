@@ -205,7 +205,7 @@
     </section>
     <section class="module">
       <h2>SSH client key</h2>
-      <p>For ActivityWatch targets. Created by the collector.</p>
+      <p>For ActivityWatch and AI usage targets. Created by the collector.</p>
       {% if ssh_key_error %}
         <p>
           <strong>Unreadable</strong> (<code>{{ ssh_key_error }}</code>)
@@ -214,6 +214,10 @@
         <pre><code>{{ ssh_public_key }}</code></pre>
         <p>Desktop setup:</p>
         <pre><code>{{ aw_setup_command }}</code></pre>
+        <p>
+          AI usage setup (on this machine, add <code>--docker-network netrecon_default</code>):
+        </p>
+        <pre><code>{{ ai_usage_setup_command }}</code></pre>
       {% else %}
         <p>Not created yet.</p>
       {% endif %}

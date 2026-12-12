@@ -27,6 +27,7 @@ from netrecon.collector import oui, runner, sshkey
 from netrecon.collector.scheduler import OVERRUN_GRACE, Job
 from netrecon.collector.sources import (
     activitywatch,
+    ai_usage,
     arp_scan,
     cast,
     fingerbank,
@@ -49,6 +50,8 @@ from netrecon.core.management.commands.ensure_superuser import DEFAULT_USERNAME
 from netrecon.inventory.models import (
     ActivityWatchTarget,
     AddressSighting,
+    AiUsageSample,
+    AiUsageTarget,
     CollectorHeartbeat,
     Device,
     Event,
@@ -72,6 +75,8 @@ DATABASE_FILE_MODE = 0o660
 # working; TITLE_GAP allows for windows that have none.
 TITLE_WINDOW = timedelta(hours=1)
 TITLE_GAP = timedelta(minutes=10)
+# An AI CLI login that expires sooner than this needs a fresh login.
+LOGIN_EXPIRY_WARNING = timedelta(days=3)
 APP_GID = 10001
 
 
@@ -100,7 +105,7 @@ class Source:
 
 def sources() -> list[Source]:
     """The collector's sources, with the intervals and timeouts runner.py gives them; ActivityWatch
-    only once a target is set up."""
+    and AI usage only once a target is set up."""
     result = [
         Source(neigh.SOURCE, settings.NETRECON_NEIGH_INTERVAL, timedelta(seconds=runner.NEIGH_TIMEOUT)),
         Source(arp_scan.SOURCE, settings.NETRECON_ARP_SCAN_INTERVAL, timedelta(seconds=runner.ARP_SCAN_TIMEOUT)),
@@ -118,6 +123,10 @@ def sources() -> list[Source]:
     ]
     if activitywatch.due_targets():
         result.append(Source(activitywatch.SOURCE, settings.NETRECON_AW_INTERVAL, timedelta(seconds=runner.AW_TIMEOUT)))
+    if ai_usage.due_targets():
+        result.append(
+            Source(ai_usage.SOURCE, settings.NETRECON_AI_USAGE_INTERVAL, timedelta(seconds=runner.AI_USAGE_TIMEOUT))
+        )
     if settings.NETRECON_PASSIVE_ENABLED:
         result.append(
             Source(
@@ -386,6 +395,31 @@ def check_activitywatch_target(target: ActivityWatchTarget, now: datetime) -> Ch
     return Check(name, Status.OK, "; ".join(parts))
 
 
+def check_ai_usage_target(target: AiUsageTarget, now: datetime) -> Check:
+    """The target's last poll worked, and its login isn't about to expire."""
+    name = f"AI usage {target}"
+    if target.last_attempt_at is None:
+        return Check(name, Status.PENDING, "no poll yet")
+    if target.last_error:
+        return Check(
+            name, Status.FAILED, f"last poll failed ({_ago(target.last_attempt_at, now)}): {target.last_error}"
+        )
+    parts = []
+    if target.last_success_at is not None:
+        parts.append(f"last poll {_ago(target.last_success_at, now)}")
+    sample = AiUsageSample.objects.filter(target=target).order_by("-taken_at", "-pk").first()
+    if sample is not None:
+        if sample.cli_version:
+            parts.append(sample.cli_version)
+        expires = sample.login_expires_at
+        if expires is not None:
+            if expires - now < LOGIN_EXPIRY_WARNING:
+                when = "expired" if expires <= now else f"expires {_in_future(expires, now)}"
+                return Check(name, Status.FAILED, f"login {when}")
+            parts.append(f"login expires {_in_future(expires, now)}")
+    return Check(name, Status.OK, "; ".join(parts))
+
+
 def check_errors(now: datetime) -> Check:
     name = "Collector errors"
     errors = Event.objects.filter(
@@ -467,9 +501,11 @@ def run_checks(now: datetime | None = None) -> list[Check]:
     checks.append(check_fingerbank(settings.NETRECON_FINGERBANK_API_KEY_FILE, now))
     checks.append(check_update(heartbeat, now))
     targets = list(ActivityWatchTarget.objects.select_related("device").filter(enabled=True).order_by("pk"))
-    if targets:
+    ai_targets = list(AiUsageTarget.objects.select_related("device").filter(enabled=True).order_by("pk"))
+    if targets or ai_targets:
         checks.append(check_ssh_client_key(settings.NETRECON_SSH_CLIENT_KEY_FILE))
-        checks += [check_activitywatch_target(target, now) for target in targets]
+    checks += [check_activitywatch_target(target, now) for target in targets]
+    checks += [check_ai_usage_target(target, now) for target in ai_targets]
     checks.append(check_errors(now))
     checks.append(check_sightings(pending=any(check.status == Status.PENDING for check in source_checks)))
     if cf_access.is_enabled():

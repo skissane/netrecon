@@ -6,7 +6,16 @@ from pytest_django.fixtures import Settings
 
 from netrecon.collector.ingest import Observation, ingest
 from netrecon.inventory.merge import can_split, merge_devices, order_devices_for_merge, split_interface, suggest_merges
-from netrecon.inventory.models import Activity, ActivityWatchTarget, Device, Event, Interface, Owner, ScanRequest
+from netrecon.inventory.models import (
+    Activity,
+    ActivityWatchTarget,
+    AiUsageTarget,
+    Device,
+    Event,
+    Interface,
+    Owner,
+    ScanRequest,
+)
 from tests.inventory.factories import T0, make_activity, make_fact, make_interface, make_owner, make_sighting
 
 pytestmark = pytest.mark.django_db
@@ -502,3 +511,12 @@ def test_merge_moves_activitywatch_targets() -> None:
     merge_devices(target, [source])
     aw_target.refresh_from_db()
     assert aw_target.device_id == target.pk
+
+
+def test_merge_moves_ai_usage_targets() -> None:
+    target = make_interface("02:00:5e:00:00:01").device
+    source = make_interface("02:00:5e:00:00:02").device
+    ai_target = AiUsageTarget.objects.create(device=source, os_user="alice", tool=AiUsageTarget.Tool.CLAUDE)
+    merge_devices(target, [source])
+    ai_target.refresh_from_db()
+    assert ai_target.device_id == target.pk

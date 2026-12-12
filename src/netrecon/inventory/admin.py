@@ -67,6 +67,9 @@ from netrecon.inventory.models import (
     Activity,
     ActivityWatchTarget,
     AddressSighting,
+    AiUsageLimit,
+    AiUsageSample,
+    AiUsageTarget,
     CastStatus,
     CollectorHeartbeat,
     Device,
@@ -1214,3 +1217,46 @@ class ActivityWatchTargetAdmin(admin.ModelAdmin[ActivityWatchTarget]):
         device_id = obj.device_id
         super().delete_model(request, obj)
         apply_owner_rules(device_ids=[device_id])
+
+
+@admin.register(AiUsageTarget)
+class AiUsageTargetAdmin(admin.ModelAdmin[AiUsageTarget]):
+    fields = ("device", "os_user", "tool", "enabled", "last_attempt_at", "last_success_at", "last_error")
+    list_display = ("tool", "os_user", "device", "enabled", "last_success_at", "last_error")
+    list_filter = ("tool", "enabled")
+    list_select_related = ("device",)
+    autocomplete_fields = ("device",)
+    readonly_fields = ("last_attempt_at", "last_success_at", "last_error")
+
+
+class AiUsageLimitInline(admin.TabularInline[AiUsageLimit, AiUsageSample]):
+    model = AiUsageLimit
+    fields = ("key", "group", "name", "used_percent", "resets_at")
+    readonly_fields = fields
+    extra = 0
+    can_delete = False
+
+    @override
+    def has_add_permission(self, request: HttpRequest, obj: AiUsageSample | None = None) -> bool:
+        return False
+
+    @admin.display(description="used")
+    def used_percent(self, limit: AiUsageLimit) -> str:
+        return f"{limit.used_fraction:.1%}"
+
+
+@admin.register(AiUsageSample)
+class AiUsageSampleAdmin(ReadOnlyAdmin[AiUsageSample]):
+    list_display = ("taken_at", "target", "cli_version", "email", "plan", "limits_summary")
+    list_filter = ("target__tool", "target")
+    list_select_related = ("target", "target__device")
+    date_hierarchy = "taken_at"
+    inlines = (AiUsageLimitInline,)
+
+    @override
+    def get_queryset(self, request: HttpRequest) -> QuerySet[AiUsageSample]:
+        return super().get_queryset(request).prefetch_related("limits")
+
+    @admin.display(description="limits")
+    def limits_summary(self, sample: AiUsageSample) -> str:
+        return ", ".join(f"{limit.key} {limit.used_fraction:.1%}" for limit in sample.limits.all())

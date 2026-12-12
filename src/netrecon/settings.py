@@ -255,6 +255,7 @@ NETRECON_TUYA_INTERVAL = timedelta(seconds=_env_positive_int("NETRECON_TUYA_INTE
 NETRECON_CAST_INTERVAL = timedelta(seconds=_env_positive_int("NETRECON_CAST_INTERVAL_SECONDS", 60))
 NETRECON_FINGERBANK_INTERVAL = timedelta(seconds=_env_positive_int("NETRECON_FINGERBANK_INTERVAL_SECONDS", 900))
 NETRECON_AW_INTERVAL = timedelta(seconds=_env_positive_int("NETRECON_AW_INTERVAL_SECONDS", 300))
+NETRECON_AI_USAGE_INTERVAL = timedelta(seconds=_env_positive_int("NETRECON_AI_USAGE_INTERVAL_SECONDS", 900))
 NETRECON_UPDATE_CHECK_INTERVAL = timedelta(seconds=_env_positive_int("NETRECON_UPDATE_CHECK_INTERVAL_SECONDS", 3600))
 
 # netrecon's SSH client key (created by the collector; the public key is beside
