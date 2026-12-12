@@ -33,6 +33,19 @@ When you change the CI workflow's steps, change the `ci` recipe to match.
 - `just docker-build` and `just docker-smoke` build the image and check it answers.
 - `just compose-check` validates `compose/compose.yaml` with the values in `compose/example.env`.
 
+### Repository checks
+
+`just check-justfile` checks recipe names and dependencies against the repoutils standard.
+The omissions in `pyproject.toml` explain which recipes do not apply here.
+`just check-pins` checks tool versions and consistent action references.
+Locking actions to commits belongs to phase 3.
+
+Keep `repoutils check-prose` advisory.
+The default limits flag the module descriptions here, README instructions and the manual checklist.
+Review those passages for clarity separately from automatic formatting.
+No bulk reformat was needed for these checks.
+When a reformat warrants a blame exclusion, add `.git-blame-ignore-revs`, enable its validation and run `repoutils git-config-setup` from the justfile.
+
 ## Layout
 
 - `src/netrecon/` is the Django project: `settings.py`, `urls.py`, the custom admin site (`admin_site.py`) and gunicorn's settings (`gunicorn_conf.py`: the access log).

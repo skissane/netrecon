@@ -45,6 +45,35 @@ comment-prefix = "netrecon"
 default-branch = "master"
 features = ["djlint"]
 
+[tool.repoutils.links]
+files = ["AGENTS.md", "PLAN.md", "README.md", "docs/**/*.md"]
+
+[tool.repoutils.doubled-spaces]
+files = ["AGENTS.md", "PLAN.md", "README.md", "docs/**/*.md"]
+
+[tool.repoutils.lock-platforms]
+# Match tool.uv.environments plus portable wheels.
+supported = ["any", "linux:x86_64", "linux:aarch64", "macosx"]
+# uv retains these wheels even with the environment markers below.
+tolerated = ["ios", "pyemscripten"]
+
+[tool.repoutils.justfile]
+omit = [
+    # CI reports overall coverage and has no PR comment or status jobs.
+    "patch-coverage", "diff-cover", "patch-coverage-post", "coverage-status-post", "wait-for-base-coverage",
+    "long-files", "added-strings",
+    # Strict mypy is the type checker. Dependencies live in uv.lock.
+    "pyright", "requirements-check", "requirements-fix",
+    # No mechanical reformat to ignore. See AGENTS.md for the prose assessment.
+    "blame-ignore-revs-check", "prose-check",
+    # Workflow policy and action locking belong to the next migration phase.
+    "lint-workflows", "check-checkout-credentials", "secrets-workflows-check", "variables-workflows-check",
+    "check-workflows", "check-dependabot", "actions-lock-check", "actions-lock",
+    # No build hooks, secret export or repository administration in local checks.
+    "check-build-hooks", "secrets-export-test", "github-settings-check", "github-settings-ensure",
+    "inspect-secrets", "export-secrets",
+]
+
 [tool.ruff]
 line-length = 120
 target-version = "py314"

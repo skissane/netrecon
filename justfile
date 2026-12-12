@@ -1,5 +1,7 @@
 set minimum-version := '1.58.0'
 
+repoutils := 'uv run --only-group repoutils repoutils'
+
 # List available recipes
 default:
     @just --list
@@ -14,11 +16,39 @@ sync:
 
 # Check Git-tracked text files for trailing whitespace and bad newlines
 whitespace-check:
-    uv run --only-group repoutils repoutils check-whitespace
+    {{ repoutils }} check-whitespace
 
 # Check AGENTS.md and README.md stay one sentence per line
 sentence-per-line-check:
-    uv run --only-group repoutils repoutils check-sentence-per-line AGENTS.md README.md
+    {{ repoutils }} check-sentence-per-line AGENTS.md README.md
+
+# Check relative Markdown links and heading anchors
+links-check:
+    {{ repoutils }} check-links
+
+# Check Markdown prose for doubled spaces
+doubled-spaces-check:
+    {{ repoutils }} check-doubled-spaces
+
+# Collapse doubled spaces in Markdown prose
+doubled-spaces-fix:
+    {{ repoutils }} check-doubled-spaces --fix
+
+# Check wheel platforms in uv.lock
+lock-platforms-check:
+    {{ repoutils }} check-lock-platforms
+
+# Check uv, just and GitHub Actions version references
+check-pins:
+    {{ repoutils }} check-pins
+
+# Update action references in documentation and composite actions
+pins-fix:
+    {{ repoutils }} check-pins --fix
+
+# Check standard recipe names and dependencies
+check-justfile:
+    {{ repoutils }} check-justfile --just {{ quote(just_executable()) }} --justfile {{ quote(justfile()) }}
 
 # Lint Python code with ruff
 lint:
@@ -41,18 +71,18 @@ mypy:
     uv run --group dev mypy
 
 # Lint Django templates with djlint
-lint-templates:
+templates-lint:
     uv run --group dev djlint --lint src
 
 # Check Django template formatting with djlint
-fmt-check-templates:
+templates-fmt-check:
     uv run --group dev djlint --check src
 
 # djlint --reformat exits 1 when it changes a file, so then check the result
 # instead, which fails only if something is still wrong.
 
 # Format Django templates with djlint
-fmt-templates:
+templates-fmt:
     uv run --group dev djlint --reformat src || uv run --group dev djlint --check src
 
 # Run the test suite in parallel with pytest-xdist
@@ -114,10 +144,10 @@ just-fmt-check:
     {{ quote(just_executable()) }} --justfile {{ quote(justfile()) }} --fmt --check
 
 # Run every check (no fixes, no tests)
-check: whitespace-check sentence-per-line-check lint fmt-check mypy lint-templates fmt-check-templates just-fmt-check
+check: whitespace-check sentence-per-line-check links-check doubled-spaces-check lock-platforms-check check-pins check-justfile lint fmt-check mypy templates-lint templates-fmt-check just-fmt-check
 
 # Autofix lint issues and reformat code, templates and the justfile
-fix: lint-fix fmt fmt-templates just-fmt
+fix: doubled-spaces-fix pins-fix lint-fix fmt templates-fmt just-fmt
 
 # Run everything the CI workflow runs
 ci: lock-check sync check coverage compose-check docker-build docker-smoke

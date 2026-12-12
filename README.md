@@ -128,6 +128,10 @@ just run
 ```
 
 `just run` migrates a local database in the repository root, creates a `netadmin` superuser (printing its password the first time), and starts the development server.
+`just check` checks code, templates, Markdown links and spacing, wheel platforms, tool pins and the justfile.
+`just fix` applies automatic fixes, including removing doubled spaces in prose and updating action references.
+For Django templates, run `just templates-lint`, `just templates-fmt-check` or `just templates-fmt`.
+
 `just ci` runs everything CI runs, and `just --list` shows the other recipes.
 
 ## Licence

@@ -36,7 +36,7 @@ jobs:
       - name: Install dependencies
         run: just sync
 
-      - name: Run checks (whitespace, sentence per line, ruff, mypy, djlint, justfile format)
+      - name: Run repository checks
         run: just check
 
       - name: Run tests with coverage
