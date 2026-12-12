@@ -127,7 +127,7 @@ def test_bridge_first_address() -> None:
 
 
 def test_detect_host_gateway_without_bridge_default_route(monkeypatch: pytest.MonkeyPatch) -> None:
-    # gw_priority didn't take effect: the only default route is via the LAN.
+    # The only default route is via the LAN.
     links = lan.parse_ip_addr(read_fixture("ip_addr.json"))
     lan_link = lan.find_lan_interface(links, [SUBNET])
 

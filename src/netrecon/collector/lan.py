@@ -4,9 +4,9 @@ The container has two interfaces, on the default network and on the macvlan,
 and their names aren't fixed. The LAN one is the one with an address in
 ``NETRECON_LAN_SUBNET`` (or ``NETRECON_LAN_SUBNET6``); the host's address on
 the default (bridge) network is the IPv4 default gateway on the other interface,
-or, when the default route goes via the LAN instead (Compose's ``gw_priority``
-doesn't always take effect), the first address of that interface's network,
-which Docker's IPAM makes the bridge's gateway unless told otherwise.
+or, when the default route goes via the LAN instead (as it usually does), the
+first address of that interface's network, which Docker's IPAM makes the
+bridge's gateway unless told otherwise.
 """
 
 import dataclasses
