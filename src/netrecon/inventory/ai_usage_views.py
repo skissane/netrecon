@@ -244,38 +244,33 @@ def build_burndown(points: Sequence[LimitPoint], *, window: timedelta | None, no
         status_label = "Reset due"
         indicator_label = "Reset due"
     else:
-        elapsed_fraction = max(0.0, min(1.0, (latest.taken_at - period_start).total_seconds() / window_seconds))
+        # Measured at now, not at the latest sample, so it doesn't lag a poll behind.
+        elapsed_fraction = max(0.0, min(1.0, (now - period_start).total_seconds() / window_seconds))
         elapsed_pct = elapsed_fraction * 100.0
         time_remaining_pct = (1.0 - elapsed_fraction) * 100.0
         pace_delta_pct = (used - elapsed_fraction) * 100.0
-        burn_rate = (used / elapsed_fraction) if elapsed_fraction >= MIN_ELAPSED_FOR_BURN_RATE else None
+        burn_rate = None
         projected_exhaustion_at = None
-        if burn_rate is not None and burn_rate > 1.0 and used < 1.0:
-            projected_exhaustion_at = period_start + timedelta(seconds=window_seconds / burn_rate)
-
         if used >= 1.0:
             status = "exhausted"
             status_label = "Exhausted"
-            indicator_label = f"{used_pct:.0f}% used (exhausted)"
+            indicator_label = f"{used_pct:.0f}% used"
         elif elapsed_fraction < MIN_ELAPSED_FOR_BURN_RATE:
             status = "early"
             status_label = "Just started"
-            indicator_label = f"{pace_delta_pct:+.0f}% vs pace (just started)"
-        elif pace_delta_pct >= 5.0 or (burn_rate is not None and burn_rate >= 1.15):
-            status = "ahead"
-            status_label = "Ahead of pace"
-            assert burn_rate is not None
-            indicator_label = f"{burn_rate:.1f}x burn rate ({pace_delta_pct:+.0f}% ahead)"
-        elif pace_delta_pct <= -5.0 or (burn_rate is not None and burn_rate <= 0.85):
-            status = "under"
-            status_label = "Under-utilizing"
-            assert burn_rate is not None
-            indicator_label = f"{burn_rate:.1f}x burn rate ({pace_delta_pct:+.0f}% under)"
+            indicator_label = f"{pace_delta_pct:+.0f}% vs pace"
         else:
-            status = "on_pace"
-            status_label = "On pace"
-            assert burn_rate is not None
-            indicator_label = f"{burn_rate:.1f}x burn rate (on pace)"
+            rate = used / elapsed_fraction
+            burn_rate = rate
+            if rate > 1.0:
+                projected_exhaustion_at = period_start + timedelta(seconds=window_seconds / rate)
+            if pace_delta_pct >= 5.0 or rate >= 1.15:
+                status, status_label = "ahead", "Ahead of pace"
+            elif pace_delta_pct <= -5.0 or rate <= 0.85:
+                status, status_label = "under", "Under-utilising"
+            else:
+                status, status_label = "on_pace", "On pace"
+            indicator_label = f"{rate:.1f}x burn rate, {pace_delta_pct:+.0f}% vs pace"
 
     return BurndownSummary(
         period_start=period_start,
@@ -513,6 +508,9 @@ def _device_display_name(device: Device) -> tuple[str, bool]:
 
 def _limit_display_label(key: str, group: str, name: str) -> str:
     label = name.strip() or key
+    # Antigravity names buckets "... Remaining", but the page shows the fraction used.
+    if label.casefold().endswith(" remaining"):
+        label = label[: -len(" remaining")].rstrip() or key
     if group.strip():
         return f"{group.strip()} — {label}"
     return label
@@ -663,7 +661,7 @@ def _build_target_section(
                     now=now,
                 )
             elif full_points[-1].resets_at is None:
-                burndown_note = "Idle / no reset scheduled"
+                burndown_note = "No reset time"
             else:
                 burndown_note = "Period length unknown"
 

@@ -25,8 +25,8 @@
     </div>
     {% if device_filter_id %}
       <div class="aiu-filter-banner">
-        Filtered to device <strong><a href="{% url 'device_detail' device_filter_id %}">{{ device_filter_name }}</a></strong>.
-        <a href="{% url 'ai_usage' %}">Show all targets</a>
+        Device: <strong><a href="{% url 'device_detail' device_filter_id %}">{{ device_filter_name }}</a></strong>
+        · <a href="{% url 'ai_usage' %}">All targets</a>
       </div>
     {% endif %}
     <div class="now-toolbar">
@@ -60,16 +60,16 @@
     {% if not sections %}
       <div class="module aiu-empty-box">
         {% if device_filter_id %}
-          <p>No AI usage targets configured for this device.</p>
+          <p>No AI usage targets for this device.</p>
           <p>
-            <a href="{% url 'ai_usage' %}">Show all targets</a>
-            · <a href="{% url 'admin:inventory_aiusagetarget_add' %}">Add AI usage target</a>
+            <a href="{% url 'ai_usage' %}">All targets</a>
+            · <a href="{% url 'admin:inventory_aiusagetarget_add' %}">Add target</a>
           </p>
         {% else %}
-          <p>No AI usage targets configured yet.</p>
+          <p>No AI usage targets yet.</p>
           <p>
-            See <a href="{% url 'settings' %}">Settings</a> for setup instructions, or
-            <a href="{% url 'admin:inventory_aiusagetarget_add' %}">add an AI usage target</a>.
+            <a href="{% url 'settings' %}">Setup</a>
+            · <a href="{% url 'admin:inventory_aiusagetarget_add' %}">Add target</a>
           </p>
         {% endif %}
       </div>
@@ -198,10 +198,10 @@
             {% if not section.enabled %}(disabled){% endif %}
           </h2>
           {% if section.history_truncated %}
-            <p class="aiu-note">Showing the latest {{ max_samples_per_target }} samples for this target.</p>
+            <p class="aiu-note">Latest {{ max_samples_per_target }} samples only.</p>
           {% endif %}
           {% if not section.detail_limits %}
-            <p class="aiu-note">No usage samples recorded for this target yet.</p>
+            <p class="aiu-note">No samples yet.</p>
           {% else %}
             <div class="aiu-cards">
               {% for limit in section.detail_limits %}

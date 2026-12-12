@@ -126,7 +126,7 @@ def test_build_burndown_statuses_and_edge_cases() -> None:
     assert on_pace.status == "on_pace"
     assert on_pace.projected_exhaustion_at is not None  # 1.02x slightly > 1.0
 
-    # Under-utilizing: 50% elapsed, 20% used -> 0.4x burn rate, no projected exhaustion.
+    # Under-utilising: 50% elapsed, 20% used -> 0.4x burn rate, no projected exhaustion.
     under = build_burndown(
         [LimitPoint(taken_at=now_mid, used_fraction=0.20, resets_at=resets_at)],
         window=window,
@@ -136,7 +136,8 @@ def test_build_burndown_statuses_and_edge_cases() -> None:
     assert under.status == "under"
     assert under.burn_rate == pytest.approx(0.4)
     assert under.projected_exhaustion_at is None
-    assert "under" in under.indicator_label
+    assert under.status_label == "Under-utilising"
+    assert "-30% vs pace" in under.indicator_label
 
     # Exhausted (>100% used): remaining clamped to 0%.
     exhausted = build_burndown(
@@ -172,6 +173,19 @@ def test_build_burndown_statuses_and_edge_cases() -> None:
     assert stale.status_label == "Reset due"
     assert stale.time_remaining_pct == 0.0
     assert stale.projected_exhaustion_at is None
+
+
+def test_build_burndown_measures_time_at_now_not_latest_sample() -> None:
+    window = timedelta(hours=5)
+    resets_at = T0 + window
+    points = [LimitPoint(taken_at=T0 + timedelta(hours=1), used_fraction=0.5, resets_at=resets_at)]
+
+    summary = build_burndown(points, window=window, now=T0 + timedelta(hours=2, minutes=30))
+
+    assert summary is not None
+    assert summary.time_remaining_pct == pytest.approx(50.0)
+    assert summary.burn_rate == pytest.approx(1.0)
+    assert summary.status == "on_pace"
 
 
 def test_chart_builders_geometry_and_splitting() -> None:
@@ -233,7 +247,7 @@ def test_ai_usage_page_empty_state(admin_client: Client) -> None:
     assert response.status_code == 200
     content = response.content.decode()
     assert "0 AI usage targets" in content
-    assert "No AI usage targets configured yet." in content
+    assert "No AI usage targets yet." in content
     assert "Collector: not started yet." in content
     assert "core/local_times.js" in content
 
@@ -352,10 +366,12 @@ def test_ai_usage_page_full_rendering_claude_and_agy(
     assert "pro" in content
     assert "ssh connection refused" in content
     assert "No samples yet" in content
-    assert "Idle / no reset scheduled" in content
+    assert "No reset time" in content
     assert "aiu-ideal-line" in content
     assert "aiu-reset-line" in content
     assert "Ahead of pace" in content
+    assert "Gemini Models — Weekly Limit<" in content
+    assert "Limit Remaining" not in content
     assert "Quota remaining" in content
     assert "Time remaining" in content
     assert "Projected exhaustion" in content
@@ -407,8 +423,8 @@ def test_ai_usage_page_range_and_device_filtering(admin_client: Client) -> None:
     assert resp_dev.status_code == 200
     assert [s.target_id for s in resp_dev.context["sections"]] == [t1.pk]
     content = resp_dev.content.decode()
-    assert "Filtered to device" in content
-    assert "Show all targets" in content
+    assert "Device:" in content
+    assert "All targets" in content
     assert "Server" not in content
 
 
@@ -462,7 +478,7 @@ def test_ai_usage_page_truncation_notice(admin_client: Client, monkeypatch: pyte
 
     response = admin_client.get("/admin/ai-usage/?range=all")
     assert response.status_code == 200
-    assert "Showing the latest 2 samples for this target." in response.content.decode()
+    assert "Latest 2 samples only." in response.content.decode()
 
 
 def test_device_detail_links_to_ai_usage_only_when_target_exists(admin_client: Client) -> None:
@@ -475,14 +491,14 @@ def test_device_detail_links_to_ai_usage_only_when_target_exists(admin_client: C
     # Without an AiUsageTarget, no AI usage link is shown.
     resp_without = admin_client.get(detail_url)
     assert resp_without.status_code == 200
-    assert resp_without.context["ai_usage_targets"] == []
+    assert resp_without.context["has_ai_usage"] is False
     assert ai_usage_url not in resp_without.content.decode()
 
     # With an AiUsageTarget, the AI usage link appears.
     make_ai_usage_target(device, os_user="alice", tool=AiUsageTarget.Tool.CLAUDE)
     resp_with = admin_client.get(detail_url)
     assert resp_with.status_code == 200
-    assert len(resp_with.context["ai_usage_targets"]) == 1
+    assert resp_with.context["has_ai_usage"] is True
     assert f'href="{ai_usage_url}"' in resp_with.content.decode()
 
 
@@ -514,4 +530,4 @@ def test_ai_usage_page_disabled_unnamed_expired_login_and_missing_device_filter(
     missing = admin_client.get("/admin/ai-usage/?device=999999")
     assert missing.status_code == 200
     assert "Device 999999" in missing.content.decode()
-    assert "No AI usage targets configured for this device." in missing.content.decode()
+    assert "No AI usage targets for this device." in missing.content.decode()
