@@ -1,12 +1,17 @@
-from datetime import date
+import sqlite3
+from contextlib import closing
+from datetime import date, datetime
 from pathlib import Path
+from typing import assert_type
 
 import pytest
+from django.core.exceptions import ValidationError
 from django.core.management import call_command
 from django.core.management.base import CommandError
+from django.db import connection
 
 from netrecon.core.models import SchoolTerm
-from netrecon.core.school_days import is_school_day, parse_terms
+from netrecon.core.school_days import import_school_terms, is_school_day, parse_terms
 
 
 def event(summary: str, start: str, end: str) -> str:
@@ -71,6 +76,9 @@ def test_missing_calendar() -> None:
 @pytest.mark.parametrize(
     ("old", "new"),
     [
+        ("DTSTART;VALUE=DATE:20260127", "DTSTART:20260127T090000"),
+        ("20260613", "20260616"),
+        ("Week 2 (2 Wk Term)", "Week 2 (3 Wk Term)"),
         ("Term 4", "No term"),
         ("Week 2", "Week 1"),
         ("20260207", "20260202"),
@@ -79,5 +87,60 @@ def test_missing_calendar() -> None:
     ],
 )
 def test_invalid_calendar(old: str, new: str) -> None:
+    data = CALENDAR.replace(old, new).encode()
     with pytest.raises(ValueError):
-        parse_terms(CALENDAR.replace(old, new).encode())
+        parse_terms(data)
+
+
+def test_reject_datetime() -> None:
+    holiday = datetime(2026, 1, 26, 9)
+    with pytest.raises(TypeError, match="local date"):
+        is_school_day(day=holiday)
+
+
+@pytest.mark.django_db
+def test_multiple_years() -> None:
+    import_school_terms(CALENDAR.encode())
+    import_school_terms(CALENDAR.replace("2026", "2027").encode())
+    assert SchoolTerm.objects.count() == 8
+    for year in (2026, 2027):
+        day = date(year, 1, 28)
+        assert assert_type(is_school_day(day=day), bool)
+        assert assert_type(is_school_day(day, default=False), bool)
+        assert assert_type(is_school_day(day, default=None), bool | None)
+
+
+@pytest.mark.django_db
+@pytest.mark.parametrize(
+    ("start", "end", "field"),
+    [
+        (date(2025, 12, 31), date(2026, 2, 1), "start_date"),
+        (date(2026, 2, 1), date(2027, 1, 1), "end_date"),
+        (date(2026, 2, 2), date(2026, 2, 1), "end_date"),
+    ],
+)
+def test_term_validation(start: date, end: date, field: str) -> None:
+    import_school_terms(CALENDAR.encode())
+    term = SchoolTerm.objects.get(term=1)
+    term.full_clean()
+    term.start_date = start
+    term.end_date = end
+    with pytest.raises(ValidationError) as error:
+        term.full_clean()
+    assert set(error.value.message_dict) == {field}
+
+
+@pytest.mark.django_db
+def test_standalone_sqlite() -> None:
+    with connection.cursor() as cursor:
+        cursor.execute("SELECT sql FROM sqlite_master WHERE name = 'core_schoolterm'")
+        (schema,) = cursor.fetchone()
+    with closing(sqlite3.connect(":memory:", isolation_level=None)) as db:
+        db.execute(schema)
+        db.execute("INSERT INTO core_schoolterm VALUES (1, 2026, 1, '2026-01-27', '2026-04-02', 1)")
+        db.execute("UPDATE core_schoolterm SET start_date='2026-01-28'")
+        for start, end in [("2025-12-31", "2026-04-02"), ("2026-01-27", "2027-01-01"), ("2026-04-03", "2026-04-02")]:
+            with pytest.raises(sqlite3.IntegrityError, match="valid_term_dates"):
+                db.execute("UPDATE core_schoolterm SET start_date=?, end_date=?", (start, end))
+        db.execute("VACUUM")
+        assert db.execute("PRAGMA integrity_check").fetchone() == ("ok",)

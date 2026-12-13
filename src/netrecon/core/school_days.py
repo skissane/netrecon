@@ -1,6 +1,7 @@
 import re
-from datetime import date, timedelta
+from datetime import date, datetime, timedelta
 from functools import lru_cache
+from typing import overload
 
 from django.db import transaction
 from holidays import country_holidays
@@ -14,15 +15,25 @@ def _holidays(code: str, year: int) -> frozenset[date]:
     return frozenset(country_holidays("AU", subdiv=code, years=year))
 
 
-def is_school_day(date: date, *, jurisdiction: str = "NSW", default: bool | None = True) -> bool | None:
+@overload
+def is_school_day(day: date, *, jurisdiction: str = "NSW", default: bool = True) -> bool: ...
+
+
+@overload
+def is_school_day(day: date, *, jurisdiction: str = "NSW", default: None) -> bool | None: ...
+
+
+def is_school_day(day: date, *, jurisdiction: str = "NSW", default: bool | None = True) -> bool | None:
     """Classify a local date. Only weekdays without a calendar can use the fallback."""
-    if date.weekday() >= 5 or date in _holidays(jurisdiction, date.year):
+    if isinstance(day, datetime):
+        raise TypeError("Pass a local date to is_school_day, not a datetime")
+    if day.weekday() >= 5 or day in _holidays(jurisdiction, day.year):
         return False
-    terms = SchoolTerm.objects.filter(jurisdiction__code=jurisdiction, year=date.year)
+    terms = SchoolTerm.objects.filter(jurisdiction__code=jurisdiction, year=day.year)
     ranges = list(terms.values_list("start_date", "end_date"))
     if not ranges:
         return default
-    return any(start <= date <= end for start, end in ranges)
+    return any(start <= day <= end for start, end in ranges)
 
 
 _WEEK = re.compile(r"Term ([1-4]) Week ([1-9]\d*) \(([1-9]\d*) Wk Term\)")
