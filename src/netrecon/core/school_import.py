@@ -3,7 +3,7 @@
 import socket
 from collections import deque
 from datetime import date
-from ipaddress import ip_address
+from ipaddress import IPv4Address, IPv6Address, ip_address
 from secrets import token_urlsafe
 from time import monotonic
 from typing import Any, override
@@ -14,7 +14,7 @@ import urllib3
 from django import forms
 from django.core.exceptions import ValidationError
 from django.http import HttpRequest
-from urllib3.util import parse_url
+from urllib3.util import Url, parse_url
 
 from netrecon.core.models import Jurisdiction
 from netrecon.core.school_days import parse_terms, save_school_terms
@@ -40,6 +40,10 @@ def _fetch(url: str) -> bytes | str:
         # A configured outbound proxy handles the connection and DNS itself.
         return _request(urllib3.ProxyManager(proxy), url, authority, 10)
 
+    return _fetch_direct(parts, hostname, authority, ips)
+
+
+def _fetch_direct(parts: Url, hostname: str, authority: str, ips: list[IPv4Address | IPv6Address]) -> bytes | str:
     # Keep DNS order and share one connection budget across all direct attempts.
     deadline = monotonic() + 10
     targets = deque(dict.fromkeys(ips))
