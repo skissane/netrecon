@@ -160,3 +160,30 @@ ignore_missing_imports = true
 
 [tool.django-stubs]
 django_settings_module = "netrecon.settings"
+
+# At adoption, three production files exceed 1,000 lines and four tests exceed 1,250.
+[tool.repoutils.long-files]
+include = ["src/*.py", "install/*.py", "tests/*.py"]
+exclude = ["*/migrations/*"]
+limit = 1000
+limits = { "tests/*.py" = 1250 }
+
+[tool.repoutils.added-strings]
+include = ["*.py"]
+exclude = ["*/migrations/*"]
+
+[[tool.repoutils.added-strings.strings]]
+regex = '''^(?:[^"'#]|"(?:[^"\\]|\\.)*"|'(?:[^'\\]|\\.)*')*#(?:.*#)?\s*(?i:(?:(?:ruff|flake8):\s*)?noqa)\b'''
+name = "# noqa"
+
+[[tool.repoutils.added-strings.strings]]
+regex = '''^(?:[^"'#]|"(?:[^"\\]|\\.)*"|'(?:[^'\\]|\\.)*')*#(?:.*#)?\s*type:\s*ignore\b'''
+name = "# type: ignore"
+
+[[tool.repoutils.added-strings.strings]]
+regex = '''^(?:[^"'#]|"(?:[^"\\]|\\.)*"|'(?:[^'\\]|\\.)*')*#(?:.*#)?\s*(?i:pragma:\s*no\s*(?:cover|branch))\b'''
+name = "# pragma: no cover / no branch"
+
+[[tool.repoutils.added-strings.strings]]
+regex = '''^\s*#\s*mypy:\s*(?:[^#]*,\s*)?(?:ignore[-_]errors\s*(?:=\s*(?i:true|yes|1)\s*)?(?:,|$)|disable[-_]error[-_]code\s*=\s*\S)'''
+name = "# mypy: ignore-errors / disable-error-code"
