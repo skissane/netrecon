@@ -96,7 +96,6 @@ class UpgradeSnapshot:
     """Authoritative server-side view of an upgrade for templates and polling."""
 
     state: UpgradeState
-    host_state: str
     summary: str
     from_sha: str
     from_short: str
@@ -395,7 +394,6 @@ def build_snapshot(
 ) -> UpgradeSnapshot:
     """Derive the server-side upgrade snapshot from ``status.json``, ``request``, and running SHA."""
     running = running_sha.strip().lower()
-    host_state = host_status.state if host_status is not None else "idle"
     preflight = host_status.preflight if host_status is not None else None
     request_is_newer = request_info is not None and (
         host_status is None or host_status.started_at is None or request_info.requested_at > host_status.started_at
@@ -467,7 +465,6 @@ def build_snapshot(
 
     return UpgradeSnapshot(
         state=state,
-        host_state=host_state,
         summary=summary,
         from_sha=from_sha,
         from_short=version.short_sha(from_sha),

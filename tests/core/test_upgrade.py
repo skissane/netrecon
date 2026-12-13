@@ -235,7 +235,6 @@ def test_build_snapshot_state_machine() -> None:
     new_req = UpgradeRequestInfo(requested_at=T0, from_sha=SHA_NEW, target_sha=SHA_OLD, requested_by="admin")
     snap = upgrade.build_snapshot(ok_status, new_req, running_sha=SHA_NEW, now=T0)
     assert snap.state == UpgradeState.REQUESTED
-    assert snap.host_state == "ok"
     assert snap.is_active is True
 
     # The host's to_sha wins over an older target in the matching request.
