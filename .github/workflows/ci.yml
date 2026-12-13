@@ -17,6 +17,29 @@ permissions:
   contents: read
 
 jobs:
+  exolot:
+    if: github.event_name == 'pull_request'
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+          ref: ${{ github.event.pull_request.head.sha }}
+
+      - name: Set up uv and just
+        uses: sjktools/repoutils/.github/actions/setup-uv-just@v0.6.3
+        with:
+          uv-version: "0.13.5"
+          just-version: "1.58.0"
+          enable-cache: false
+
+      - name: Report Exolot findings on changed lines
+        env:
+          BASE: ${{ github.event.pull_request.base.sha }}
+        run: just exolot "$BASE" >> "$GITHUB_STEP_SUMMARY"
+
   review:
     if: >-
       github.event_name == 'pull_request' &&

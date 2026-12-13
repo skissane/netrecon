@@ -77,6 +77,11 @@ long-files *args:
 added-strings *args:
     {{ repoutils }} added-strings "$@"
 
+# Report Exolot findings on changed lines without failing on findings
+[positional-arguments]
+exolot base='origin/master':
+    uv run --locked --group dev exolot --exit-zero --format github-comment --changed-only --diff-base "$1"
+
 # Review prose without failing on suggestions
 prose-check:
     {{ repoutils }} check-prose --exit-zero
