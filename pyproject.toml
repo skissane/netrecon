@@ -64,13 +64,14 @@ supported = ["any", "linux:x86_64", "linux:aarch64", "macosx"]
 tolerated = ["ios", "pyemscripten"]
 
 [tool.repoutils.justfile]
+# Keep prose advisory. See AGENTS.md for the prose assessment.
 omit-dependencies = { check = ["prose-check"] }
 omit = [
     # Posting jobs use the trusted base directly, including before this justfile lands.
     "patch-coverage-post", "coverage-status-post",
     # Strict mypy is the type checker.
     "pyright",
-    # No mechanical reformat to ignore. See AGENTS.md for the prose assessment.
+    # No mechanical reformat to ignore.
     "blame-ignore-revs-check",
     # Additional workflow checks require external tools or repository metadata.
     "secrets-workflows-check", "variables-workflows-check",
@@ -166,7 +167,6 @@ ignore_missing_imports = true
 [tool.django-stubs]
 django_settings_module = "netrecon.settings"
 
-# At adoption, three production files exceed 1,000 lines and four tests exceed 1,250.
 [tool.repoutils.long-files]
 include = ["*.py"]
 exclude = ["migrations/*", "*/migrations/*"]
