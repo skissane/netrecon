@@ -112,9 +112,30 @@ def _intensity(when: datetime, working_hours: range) -> float:
     return 0.3 + 0.7 * (hour_number * 2654435761 % 97) / 96
 
 
+def _window_series(
+    window: Window, times: list[datetime], now: datetime, working_hours: range
+) -> list[tuple[float, datetime]]:
+    """The window's used fraction and reset time at each of ``times``."""
+    # Work back from the current window to the one the first sample falls in.
+    reset = now - window.elapsed + window.length
+    while reset - window.length > times[0]:
+        reset -= window.length
+    used = 0.0
+    series = []
+    for taken_at in times:
+        while taken_at >= reset:
+            reset += window.length
+            used = 0.0
+        used = min(1.0, used + window.per_hour * _intensity(taken_at, working_hours))
+        series.append((used, reset))
+    return series
+
+
 def create_ai_usage(devices: dict[str, Device], now: datetime) -> None:
     """Hourly samples for the past ``_HISTORY``, then one a few minutes ago."""
     last_poll = now - timedelta(minutes=3)
+    times = [now - _HISTORY + _SAMPLE_EVERY * step for step in range(int(_HISTORY / _SAMPLE_EVERY))]
+    times.append(last_poll)
     for fake in TARGETS:
         target = make_ai_usage_target(
             devices[fake.mac],
@@ -123,26 +144,9 @@ def create_ai_usage(devices: dict[str, Device], now: datetime) -> None:
             last_attempt_at=last_poll,
             last_success_at=last_poll,
         )
-        times = [now - _HISTORY + _SAMPLE_EVERY * step for step in range(int(_HISTORY / _SAMPLE_EVERY))]
-        times.append(last_poll)
-        # Work back from the current windows to where each window was at the first sample.
-        resets = {}
-        for window in fake.windows:
-            reset = now - window.elapsed + window.length
-            while reset - window.length > times[0]:
-                reset -= window.length
-            resets[window.key] = reset
-        used = dict.fromkeys(resets, 0.0)
-        for taken_at in times:
-            limits = []
-            for window in fake.windows:
-                while taken_at >= resets[window.key]:
-                    resets[window.key] += window.length
-                    used[window.key] = 0.0
-                used[window.key] = min(
-                    1.0, used[window.key] + window.per_hour * _intensity(taken_at, fake.working_hours)
-                )
-                limits.append((window.key, window.group, window.name, used[window.key], resets[window.key]))
+        series = [_window_series(window, times, now, fake.working_hours) for window in fake.windows]
+        login_expires_at = now + timedelta(days=24) if fake.tool == AiUsageTarget.Tool.CLAUDE else None
+        for index, taken_at in enumerate(times):
             make_ai_usage_sample(
                 target,
                 taken_at=taken_at,
@@ -150,6 +154,9 @@ def create_ai_usage(devices: dict[str, Device], now: datetime) -> None:
                 email=fake.email,
                 org_name=fake.org_name,
                 plan=fake.plan,
-                login_expires_at=now + timedelta(days=24) if fake.tool == AiUsageTarget.Tool.CLAUDE else None,
-                limits=limits,
+                login_expires_at=login_expires_at,
+                limits=[
+                    (window.key, window.group, window.name, *points[index])
+                    for window, points in zip(fake.windows, series, strict=True)
+                ],
             )
