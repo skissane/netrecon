@@ -226,7 +226,7 @@ def _no_tools(system: FakeSystem) -> None:
         (["--from", SOURCES], _as_root, "run as the user signed in to the tools, not root"),
         ([], None, "no addresses: give --from or --docker-network"),
         (["--docker-network", "nope"], None, "no such network: nope"),
-        (["--from", SOURCES], _no_tools, "no claude or agy on PATH"),
+        (["--from", SOURCES], _no_tools, "no claude, codex or agy on PATH"),
     ],
 )
 def test_setup_errors(

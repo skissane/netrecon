@@ -771,6 +771,7 @@ class AiUsageTarget(models.Model):
     class Tool(models.TextChoices):
         CLAUDE = "claude", "Claude Code"
         AGY = "agy", "Antigravity"
+        CODEX = "codex", "Codex"
 
     device = models.ForeignKey(Device, on_delete=models.CASCADE, related_name="ai_usage_targets")
     os_user = models.CharField("OS user", max_length=32, help_text="Also the SSH user.")
@@ -797,6 +798,7 @@ class AiUsageSample(models.Model):
     target = models.ForeignKey(AiUsageTarget, on_delete=models.CASCADE, related_name="samples")
     taken_at = models.DateTimeField()
     cli_version = models.CharField("CLI version", max_length=100, blank=True, default="")
+    lifetime_tokens = models.PositiveBigIntegerField(null=True, blank=True)
     email = models.CharField(max_length=254, blank=True, default="")
     org_id = models.CharField("org id", max_length=100, blank=True, default="")
     org_name = models.CharField("org name", max_length=200, blank=True, default="")

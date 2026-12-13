@@ -325,7 +325,7 @@ def test_probe_claude_without_credentials(tmp_path: Path) -> None:
 def test_main_rejects_other_commands(monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]) -> None:
     monkeypatch.setenv("SSH_ORIGINAL_COMMAND", "cat ~/.claude/.credentials.json")
     assert ai_usage.main([]) == 1
-    assert json.loads(capsys.readouterr().out) == {"error": "usage: netrecon-ai-usage {agy,claude}"}
+    assert json.loads(capsys.readouterr().out) == {"error": "usage: netrecon-ai-usage {agy,claude,codex}"}
 
 
 def test_main_agy(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]) -> None:
@@ -344,3 +344,51 @@ def test_lock_refuses_a_second_probe(tmp_path: Path) -> None:
     with ai_usage.locked(lock):
         with pytest.raises(ai_usage.ProbeError, match="^busy$"), ai_usage.locked(lock):
             pass
+
+
+def test_codex_session(tmp_path: Path) -> None:
+    fake_tool(
+        tmp_path,
+        "codex",
+        """
+if [ "$1" = --version ]; then echo codex-cli 1.2.3; exit; fi
+[ "$1" = app-server ] || exit 1
+read -r init
+head -c 200000 /dev/zero >&2
+echo '{"id":1,"result":{}}'
+read -r ready
+read -r limits
+case "$limits" in *account/rateLimits/read*) ;; *) exit 1;; esac
+echo
+echo '{"method":"notice"}'
+printf '{"id":2,'
+sleep 0.02
+echo '"result":{"rateLimits":{"primary":{"usedPercent":0}}}}'
+read -r account
+echo '{"id":3,"result":{"account":{"planType":"plus"}}}'
+read -r usage
+echo '{"id":4,"error":{"code":-32601}}'
+read -r done
+""",
+    )
+    report = ai_usage.probe("codex", [str(tmp_path)], tmp_path)
+    assert report["error"] is None
+    assert report["responses"] == {
+        "limits": {"rateLimits": {"primary": {"usedPercent": 0}}},
+        "account": {"account": {"planType": "plus"}},
+    }
+
+
+@pytest.mark.parametrize(
+    ("script", "message"),
+    [
+        ("exit 1", "closed"),
+        ("echo invalid", "Expecting value"),
+        ('echo \'{"id":1,"error":{}}\'', "initialize failed"),
+        ("while true; do echo '{}'; sleep 0.02; done", "timeout"),
+    ],
+)
+def test_codex_failure(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, script: str, message: str) -> None:
+    fake_tool(tmp_path, "codex", '[ "$1" = --version ] && exit 0\nread -r init\n' + script)
+    monkeypatch.setattr(ai_usage, "CODEX_TIMEOUT", 0.3)
+    assert message in ai_usage.probe("codex", [str(tmp_path)], tmp_path)["error"]

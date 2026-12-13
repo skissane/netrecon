@@ -574,7 +574,7 @@ def activitywatch_job() -> Job:
 
 
 def ai_usage_job() -> Job:
-    """Poll Claude Code and Antigravity usage limits from AI usage targets over SSH."""
+    """Poll Claude Code, Codex and Antigravity usage limits from AI usage targets over SSH."""
     interval = settings.NETRECON_AI_USAGE_INTERVAL
 
     def host_address() -> ipaddress.IPv4Address:
