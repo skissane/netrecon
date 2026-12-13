@@ -31,16 +31,44 @@ class FakeSystem(setup.System):
             "uvx": f"{home}/.local/bin/uvx",
         }
         self.networks = {"netrecon_default": '[{"Subnet": "172.18.0.0/16", "Gateway": "172.18.0.1"}]'}
+        self.web_container: str | None = None
+        self.container_config = json.dumps({"key": KEY, "sources": ["192.0.2.250/32", "2001:db8:0:1::7"]})
+        self.container_networks: dict[str, dict[str, object]] = {"netrecon_default": {}}
+        self.network_info: dict[str, dict[str, object]] = {}
         self.probes: dict[str, str] = {"claude": PROBE_OK, "agy": PROBE_OK.replace("claude", "agy")}
         self.said: list[str] = []
         self.root = False
+
+    def enable_container(self, name: str = "netrecon-web-1", network: str = "netrecon_default") -> None:
+        self.tools["docker"] = "/usr/bin/docker"
+        self.web_container = name
+        self.container_networks = {network: {}}
+        if network not in self.networks:
+            self.networks[network] = '[{"Subnet": "172.18.0.0/16", "Gateway": "172.18.0.1"}]'
 
     @override
     def run(self, args: Sequence[str], *, timeout: float = 120) -> str:
         args = list(args)
         self.commands.append(args)
         match args:
-            case ["docker", "network", "inspect", name, *_]:
+            case ["docker", "ps", *_]:
+                return f"{self.web_container}\n" if self.web_container else ""
+            case ["docker", "exec", container, "python", "manage.py", "ai_usage_config"]:
+                if container != self.web_container:
+                    raise setup.SetupError(f"no such container: {container}")
+                return self.container_config
+            case ["docker", "inspect", container, "--format", "{{json .NetworkSettings.Networks}}"]:
+                if container != self.web_container:
+                    raise setup.SetupError(f"no such container: {container}")
+                return json.dumps(self.container_networks)
+            case ["docker", "network", "inspect", *names, "--format", "{{json .}}"]:
+                lines = []
+                for name in names:
+                    if name not in self.network_info:
+                        raise setup.SetupError(f"no such network: {name}")
+                    lines.append(json.dumps(self.network_info[name]))
+                return "\n".join(lines) + "\n"
+            case ["docker", "network", "inspect", name, "--format", "{{json .IPAM.Config}}"]:
                 if name not in self.networks:
                     raise setup.SetupError(f"no such network: {name}")
                 return self.networks[name]
@@ -108,6 +136,41 @@ def test_parse_docker_subnets() -> None:
     assert setup.parse_docker_subnets("null") == []
     with pytest.raises(setup.SetupError, match="bad output"):
         setup.parse_docker_subnets("<no value>")
+
+
+def test_parse_ai_usage_config() -> None:
+    text = json.dumps({"key": f"  {KEY}  ", "sources": ["192.0.2.250/32", "2001:db8:0:1::7"]})
+    assert setup.parse_ai_usage_config(text) == (KEY, ["192.0.2.250", "2001:db8:0:1::7"])
+    assert setup.parse_ai_usage_config(json.dumps({"key": KEY, "sources": []})) == (KEY, [])
+    for bad in ("not json", "[]", '{"key": 1, "sources": []}', f'{{"key": "{KEY}", "sources": [1]}}'):
+        with pytest.raises(setup.SetupError, match="ai_usage_config: bad output"):
+            setup.parse_ai_usage_config(bad)
+    with pytest.raises(setup.SetupError, match="not an OpenSSH public key"):
+        setup.parse_ai_usage_config(json.dumps({"key": "ssh-dss AAAA", "sources": []}))
+
+
+def test_parse_container_networks() -> None:
+    assert setup.parse_container_networks('{"netrecon_default": {}, "netrecon_lan": {}}') == [
+        "netrecon_default",
+        "netrecon_lan",
+    ]
+    assert setup.parse_container_networks("{}") == []
+    for bad in ("not json", "null", "[]"):
+        with pytest.raises(setup.SetupError, match="docker inspect: bad output"):
+            setup.parse_container_networks(bad)
+
+
+def test_select_bridge_network() -> None:
+    lan = json.dumps({"Name": "netrecon_lan", "Driver": "macvlan", "Labels": {"com.docker.compose.network": "lan"}})
+    other = json.dumps({"Name": "extra_bridge", "Driver": "bridge", "Labels": {}})
+    default = json.dumps(
+        {"Name": "stack_default", "Driver": "bridge", "Labels": {"com.docker.compose.network": "default"}}
+    )
+    assert setup.select_bridge_network(f"{lan}\n{other}\n{default}\n") == "stack_default"
+    assert setup.select_bridge_network(f"{lan}\n{other}\n") == "extra_bridge"
+    assert setup.select_bridge_network(f"{lan}\n") is None
+    with pytest.raises(setup.SetupError, match="docker network inspect: bad output"):
+        setup.select_bridge_network("not json\n")
 
 
 def test_find_tools(paths: setup.Paths, system: FakeSystem) -> None:
@@ -178,6 +241,7 @@ def test_setup(system: FakeSystem, paths: setup.Paths) -> None:
     keys.parent.mkdir(parents=True)
     keys.write_text("ssh-ed25519 AAAA alice-laptop\n")
     assert setup.main(["--key", KEY, "--from", SOURCES], system, paths) == 0
+    assert not any(cmd[0] == "docker" for cmd in system.commands)
     assert paths.script == paths.home / ".local/bin/netrecon-ai-usage"
     assert paths.script.read_bytes() == paths.source.read_bytes()
     assert paths.script.stat().st_mode & 0o777 == 0o755
@@ -202,6 +266,65 @@ def test_setup_with_docker_network(system: FakeSystem, paths: setup.Paths) -> No
     args = ["--key", KEY, "--from", "192.0.2.250", "--docker-network", "netrecon_default"]
     assert setup.main(args, system, paths) == 0
     assert 'from="192.0.2.250,172.18.0.0/16"' in paths.authorized_keys.read_text()
+
+
+def test_setup_no_args_from_container(system: FakeSystem, paths: setup.Paths) -> None:
+    system.enable_container(name="my-netrecon-web", network="my_stack_default")
+    assert setup.main([], system, paths) == 0
+    line = setup.authorized_keys_line(
+        KEY,
+        command(paths, f"{paths.home}/.local/bin", "/opt/agy/bin"),
+        ["192.0.2.250", "2001:db8:0:1::7", "172.18.0.0/16"],
+    )
+    assert paths.authorized_keys.read_text() == f"{line}\n"
+
+
+def test_setup_no_args_selects_default_bridge_network(system: FakeSystem, paths: setup.Paths) -> None:
+    system.enable_container()
+    system.container_networks = {"netrecon_lan": {}, "stack_bridge": {}}
+    system.network_info = {
+        "netrecon_lan": {"Name": "netrecon_lan", "Driver": "macvlan", "Labels": {"com.docker.compose.network": "lan"}},
+        "stack_bridge": {
+            "Name": "stack_bridge",
+            "Driver": "bridge",
+            "Labels": {"com.docker.compose.network": "default"},
+        },
+    }
+    system.networks["stack_bridge"] = '[{"Subnet": "172.20.0.0/16"}]'
+    assert setup.main([], system, paths) == 0
+    assert 'from="192.0.2.250,2001:db8:0:1::7,172.20.0.0/16"' in paths.authorized_keys.read_text()
+
+
+def test_setup_no_args_without_container(
+    system: FakeSystem, paths: setup.Paths, capsys: pytest.CaptureFixture[str]
+) -> None:
+    # No docker on PATH.
+    assert setup.main([], system, paths) == 1
+    assert "no netrecon container; give --key and --from" in capsys.readouterr().err
+    # Docker on PATH, but no running netrecon web container.
+    system.tools["docker"] = "/usr/bin/docker"
+    assert setup.main([], system, paths) == 1
+    assert "no netrecon container; give --key and --from" in capsys.readouterr().err
+
+
+def test_setup_partial_overrides_with_container(system: FakeSystem, paths: setup.Paths) -> None:
+    system.enable_container()
+    system.networks["custom_net"] = '[{"Subnet": "172.22.0.0/16"}]'
+
+    assert setup.main(["--docker-network", "custom_net"], system, paths) == 0
+    assert 'from="192.0.2.250,2001:db8:0:1::7,172.22.0.0/16"' in paths.authorized_keys.read_text()
+
+    assert setup.main(["--from", "198.51.100.5"], system, paths) == 0
+    parsed = setup.parse_line(paths.authorized_keys.read_text())
+    assert parsed is not None
+    assert parsed.key == KEY
+    assert parsed.sources == ["198.51.100.5"]
+
+    assert setup.main(["--key", OTHER_KEY], system, paths) == 0
+    parsed = setup.parse_line(paths.authorized_keys.read_text())
+    assert parsed is not None
+    assert parsed.key == OTHER_KEY
+    assert parsed.sources == ["192.0.2.250", "2001:db8:0:1::7", "172.18.0.0/16"]
 
 
 def test_setup_without_uvx_skips_claude(system: FakeSystem, paths: setup.Paths) -> None:
@@ -244,10 +367,12 @@ def test_setup_errors(
     assert not paths.script.exists()
 
 
-def test_key_required_unless_checking(capsys: pytest.CaptureFixture[str]) -> None:
-    with pytest.raises(SystemExit):
-        setup.parse_args([])
-    assert "--key is required" in capsys.readouterr().err
+def test_parse_args_optional_flags() -> None:
+    args = setup.parse_args([])
+    assert args.key is None
+    assert args.sources is None
+    assert args.docker_network is None
+    assert not args.check
     assert setup.parse_args(["--check"]).check
 
 
@@ -285,3 +410,33 @@ def test_check_failures(system: FakeSystem, paths: setup.Paths, capsys: pytest.C
     system.said.clear()
     assert setup.main(["--key", OTHER_KEY, "--check"], system, paths) == 1
     assert system.said[:2] == ["FAILED   script: out of date", "FAILED   authorized_keys: different key"]
+
+
+def test_check_no_args_with_container(system: FakeSystem, paths: setup.Paths) -> None:
+    system.enable_container()
+    assert setup.main([], system, paths) == 0
+    system.said.clear()
+    assert setup.main(["--check"], system, paths) == 0
+    assert "OK       authorized_keys: from 192.0.2.250,2001:db8:0:1::7,172.18.0.0/16" in system.said
+
+    # Bridge subnet changed: --check catches the missing subnet.
+    system.networks["netrecon_default"] = '[{"Subnet": "172.19.0.0/16"}]'
+    system.said.clear()
+    assert setup.main(["--check"], system, paths) == 1
+    assert "FAILED   authorized_keys: missing 172.19.0.0/16" in system.said
+
+    # Key changed: --check catches the different key.
+    system.networks["netrecon_default"] = '[{"Subnet": "172.18.0.0/16"}]'
+    system.container_config = json.dumps({"key": OTHER_KEY, "sources": ["192.0.2.250/32"]})
+    system.said.clear()
+    assert setup.main(["--check"], system, paths) == 1
+    assert "FAILED   authorized_keys: different key" in system.said
+
+
+def test_check_no_args_without_container(system: FakeSystem, paths: setup.Paths) -> None:
+    assert setup.main(["--key", KEY, "--from", SOURCES], system, paths) == 0
+    system.said.clear()
+    system.commands.clear()
+    assert setup.main(["--check"], system, paths) == 0
+    assert not any(cmd[0] == "docker" for cmd in system.commands)
+    assert "OK       authorized_keys: from 192.0.2.250,2001:db8:0:1::7" in system.said

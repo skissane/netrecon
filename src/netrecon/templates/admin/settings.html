@@ -214,9 +214,9 @@
         <pre><code>{{ ssh_public_key }}</code></pre>
         <p>Desktop setup:</p>
         <pre><code>{{ aw_setup_command }}</code></pre>
-        <p>
-          AI usage setup (on this machine, add <code>--docker-network netrecon_default</code>):
-        </p>
+        <p>AI usage setup (this machine):</p>
+        <pre><code>python3 install/ai_usage_setup.py</code></pre>
+        <p>AI usage setup (other machines):</p>
         <pre><code>{{ ai_usage_setup_command }}</code></pre>
       {% else %}
         <p>Not created yet.</p>

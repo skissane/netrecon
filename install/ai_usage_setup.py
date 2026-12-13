@@ -2,10 +2,15 @@
 """Set a machine up for netrecon's ``ai_usage`` source (``sources/ai_usage.py``).
 
 Run it, not as root, as the user who is signed in to Claude Code, Codex or Antigravity,
-from a checkout of netrecon: ``python3 install/ai_usage_setup.py --key KEY --from ADDRS``,
-with the key and addresses from netrecon's Settings page (on netrecon's own host,
-add ``--docker-network netrecon_default``: the collector reaches the host over that
-bridge, and inspecting it needs the ``docker`` group). It:
+from a checkout of netrecon:
+
+- on netrecon's own host: ``python3 install/ai_usage_setup.py`` (reads the key,
+  collector addresses and default bridge network from the running web container;
+  needs the ``docker`` group);
+- on other machines: ``python3 install/ai_usage_setup.py --key KEY --from ADDRS``,
+  with the key and addresses from netrecon's Settings page.
+
+It:
 
 - installs ``ai_usage.py`` (beside this script) as ``~/.local/bin/netrecon-ai-usage``;
 - finds ``claude``, ``agy``, ``codex`` and ``uvx`` on the user's ``PATH``, and records their
@@ -43,6 +48,8 @@ KEY_RE = re.compile(r"^(ssh-ed25519|ecdsa-sha2-nistp(?:256|384|521)|ssh-rsa) ([A
 SAFE_DIR = re.compile(r"^/[A-Za-z0-9._/+-]*$")
 OURS = re.compile(r'command="[^"]*/' + SCRIPT_NAME + r'[ "]')
 CHECK_TIMEOUT = 300
+COMPOSE_PROJECT_FILTER = "label=com.docker.compose.project=netrecon"
+COMPOSE_WEB_FILTER = "label=com.docker.compose.service=web"
 
 
 class SetupError(Exception):
@@ -113,6 +120,63 @@ def parse_docker_subnets(text: str) -> list[str]:
         if network.version == 4:
             result.append(str(network))
     return result
+
+
+def parse_ai_usage_config(text: str) -> tuple[str, list[str]]:
+    """SSH public key and collector addresses from ``manage.py ai_usage_config``."""
+    try:
+        data = json.loads(text)
+    except ValueError:
+        raise SetupError("ai_usage_config: bad output") from None
+    if not isinstance(data, dict):
+        raise SetupError("ai_usage_config: bad output")
+    raw_key = data.get("key")
+    raw_sources = data.get("sources")
+    if (
+        not isinstance(raw_key, str)
+        or not isinstance(raw_sources, list)
+        or not all(isinstance(item, str) for item in raw_sources)
+    ):
+        raise SetupError("ai_usage_config: bad output")
+    return parse_public_key(raw_key), parse_sources(",".join(raw_sources))
+
+
+def parse_container_networks(text: str) -> list[str]:
+    """Network names from ``docker inspect --format '{{json .NetworkSettings.Networks}}'``."""
+    try:
+        data = json.loads(text)
+    except ValueError:
+        raise SetupError("docker inspect: bad output") from None
+    if not isinstance(data, dict):
+        raise SetupError("docker inspect: bad output")
+    return [name for name in data if isinstance(name, str) and name]
+
+
+def select_bridge_network(text: str) -> str | None:
+    """Pick the Compose default bridge network from newline-delimited ``docker network inspect`` JSON."""
+    bridges: list[tuple[bool, str]] = []
+    for line in text.splitlines():
+        line = line.strip()
+        if not line:
+            continue
+        try:
+            entry = json.loads(line)
+        except ValueError:
+            raise SetupError("docker network inspect: bad output") from None
+        if not isinstance(entry, dict):
+            raise SetupError("docker network inspect: bad output")
+        if entry.get("Driver") != "bridge":
+            continue
+        name = entry.get("Name")
+        if not isinstance(name, str) or not name:
+            continue
+        labels = entry.get("Labels")
+        is_default = isinstance(labels, dict) and labels.get("com.docker.compose.network") == "default"
+        bridges.append((is_default, name))
+    for is_default, name in bridges:
+        if is_default:
+            return name
+    return bridges[0][1] if bridges else None
 
 
 def forced_command(script: Path, dirs: Sequence[str]) -> str:
@@ -253,24 +317,111 @@ def usable_tools(found: dict[str, str]) -> list[str]:
     return [tool for tool in TOOLS if tool in found and (tool != "claude" or "uvx" in found)]
 
 
-def sources_for(system: System, args: argparse.Namespace) -> list[str]:
-    sources = parse_sources(args.sources or "")
+def find_web_container(system: System) -> str | None:
+    """Name of the running netrecon ``web`` container, or None if Docker or the container isn't here."""
+    if system.which("docker") is None:
+        return None
+    output = system.run(
+        [
+            "docker",
+            "ps",
+            "--filter",
+            COMPOSE_PROJECT_FILTER,
+            "--filter",
+            COMPOSE_WEB_FILTER,
+            "--format",
+            "{{.Names}}",
+        ]
+    )
+    for line in output.splitlines():
+        name = line.strip()
+        if name:
+            return name
+    return None
+
+
+def fetch_container_config(system: System, container: str) -> tuple[str, list[str]]:
+    """Read netrecon's SSH public key and collector addresses from the running web container."""
+    output = system.run(["docker", "exec", container, "python", "manage.py", "ai_usage_config"])
+    return parse_ai_usage_config(output)
+
+
+def detect_docker_network(system: System, container: str) -> str:
+    """The default bridge network the netrecon container is attached to."""
+    output = system.run(["docker", "inspect", container, "--format", "{{json .NetworkSettings.Networks}}"])
+    names = parse_container_networks(output)
+    if not names:
+        raise SetupError(f"{container}: no Docker network")
+    if len(names) == 1:
+        return names[0]
+    info = system.run(["docker", "network", "inspect", *names, "--format", "{{json .}}"])
+    bridge = select_bridge_network(info)
+    if bridge is None:
+        raise SetupError(f"{container}: no bridge Docker network")
+    return bridge
+
+
+def docker_network_subnets(system: System, network: str) -> list[str]:
+    output = system.run(["docker", "network", "inspect", network, "--format", "{{json .IPAM.Config}}"])
+    subnets = parse_docker_subnets(output)
+    if not subnets:
+        raise SetupError(f"{network}: no IPv4 subnet")
+    return subnets
+
+
+def resolve_setup_config(system: System, args: argparse.Namespace) -> tuple[str, list[str]]:
+    """Resolve ``(public_key, sources)`` from CLI flags and, when needed, the local netrecon container."""
+    if args.key is not None and (args.sources is not None or args.docker_network is not None):
+        key = parse_public_key(args.key)
+        sources = parse_sources(args.sources or "")
+        if args.docker_network:
+            sources += docker_network_subnets(system, args.docker_network)
+        if not sources:
+            raise SetupError("no addresses: give --from or --docker-network")
+        return key, list(dict.fromkeys(sources))
+
+    container = find_web_container(system)
+    if container is None:
+        if args.key is None:
+            raise SetupError("no netrecon container; give --key and --from")
+        raise SetupError("no addresses: give --from or --docker-network")
+
+    container_key, container_sources = fetch_container_config(system, container)
+    key = parse_public_key(args.key) if args.key is not None else container_key
+    sources = parse_sources(args.sources) if args.sources is not None else list(container_sources)
     if args.docker_network:
-        output = system.run(["docker", "network", "inspect", args.docker_network, "--format", "{{json .IPAM.Config}}"])
-        subnets = parse_docker_subnets(output)
-        if not subnets:
-            raise SetupError(f"{args.docker_network}: no IPv4 subnet")
-        sources += subnets
+        sources += docker_network_subnets(system, args.docker_network)
+    elif args.sources is None:
+        sources += docker_network_subnets(system, detect_docker_network(system, container))
     if not sources:
         raise SetupError("no addresses: give --from or --docker-network")
-    return list(dict.fromkeys(sources))
+    return key, list(dict.fromkeys(sources))
+
+
+def resolve_check_config(system: System, args: argparse.Namespace) -> tuple[str | None, list[str] | None]:
+    """Expected ``(public_key, sources)`` for ``--check``: CLI flags, or the local container if present."""
+    if args.key is not None or args.sources is not None or args.docker_network is not None:
+        key = parse_public_key(args.key) if args.key is not None else None
+        if args.sources is not None or args.docker_network is not None:
+            sources = parse_sources(args.sources or "")
+            if args.docker_network:
+                sources += docker_network_subnets(system, args.docker_network)
+            return key, list(dict.fromkeys(sources))
+        return key, None
+
+    container = find_web_container(system)
+    if container is None:
+        return None, None
+    container_key, container_sources = fetch_container_config(system, container)
+    network = detect_docker_network(system, container)
+    sources = list(dict.fromkeys([*container_sources, *docker_network_subnets(system, network)]))
+    return container_key, sources
 
 
 def setup(args: argparse.Namespace, system: System, paths: Paths) -> None:
     if system.is_root():
         raise SetupError("run as the user signed in to the tools, not root")
-    key = parse_public_key(args.key)
-    sources = sources_for(system, args)
+    key, sources = resolve_setup_config(system, args)
     found = find_tools(system)
     tools = usable_tools(found)
     if "claude" in found and "claude" not in tools:
@@ -306,7 +457,7 @@ class CheckResult:
 
 
 def check(args: argparse.Namespace, system: System, paths: Paths) -> None:
-    key = parse_public_key(args.key) if args.key is not None else None
+    key, expected_sources = resolve_check_config(system, args)
     results = []
     try:
         installed_ok = paths.script.read_bytes() == paths.source.read_bytes()
@@ -323,6 +474,8 @@ def check(args: argparse.Namespace, system: System, paths: Paths) -> None:
         results.append(CheckResult("authorized_keys", FAILED, "no netrecon line"))
     elif key is not None and line.key != key:
         results.append(CheckResult("authorized_keys", FAILED, "different key"))
+    elif expected_sources is not None and (missing := [addr for addr in expected_sources if addr not in line.sources]):
+        results.append(CheckResult("authorized_keys", FAILED, f"missing {','.join(missing)}"))
     else:
         results.append(CheckResult("authorized_keys", OK, f"from {','.join(line.sources)}"))
     command = shlex.split(line.command) if line and line.command else [str(paths.script)]
@@ -344,18 +497,20 @@ def parse_args(argv: Sequence[str]) -> argparse.Namespace:
     parser = argparse.ArgumentParser(
         prog="ai_usage_setup.py", description="Set a machine up for netrecon's AI usage source."
     )
-    parser.add_argument("--key", help="netrecon's SSH public key (Settings page)")
+    parser.add_argument("--key", help="netrecon's SSH public key (default: from the local netrecon container)")
     parser.add_argument(
-        "--from", dest="sources", metavar="ADDRS", help="the collector's addresses, comma-separated (Settings page)"
+        "--from",
+        dest="sources",
+        metavar="ADDRS",
+        help="the collector's addresses, comma-separated (default: from the local netrecon container)",
     )
     parser.add_argument(
-        "--docker-network", metavar="NAME", help="also allow this Docker network's subnet (netrecon's own host)"
+        "--docker-network",
+        metavar="NAME",
+        help="also allow this Docker network's subnet (default: the local netrecon container's bridge network)",
     )
     parser.add_argument("--check", action="store_true", help="check the setup instead of changing anything")
-    args = parser.parse_args(argv)
-    if not args.check and args.key is None:
-        parser.error("--key is required")
-    return args
+    return parser.parse_args(argv)
 
 
 def main(argv: Sequence[str] | None = None, system: System | None = None, paths: Paths | None = None) -> int:

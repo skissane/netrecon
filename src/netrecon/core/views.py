@@ -107,26 +107,21 @@ def _login_method(request: HttpRequest) -> str:
     return str(backend)
 
 
-def collector_sources() -> list[str]:
-    """The collector's LAN addresses, for ``from=`` in a desktop's ``authorized_keys``."""
-    return [_show(value) for value in (settings.NETRECON_LAN_IP_RANGE, settings.NETRECON_LAN_IP6) if value]
-
-
 def aw_setup_command(public_key: str) -> str:
     """The command that sets an ActivityWatch desktop up (``install/aw_setup.py``), with USER to fill in."""
     args = ["sudo", "python3", "aw_setup.py", "--user", "USER", "--key", public_key]
-    sources = collector_sources()
+    sources = sshkey.collector_sources()
     if sources:
         args += ["--from", ",".join(sources)]
     return shlex.join(args)
 
 
 def ai_usage_setup_command(public_key: str) -> str:
-    """The command that sets a machine up for AI usage polling (``install/ai_usage_setup.py``), run as the user.
+    """The command that sets another machine up for AI usage polling (``install/ai_usage_setup.py``), run as the user.
 
-    On netrecon's own host, add ``--docker-network netrecon_default``."""
+    On netrecon's own host, ``python3 install/ai_usage_setup.py`` needs no arguments."""
     args = ["python3", "install/ai_usage_setup.py", "--key", public_key]
-    sources = collector_sources()
+    sources = sshkey.collector_sources()
     if sources:
         args += ["--from", ",".join(sources)]
     return shlex.join(args)
