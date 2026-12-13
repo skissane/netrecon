@@ -40,8 +40,9 @@ The omissions in `pyproject.toml` explain which recipes do not apply here.
 `just check-pins` checks tool versions and consistent action references.
 `just actions-lock-check` verifies the workflow lock and `just actions-lock` refreshes it.
 
-Run `just exolot` to reproduce the advisory PR job summary for lines changed since the merge base with `origin/master`, or pass a base commit as in `just exolot BASE_SHA`.
-CI uses the PR head and base SHA with full history.
+Run `just exolot` to reproduce the advisory Exolot report for lines changed since the merge base with `origin/master`, or pass a base commit as in `just exolot BASE_SHA`.
+CI uses the PR head and base SHA with full history and shows the report in the job summary.
+For same-repository PRs outside Dependabot, CI also updates one findings comment in the PR conversation.
 This PR-only report runs separately from `just ci` because the first run downloads the language server.
 Findings never block merging, but analysis errors fail the job.
 Fix findings when doing so improves the code and otherwise leave them visible without a `# NOSONAR` suppression.
