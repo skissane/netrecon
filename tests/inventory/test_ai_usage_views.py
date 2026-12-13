@@ -37,6 +37,13 @@ def test_infer_window_duration_known_and_fallback() -> None:
     assert infer_window_duration("3p-weekly", "Weekly Limit Remaining", ()) == timedelta(days=7)
     assert infer_window_duration("custom_key", "Five Hour quota", ()) == timedelta(hours=5)
     assert infer_window_duration("custom_key", "Weekly quota", ()) == timedelta(days=7)
+    # Codex names windows by length.
+    assert infer_window_duration("codex:primary", "5 hours", ()) == timedelta(hours=5)
+    assert infer_window_duration("codex:secondary", "7 days", ()) == timedelta(days=7)
+    assert infer_window_duration("codex:primary", "90 minutes", ()) == timedelta(minutes=90)
+    assert infer_window_duration("codex:primary", "1 day", ()) == timedelta(days=1)
+    assert infer_window_duration("codex:primary", "0 minutes", ()) is None
+    assert infer_window_duration("codex:primary", f"{10**12} days", ()) is None
 
     # Unknown key with no reset history returns None.
     assert infer_window_duration("custom_bucket", "Custom Bucket", ()) is None
@@ -82,6 +89,53 @@ def test_detect_resets_ignores_jitter_and_handles_missing_resets_at() -> None:
     assert len(fallback_resets) == 1
     assert fallback_resets[0].split_index == 2
     assert fallback_resets[0].at == T0 + timedelta(hours=2)
+
+
+def test_detect_resets_ignores_moving_reset_time_while_unused() -> None:
+    # Antigravity's idle bucket reports a reset time that moves on with every poll.
+    points = [
+        LimitPoint(
+            taken_at=T0 + timedelta(minutes=15 * i),
+            used_fraction=0.0,
+            resets_at=T0 + timedelta(hours=5, minutes=15 * i),
+        )
+        for i in range(4)
+    ]
+    assert detect_resets(points) == []
+    # First use after idling: the reset time jumps again, still not a reset.
+    first_use = LimitPoint(
+        taken_at=T0 + timedelta(minutes=60), used_fraction=0.1, resets_at=T0 + timedelta(hours=6, minutes=10)
+    )
+    assert detect_resets([*points, first_use]) == []
+    # Usage before the jump is a real reset, even if nothing is used after it.
+    used = [LimitPoint(taken_at=T0, used_fraction=0.3, resets_at=T0 + timedelta(hours=1)), points[-1]]
+    assert len(detect_resets(used)) == 1
+
+
+@pytest.mark.parametrize(
+    ("remaining", "expected"),
+    [
+        (timedelta(seconds=45), "in 45s"),
+        (timedelta(minutes=13, seconds=59), "in 13m"),
+        (timedelta(hours=2, minutes=20, seconds=30), "in 2h 20m"),
+        (timedelta(0), "Reset due"),
+    ],
+)
+def test_reset_countdown(remaining: timedelta, expected: str) -> None:
+    assert ai_usage_views._reset_countdown(T0 + remaining, T0) == expected
+    assert ai_usage_views._reset_countdown(None, T0) == "—"
+
+
+def test_build_burndown_badge_follows_pace_delta() -> None:
+    # 4% into a week with 5.3% used: 1.3x burn rate but only +1%, so on pace.
+    window = timedelta(days=7)
+    now = T0 + window * 0.04
+    early_burn = build_burndown(
+        [LimitPoint(taken_at=now, used_fraction=0.053, resets_at=T0 + window)], window=window, now=now
+    )
+    assert early_burn is not None
+    assert early_burn.burn_rate == pytest.approx(1.325)
+    assert early_burn.status == "on_pace"
 
 
 def test_build_burndown_statuses_and_edge_cases() -> None:
@@ -549,3 +603,28 @@ def test_codex_tokens(admin_client: Client, tokens: int | None, label: str | Non
         assert "lifetime tokens" not in page
     else:
         assert label in page
+
+
+def test_codex_limits_labels_pacing_and_countdown(admin_client: Client) -> None:
+    now = timezone.now()
+    iface = make_interface("02:00:5e:00:00:93", first_seen=now, last_seen=now)
+    iface.device.friendly_name = "box"
+    iface.device.save()
+    target = make_ai_usage_target(iface.device, tool=AiUsageTarget.Tool.CODEX, os_user="alice")
+    make_ai_usage_sample(
+        target,
+        taken_at=now,
+        limits=[
+            ("codex:primary", "codex", "5 hours", 0.28, now + timedelta(hours=2, seconds=30)),
+            ("codex:secondary", "codex", "7 days", 0.14, now + timedelta(minutes=13, seconds=59)),
+        ],
+    )
+    page = admin_client.get("/admin/ai-usage/").content.decode()
+    assert "codex —" not in page
+    assert "Period length unknown" not in page
+    assert "(5h window)" in page
+    assert "Resets in 13m (" in page
+    assert "Resets in 2h (<time" in page
+    assert "alice</span>@<a" in page
+    assert "Codex — alice@box" in page
+    assert "1 AI usage target</strong>." in page
