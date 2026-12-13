@@ -33,6 +33,7 @@ from netrecon.core.management.commands.ensure_superuser import DEFAULT_USERNAME
 from netrecon.core.models import Jurisdiction, SchoolTerm
 from netrecon.inventory.models import FingerbankState, UpdateCheckState, UpgradeRun
 from screenshot_tests import fake_ai_usage, fake_network
+from tests.core.test_school_days import CALENDAR
 
 SCREENSHOT_DIR = Path(__file__).resolve().parent.parent / "screenshots"
 PASSWORD = "password"
@@ -278,6 +279,7 @@ def _screenshot(page: Page, name: str) -> None:
         ("/admin/now/", "now"),
         ("/admin/core/jurisdiction/", "jurisdictions"),
         ("/admin/core/schoolterm/", "school-terms"),
+        ("/admin/core/schoolterm/import/", "import-school-terms"),
         ("/admin/cast/", "cast"),
         ("/admin/ai-usage/", "ai-usage"),
         ("/admin/events/", "events"),
@@ -294,3 +296,17 @@ def test_page(page: Page, path: str, name: str) -> None:
     assert page.url.endswith(path)
     page.wait_for_load_state("networkidle")
     _screenshot(page, name)
+
+
+def test_school_term_preview(page: Page) -> None:
+    page.goto("/admin/core/schoolterm/")
+    page.get_by_role("link", name="Import school terms").click()
+    page.set_input_files(
+        "#id_calendar", {"name": "terms.ics", "mimeType": "text/calendar", "buffer": CALENDAR.encode()}
+    )
+    page.get_by_role("button", name="Preview school terms").click()
+    confirm = page.get_by_role("button", name="Import four terms")
+    confirm.wait_for()
+    _screenshot(page, "school-term-preview")
+    confirm.click()
+    page.get_by_text("Imported four school terms for NSW 2026.").wait_for()

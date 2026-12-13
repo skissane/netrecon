@@ -68,7 +68,10 @@ def parse_terms(data: bytes) -> dict[int, tuple[date, date]]:
 
 
 def import_school_terms(data: bytes, jurisdiction: str = "NSW") -> int:
-    terms = parse_terms(data)
+    return save_school_terms(parse_terms(data), jurisdiction)
+
+
+def save_school_terms(terms: dict[int, tuple[date, date]], jurisdiction: str) -> int:
     year = terms[1][0].year
     with transaction.atomic():
         region = Jurisdiction.objects.get(code=jurisdiction)
