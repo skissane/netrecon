@@ -11,13 +11,32 @@ Neither pushes, merges, comments, publishes or needs a deployment environment.
 * **corrections** runs on same-repository Dependabot PRs authored and triggered by the bot.
   It reproduces the bot's package versions from the merge base, aligns direct dependency minimums, formats Python, templates and the justfile, and refreshes actions.lock.
   A different package selection fails the job for manual review.
-  A Docker uv change may still need the matching tools patch.
 
 Download the artifact named for the exact checkout SHA.
 An empty patch means no changes.
 Treat the patch as untrusted, inspect it and check that the branch still points at that SHA.
 Run `git apply --check maintenance.patch` then `git apply maintenance.patch` in a clean checkout and run `just check` before proposing changes.
 Never feed PR artifacts directly into a privileged job.
+
+## Labels and dependency updates
+
+The inventory keeps all 20 existing labels, including the phase and decision labels.
+Use the new type, concern, size and priority labels for triage.
+Before applying changes, run `uv run --only-group repoutils repoutils labels check --strict --fail-on-unexpected`.
+The initial review found 14 missing labels and no changes needed to existing labels.
+After approval, a maintainer with issues write access should run `uv run --only-group repoutils repoutils labels ensure` and repeat the check.
+Until then GitHub skips the missing `type:maintenance` label on dependency PRs.
+
+Dependabot checks uv packages, GitHub Actions and Docker images weekly with a seven-day cooldown.
+All three request `dependencies` and `type:maintenance` in place of automatic ecosystem labels.
+The only exception to version updates is the uv image.
+Maintainers must review and submit the weekly **tools** patch for that image, the project minimum and workflow pins together.
+If the job is disabled, run `bash .github/update-tools.sh UV_VERSION JUST_VERSION` with the chosen stable versions.
+
+Under [#135](https://github.com/skissane/netrecon/issues/135), maintainers still need to verify that sjktools/repoutils includes this repository in DOWNSTREAM_REPOS and opens a working coordinated update.
+Until then, review Dependabot proposals for the package and actions together in one PR, refresh uv.lock and actions.lock and run `just check-pins`.
+Expect `just check-dependabot` to report two missing ignores.
+Once a downstream PR demonstrates coverage, ignore `repoutils` under uv and `sjktools/repoutils*` under GitHub Actions, remove the dependency omission in pyproject.toml and add `check-dependabot` to `just check`.
 
 ## Policy and trial
 
@@ -31,7 +50,6 @@ CI runs `just check-workflows`, `just check-checkout-credentials` and `just chec
 See pyproject.toml for the exact omissions.
 Existing matrix reports and combined test/build steps replace separate standard jobs.
 Publishing and screenshots are outside scope.
-Keep check-dependabot deferred pending agreement on standard labels.
 No secret export, automated settings enforcement or AI comment workflows are required.
 
 The December 2026 read-only GitHub audit found master unprotected, squash merging and branch deletion enabled and zero deployment environments.

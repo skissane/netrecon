@@ -70,6 +70,176 @@ actions = []
 [tool.repoutils.variables]
 actions = []
 
+[[tool.repoutils.labels]]
+name = "accessibility"
+color = "f143ab"
+description = "Barrier affecting people with disabilities"
+
+[[tool.repoutils.labels]]
+name = "bug"
+color = "d73a4a"
+description = "Something isn't working"
+
+[[tool.repoutils.labels]]
+name = "concern:data-integrity"
+color = "e4a11b"
+description = "Could lose or corrupt data"
+
+[[tool.repoutils.labels]]
+name = "concern:security"
+color = "fbca04"
+description = "Security risk or hardening"
+
+[[tool.repoutils.labels]]
+name = "decision"
+color = "5319e7"
+description = "needs a decision from the owner"
+
+[[tool.repoutils.labels]]
+name = "dependencies"
+color = "0366d6"
+description = "Pull requests that update a dependency file"
+
+[[tool.repoutils.labels]]
+name = "docker"
+color = "21ceff"
+description = "Pull requests that update docker code"
+
+[[tool.repoutils.labels]]
+name = "documentation"
+color = "0075ca"
+description = "Improvements or additions to documentation"
+
+[[tool.repoutils.labels]]
+name = "duplicate"
+color = "cfd3d7"
+description = "This issue or pull request already exists"
+
+[[tool.repoutils.labels]]
+name = "enhancement"
+color = "a2eeef"
+description = "New feature or request"
+
+[[tool.repoutils.labels]]
+name = "github_actions"
+color = "000000"
+description = "Pull requests that update GitHub Actions code"
+
+[[tool.repoutils.labels]]
+name = "good first issue"
+color = "7057ff"
+description = "Good for newcomers"
+
+[[tool.repoutils.labels]]
+name = "help wanted"
+color = "008672"
+description = "Extra attention is needed"
+
+[[tool.repoutils.labels]]
+name = "invalid"
+color = "e4e669"
+description = "This doesn't seem right"
+
+[[tool.repoutils.labels]]
+name = "phase 0"
+color = "b60205"
+description = "spike on real hardware"
+
+[[tool.repoutils.labels]]
+name = "phase 1"
+color = "d93f0b"
+description = "first usable version"
+
+[[tool.repoutils.labels]]
+name = "phase 2"
+color = "fbca04"
+description = "identification"
+
+[[tool.repoutils.labels]]
+name = "phase 3"
+color = "0e8a16"
+description = "more discovery"
+
+[[tool.repoutils.labels]]
+name = "phase 4"
+color = "1d76db"
+description = "extras"
+
+[[tool.repoutils.labels]]
+name = "priority:p0"
+color = "b60205"
+description = "Drop everything: prod broken or data at risk"
+
+[[tool.repoutils.labels]]
+name = "priority:p1"
+color = "e99695"
+description = "Do next"
+
+[[tool.repoutils.labels]]
+name = "priority:p2"
+color = "f9d0c4"
+description = "Worth doing when convenient"
+
+[[tool.repoutils.labels]]
+name = "priority:p3"
+color = "ededed"
+description = "Someday/maybe"
+
+[[tool.repoutils.labels]]
+name = "python:uv"
+color = "2b67c6"
+description = "Pull requests that update python:uv code"
+
+[[tool.repoutils.labels]]
+name = "question"
+color = "d876e3"
+description = "Further information is requested"
+
+[[tool.repoutils.labels]]
+name = "size:l"
+color = "0e8a16"
+description = "Several PRs: should become a parent issue with sub-issues"
+
+[[tool.repoutils.labels]]
+name = "size:m"
+color = "7fd18b"
+description = "One PR that needs some design"
+
+[[tool.repoutils.labels]]
+name = "size:s"
+color = "c2e0c6"
+description = "One small PR"
+
+[[tool.repoutils.labels]]
+name = "type:bug"
+color = "d73a4a"
+description = "Something behaves wrongly"
+
+[[tool.repoutils.labels]]
+name = "type:docs"
+color = "0075ca"
+description = "Documentation only"
+
+[[tool.repoutils.labels]]
+name = "type:feature"
+color = "0e5a8a"
+description = "New capability or module"
+
+[[tool.repoutils.labels]]
+name = "type:improvement"
+color = "1d76db"
+description = "Makes something that already works better"
+
+[[tool.repoutils.labels]]
+name = "type:maintenance"
+color = "5319e7"
+description = "Refactoring, CI and dependency updates"
+
+[[tool.repoutils.labels]]
+name = "wontfix"
+color = "ffffff"
+description = "This will not be worked on"
+
 [tool.repoutils.repo-settings]
 merge-commit = { allow = false }
 rebase-merge = { allow = false }
@@ -108,7 +278,8 @@ required-status-checks = [{ context = "test", app = "github-actions" }]
 
 [tool.repoutils.justfile]
 # Keep prose advisory. See AGENTS.md for the prose assessment.
-omit-dependencies = { check = ["prose-check"] }
+# Run check-dependabot separately until repoutils updates are covered (#135).
+omit-dependencies = { check = ["prose-check", "check-dependabot"] }
 omit = [
     # Posting jobs use the trusted base directly, including before this justfile lands.
     "patch-coverage-post", "coverage-status-post",
@@ -116,8 +287,6 @@ omit = [
     "pyright",
     # No mechanical reformat to ignore.
     "blame-ignore-revs-check",
-    # Defer check-dependabot until we agree on standard labels.
-    "check-dependabot",
     # No build hooks or secret export in local checks.
     "check-build-hooks", "secrets-export-test",
     "inspect-secrets", "export-secrets",

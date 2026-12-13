@@ -93,6 +93,10 @@ variables-workflows-check:
 check-justfile:
     {{ repoutils }} check-justfile --just {{ quote(just_executable()) }} --justfile {{ quote(justfile()) }}
 
+# Check Dependabot policy separately until downstream updates are verified
+check-dependabot:
+    {{ repoutils }} check-dependabot
+
 # Check workflows against the configured repoutils standard
 check-workflows:
     {{ repoutils }} check-workflows
