@@ -64,14 +64,15 @@ supported = ["any", "linux:x86_64", "linux:aarch64", "macosx"]
 tolerated = ["ios", "pyemscripten"]
 
 [tool.repoutils.justfile]
+# Keep prose advisory. See AGENTS.md for the prose assessment.
+omit-dependencies = { check = ["prose-check"] }
 omit = [
     # Posting jobs use the trusted base directly, including before this justfile lands.
     "patch-coverage-post", "coverage-status-post",
-    "long-files", "added-strings",
     # Strict mypy is the type checker.
     "pyright",
-    # No mechanical reformat to ignore. See AGENTS.md for the prose assessment.
-    "blame-ignore-revs-check", "prose-check",
+    # No mechanical reformat to ignore.
+    "blame-ignore-revs-check",
     # Additional workflow checks require external tools or repository metadata.
     "secrets-workflows-check", "variables-workflows-check",
     "check-dependabot",
@@ -166,32 +167,38 @@ ignore_missing_imports = true
 [tool.django-stubs]
 django_settings_module = "netrecon.settings"
 
-# At adoption, three production files exceed 1,000 lines and four tests exceed 1,250.
 [tool.repoutils.long-files]
-include = ["src/*.py", "install/*.py", "tests/*.py"]
-exclude = ["*/migrations/*"]
-limit = 1000
-limits = { "tests/*.py" = 1250 }
+include = ["*.py"]
+exclude = ["migrations/*", "*/migrations/*"]
+limit = 500
+limits = { "tests/*.py" = 1000 }
+policy = "Consider splitting a file when separate responsibilities change independently. Keep related logic or tests that share fixtures together when splitting would make them harder to follow."
 
 [tool.repoutils.added-strings]
 include = ["*.py"]
-exclude = ["*/migrations/*"]
+exclude = ["migrations/*", "*/migrations/*"]
 
+# Repoutils sees one added line at a time. Skip complete triple-quoted
+# strings before short strings, then look for directives in the comment.
 [[tool.repoutils.added-strings.strings]]
-regex = '''^(?:[^"'#]|"(?:[^"\\]|\\.)*"|'(?:[^'\\]|\\.)*')*#(?:.*#)?\s*(?i:(?:(?:ruff|flake8):\s*)?noqa)\b'''
+regex = '''^(?:[^"'#]|("{3}|'{3})(?:(?!\1)[^\\]|\\.)*\1|"(?!"")(?:[^"\\]|\\.)*"|'(?!'')(?:[^'\\]|\\.)*')*#(?:.*#)?\s*(?i:(?:(?:ruff|flake8):\s*)?noqa)\b'''
 name = "# noqa"
+message = "Fix the Ruff violation where possible. Otherwise name the specific rule and explain the exception."
 
 [[tool.repoutils.added-strings.strings]]
-regex = '''^(?:[^"'#]|"(?:[^"\\]|\\.)*"|'(?:[^'\\]|\\.)*')*#(?:.*#)?\s*type:\s*ignore\b'''
+regex = '''^(?:[^"'#]|("{3}|'{3})(?:(?!\1)[^\\]|\\.)*\1|"(?!"")(?:[^"\\]|\\.)*"|'(?!'')(?:[^'\\]|\\.)*')*#(?:.*#)?\s*type:\s*ignore\b'''
 name = "# type: ignore"
+message = "Check the inferred type and narrow it where possible. Include the mypy error code for any necessary ignore."
 
 [[tool.repoutils.added-strings.strings]]
-regex = '''^(?:[^"'#]|"(?:[^"\\]|\\.)*"|'(?:[^'\\]|\\.)*')*#(?:.*#)?\s*(?i:pragma:\s*no\s*(?:cover|branch))\b'''
+regex = '''^(?:[^"'#]|("{3}|'{3})(?:(?!\1)[^\\]|\\.)*\1|"(?!"")(?:[^"\\]|\\.)*"|'(?!'')(?:[^'\\]|\\.)*')*#(?:.*#)?\s*(?i:pragma:\s*no\s*(?:cover|branch))\b'''
 name = "# pragma: no cover / no branch"
+message = "Add a test for the missing path or explain why it cannot run. Use no branch for a partial branch."
 
 [[tool.repoutils.added-strings.strings]]
 regex = '''^\s*#\s*mypy:\s*(?:[^#]*,\s*)?(?:ignore[-_]errors\s*(?:=\s*(?i:true|yes|1)\s*)?(?:,|$)|disable[-_]error[-_]code\s*=\s*\S)'''
 name = "# mypy: ignore-errors / disable-error-code"
+message = "Avoid silencing a whole module. Prefer a targeted fix or a line-specific ignore with an error code."
 
 [tool.repoutils.workflows]
 # Read-only maintenance replaces push, merge and comment workflows.

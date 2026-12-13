@@ -67,6 +67,20 @@ check-pins:
 pins-fix:
     {{ repoutils }} check-pins --fix
 
+# Report Python files over the review thresholds
+[positional-arguments]
+long-files *args:
+    {{ repoutils }} long-files "$@"
+
+# Report suppressions added since the merge base
+[positional-arguments]
+added-strings *args:
+    {{ repoutils }} added-strings "$@"
+
+# Review prose without failing on suggestions
+prose-check:
+    {{ repoutils }} check-prose --exit-zero
+
 # Check standard recipe names and dependencies
 check-justfile:
     {{ repoutils }} check-justfile --just {{ quote(just_executable()) }} --justfile {{ quote(justfile()) }}
