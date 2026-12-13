@@ -608,6 +608,7 @@ dependencies = [
     { name = "paramiko" },
     { name = "pychromecast" },
     { name = "pyjwt" },
+    { name = "urllib3" },
     { name = "whitenoise" },
     { name = "zeroconf" },
 ]
@@ -646,6 +647,7 @@ requires-dist = [
     { name = "paramiko", specifier = ">=5.1.0" },
     { name = "pychromecast", specifier = ">=14.1.1" },
     { name = "pyjwt", specifier = ">=2.15.1" },
+    { name = "urllib3", specifier = ">=2.8.0" },
     { name = "whitenoise", specifier = ">=6.12.0" },
     { name = "zeroconf", specifier = ">=0.154.0" },
 ]

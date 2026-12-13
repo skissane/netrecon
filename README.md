@@ -119,7 +119,14 @@ Run the setup command again on existing machines to install the updated script b
 
 ## School terms
 
-Download a full-year NSW Education calendar and import the local file with `uv run python manage.py import_school_terms 2027_Calendar.ics`.
+In Django admin, open **School terms** and select **Import school terms**.
+You need permission to add and change school terms.
+Choose a jurisdiction and paste a public HTTP or HTTPS calendar link from any domain, or upload an ICS file (up to 1 MiB for either source).
+Select **Preview school terms** to check the year and all four date ranges.
+Select **Import four terms** to replace those dates for the displayed jurisdiction and year.
+Only the most recent preview in your session can be confirmed.
+
+You can also import a local file with `uv run python manage.py import_school_terms 2027_Calendar.ics`.
 The command reads the numbered term weeks and updates all four terms together, so you can import a revised file again.
 The migration creates NSW, the default jurisdiction.
 You can manage terms and Australian jurisdictions in Django admin and select a jurisdiction with `--jurisdiction NSW`.

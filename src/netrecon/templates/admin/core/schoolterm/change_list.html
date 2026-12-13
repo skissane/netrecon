@@ -1,0 +1,8 @@
+{% extends "admin/change_list.html" %}
+
+{% block object-tools-items %}
+  {% if has_add_permission and perms.core.change_schoolterm %}
+    <li><a href="{% url 'admin:core_schoolterm_import' %}">Import school terms</a></li>
+  {% endif %}
+  {{ block.super }}
+{% endblock object-tools-items %}

@@ -1,0 +1,70 @@
+{% extends "admin/base_site.html" %}
+
+{% load static %}
+
+{% block extrastyle %}
+  {{ block.super }}
+  <link rel="stylesheet" href="{% static 'admin/css/forms.css' %}">
+{% endblock extrastyle %}
+{% block breadcrumbs %}
+  <ol class="breadcrumbs">
+    <li><a href="{% url 'admin:index' %}">Home</a></li>
+    <li><a href="{% url 'admin:core_schoolterm_changelist' %}">School terms</a></li>
+    <li aria-current="page">Import</li>
+  </ol>
+{% endblock breadcrumbs %}
+{% block content %}
+  <div id="content-main">
+    <form method="post" enctype="multipart/form-data">
+      {% csrf_token %}
+      {% if token %}
+        <div class="module">
+          <h2>{{ region.name }} ({{ region.code }}) · {{ year }}</h2>
+          <table>
+            <thead>
+              <tr>
+                <th scope="col">Term</th>
+                <th scope="col">Start date</th>
+                <th scope="col">End date</th>
+              </tr>
+            </thead>
+            <tbody>
+              {% for number, dates in terms %}
+                <tr>
+                  <th scope="row">{{ number }}</th>
+                  <td>{{ dates.0|date:"D j M Y" }}</td>
+                  <td>{{ dates.1|date:"D j M Y" }}</td>
+                </tr>
+              {% endfor %}
+            </tbody>
+          </table>
+        </div>
+        <p>Importing will replace any existing term dates for {{ region.code }} in {{ year }}. Other years stay unchanged.</p>
+        <div class="submit-row">
+          <input type="hidden" name="confirm" value="{{ token }}">
+          <input type="submit" class="default" value="Import four terms">
+          <a href="{% url 'admin:core_schoolterm_import' %}">Start over</a>
+        </div>
+      {% else %}
+        {% if error %}<p class="errornote">{{ error }}</p>{% endif %}
+        {{ form.non_field_errors }}
+        <fieldset class="module aligned">
+          <h2>NSW Education calendar</h2>
+          <p class="description">Choose one annual calendar. You can review the dates before saving.</p>
+          {% for field in form %}
+            <div class="form-row">
+              {{ field.errors }}
+              <div class="flex-container">{{ field.label_tag }} {{ field }}</div>
+              {% if field.help_text %}<div class="help"
+                                           id="{{ field.auto_id }}_helptext">{{ field.help_text }}</div>{% endif %}
+            </div>
+          {% endfor %}
+        </fieldset>
+        <div class="submit-row">
+          <input type="submit" class="default" value="Preview school terms">
+        </div>
+      {% endif %}
+    </form>
+    <a href="{% url 'admin:core_schoolterm_changelist' %}">Cancel</a>
+  </div>
+{% endblock content %}
