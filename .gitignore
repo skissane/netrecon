@@ -32,6 +32,7 @@ junit.xml
 .env.*
 !compose/example.env
 /local/
+/attribution-guidelines.md
 
 # IDE
 .idea/
