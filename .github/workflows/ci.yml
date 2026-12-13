@@ -222,6 +222,81 @@ jobs:
       - name: Smoke test Docker image
         run: just docker-smoke
 
+  # Takes light and dark screenshots of admin pages showing a made-up network
+  # (screenshot_tests/), for post-screenshots to show on the PR.
+  screenshots:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Set up uv and just
+        uses: sjktools/repoutils/.github/actions/setup-uv-just@v0.6.3
+        with:
+          uv-version: "0.13.5"
+          just-version: "1.58.0"
+
+      # No --with-deps: the runner image already has the system libraries
+      # headless Chromium needs. A step of its own so its time shows
+      # separately; just screenshots' `playwright install` is then a no-op.
+      - name: Install Playwright Chromium
+        run: uv run --group screenshots playwright install chromium
+
+      # On a PR, the checkout is a merge commit; show the PR's head commit in
+      # the admin header instead, the one the screenshot comment names.
+      - name: Take screenshots
+        env:
+          NETRECON_COMMIT_ID: ${{ github.event.pull_request.head.sha || github.sha }}
+        run: just screenshots
+
+      # Even if a screenshot test failed, the ones taken may show why.
+      - name: Upload screenshots
+        if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@v7.0.2
+        with:
+          name: screenshots
+          path: screenshots/*.png
+          if-no-files-found: error
+          retention-days: 14
+
+  # Posts the screenshots artifact to the PR as a github-actions[bot] comment,
+  # or edits the one posted before. Attachment uploads need a user token, so
+  # the images are uploaded with SCREENSHOTS_TOKEN (the job fails if it's
+  # unset); the comment itself is written with GITHUB_TOKEN. The action runs
+  # repoutils from its own commit and reads only the base commit's
+  # pyproject.toml, so nothing from the PR runs with the tokens.
+  post-screenshots:
+    needs: screenshots
+    if: >-
+      !cancelled() && needs.screenshots.result == 'success' &&
+      github.event_name == 'pull_request' &&
+      github.event.pull_request.head.repo.full_name == github.repository &&
+      github.event.pull_request.user.login != 'dependabot[bot]' &&
+      github.actor != 'dependabot[bot]' && github.triggering_actor != 'dependabot[bot]'
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: read
+      pull-requests: write
+    concurrency:
+      group: post-screenshots-${{ github.event.pull_request.number }}
+      cancel-in-progress: false
+    steps:
+      # The base commit's pyproject.toml, for its comment-prefix setting.
+      - uses: actions/checkout@v7.0.1
+        with:
+          persist-credentials: false
+          ref: ${{ github.event.pull_request.base.sha }}
+          sparse-checkout: pyproject.toml
+          sparse-checkout-cone-mode: false
+
+      - name: Post screenshots to the PR
+        uses: sjktools/repoutils/.github/actions/post-screenshots@v0.6.3
+        with:
+          screenshots-token: ${{ secrets.SCREENSHOTS_TOKEN }}
+
   post-patch-coverage:
     needs: test
     if: >-

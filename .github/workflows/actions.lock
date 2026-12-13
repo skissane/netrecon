@@ -59,5 +59,6 @@ dependencies:
         owner_id: 354208802
         repo_id: 1452432712
         uses:
+            - 'actions/download-artifact@v8.0.2'
             - 'astral-sh/setup-uv@v10.4.2'
             - 'extractions/setup-just@v4.0.0'

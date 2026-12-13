@@ -50,6 +50,10 @@ actions-lock:
 lint-workflows:
     uv run --group dev jactionlint
 
+# Check that the screenshots directory has nothing tracked but a .gitignore that ignores everything else in it
+screenshots-dir-check:
+    {{ repoutils }} check-screenshots-dir
+
 # Check direct dependency minimums against uv.lock
 requirements-check:
     {{ repoutils }} requirements-min-versions check
@@ -126,9 +130,9 @@ fmt-check:
 fmt:
     uv run --group dev ruff format .
 
-# Type-check with mypy (strict; see pyproject.toml's [tool.mypy])
+# Type-check src, install, tests and screenshot_tests with mypy (strict; see pyproject.toml's [tool.mypy])
 mypy:
-    uv run --group dev mypy
+    uv run --group dev --group screenshots mypy
 
 # Lint Django templates with djlint
 templates-lint:
@@ -165,6 +169,23 @@ diff-cover base='origin/master' *args:
 [positional-arguments]
 wait-for-base-coverage *args:
     uv run --locked --only-group repoutils repoutils wait-for-base-coverage "$@"
+
+# The screenshot tests live outside `testpaths`, so plain `pytest` (and
+# `just test`/`just coverage`) never collects them; `-n 0` because seven pages
+# don't justify a worker per core. `playwright install` is a quick no-op once
+# its Chromium is downloaded. The admin header shows NETRECON_COMMIT_ID, so
+# it's set to HEAD unless already set; CI sets it to a PR's head commit, because
+# on a PR actions/checkout checks out a merge commit instead.
+
+# Take the screenshots that `screenshots-post` posts, into the screenshots directory
+screenshots:
+    uv run --group screenshots playwright install chromium
+    NETRECON_COMMIT_ID="${NETRECON_COMMIT_ID:-$(git rev-parse HEAD)}" uv run --group dev --group screenshots pytest screenshot_tests -n 0
+
+# Post the screenshots directory's PNGs to a PR as a comment, or update the existing one
+[positional-arguments]
+screenshots-post *args:
+    {{ repoutils }} post-screenshots "$@"
 
 # Check that compose/compose.yaml is valid with compose/example.env's values
 compose-check:
@@ -217,7 +238,7 @@ just-fmt-check:
     {{ quote(just_executable()) }} --justfile {{ quote(justfile()) }} --fmt --check
 
 # Run every check (no fixes, no tests)
-check: requirements-check lint-workflows whitespace-check sentence-per-line-check links-check doubled-spaces-check lock-platforms-check check-pins actions-lock-check secrets-workflows-check variables-workflows-check check-justfile check-workflows check-checkout-credentials lint fmt-check mypy templates-lint templates-fmt-check just-fmt-check
+check: requirements-check lint-workflows whitespace-check screenshots-dir-check sentence-per-line-check links-check doubled-spaces-check lock-platforms-check check-pins actions-lock-check secrets-workflows-check variables-workflows-check check-justfile check-workflows check-checkout-credentials lint fmt-check mypy templates-lint templates-fmt-check just-fmt-check
 
 # Autofix lint issues and reformat code, templates and the justfile
 fix: requirements-fix doubled-spaces-fix pins-fix actions-lock lint-fix fmt templates-fmt just-fmt

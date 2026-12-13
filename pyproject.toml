@@ -46,11 +46,16 @@ dev = [
     "ruff>=0.17.6",
     "types-paramiko>=5.1.0.20261125",
 ]
+screenshots = [
+    "playwright>=1.66.0",
+]
 
 [tool.repoutils]
 comment-prefix = "netrecon"
 default-branch = "master"
-features = ["djlint"]
+# CI posts screenshots to PRs (see AGENTS.md), and djlint lints and formats the
+# Django templates, so their recipes and jobs are standard.
+features = ["screenshots", "djlint"]
 
 [tool.repoutils.links]
 files = ["AGENTS.md", "PLAN.md", "README.md", "docs/**/*.md"]
@@ -64,9 +69,10 @@ supported = ["any", "linux:x86_64", "linux:aarch64", "macosx"]
 # uv retains these wheels even with the environment markers below.
 tolerated = ["ios", "pyemscripten"]
 
-# GitHub supplies GITHUB_TOKEN automatically.
+# GitHub supplies GITHUB_TOKEN automatically. SCREENSHOTS_TOKEN is a user token
+# that can upload PR comment attachments, which GITHUB_TOKEN can't.
 [tool.repoutils.secrets]
-actions = []
+actions = ["SCREENSHOTS_TOKEN"]
 
 [tool.repoutils.variables]
 actions = []
@@ -363,8 +369,8 @@ environments = [
 plugins = ["mypy_django_plugin.main"]
 python_version = "3.14"
 strict = true
-files = ["src", "install", "tests", "manage.py"]
-# Resolve `netrecon` from src, and `install` and `tests` from the repo root, so
+files = ["src", "install", "tests", "screenshot_tests", "manage.py"]
+# Resolve `netrecon` from src, and `install`, `tests` and `screenshot_tests` from the repo root, so
 # each file has one module name.
 mypy_path = "src"
 explicit_package_bases = true
