@@ -1,9 +1,11 @@
 """Preview one annual calendar before updating any school terms."""
 
 import socket
+from collections import deque
 from datetime import date
 from ipaddress import ip_address
 from secrets import token_urlsafe
+from time import monotonic
 from typing import Any, override
 from urllib.parse import urljoin
 from urllib.request import getproxies, proxy_bypass
@@ -33,22 +35,34 @@ def _fetch(url: str) -> bytes | str:
     if not ips or any(not ip.is_global or ip.is_multicast for ip in ips):
         raise ValidationError("Use a public calendar URL or upload the file.")
     proxy = getproxies().get(parts.scheme)
-    manager: urllib3.PoolManager
+    authority = parts.netloc or host
     if proxy and not proxy_bypass(hostname):
         # A configured outbound proxy handles the connection and DNS itself.
-        manager = urllib3.ProxyManager(proxy)
-    else:
-        # Pin direct connections to a checked address, retaining the hostname for TLS and HTTP.
-        ip = ips[0]
-        url = parts._replace(host=f"[{ip}]" if ip.version == 6 else str(ip)).url
+        return _request(urllib3.ProxyManager(proxy), url, authority, 10)
+
+    # Keep DNS order and share one connection budget across all direct attempts.
+    deadline = monotonic() + 10
+    targets = deque(dict.fromkeys(ips))
+    while True:
+        remaining = len(targets)
+        ip = targets.popleft()
+        pinned = parts._replace(host=f"[{ip}]" if ip.version == 6 else str(ip)).url
         manager = urllib3.PoolManager(server_hostname=hostname) if parts.scheme == "https" else urllib3.PoolManager()
+        try:
+            return _request(manager, pinned, authority, max(0.01, (deadline - monotonic()) / remaining))
+        except OSError, urllib3.exceptions.ConnectTimeoutError, urllib3.exceptions.MaxRetryError:
+            if remaining == 1 or monotonic() >= deadline:
+                raise
+
+
+def _request(manager: urllib3.PoolManager, url: str, authority: str, connect_timeout: float) -> bytes | str:
     with (
         manager,
         manager.request(
             "GET",
             url,
-            headers={"Host": parts.netloc or host, "Accept-Encoding": "identity"},
-            timeout=10,
+            headers={"Host": authority, "Accept-Encoding": "identity"},
+            timeout=urllib3.Timeout(connect=connect_timeout, read=10),
             redirect=False,
             retries=False,
             preload_content=False,

@@ -2,7 +2,7 @@ from datetime import date
 from unittest.mock import patch
 
 import pytest
-from django.contrib.auth.models import User
+from django.contrib.auth.models import Permission, User
 from django.core.exceptions import ValidationError
 from django.core.files.uploadedfile import SimpleUploadedFile
 from django.test import Client
@@ -68,9 +68,16 @@ def test_bad_sources(admin_client: Client) -> None:
     assert not SchoolTerm.objects.exists()
 
 
-def test_staff_without_access(admin_client: Client, admin_user: User) -> None:
+@pytest.mark.parametrize("permission", [None, "add_schoolterm", "change_schoolterm"])
+def test_staff_without_access(admin_client: Client, admin_user: User, permission: str | None) -> None:
     admin_user.is_superuser = False
     admin_user.save()
+    admin_user.user_permissions.add(Permission.objects.get(codename="view_schoolterm"))
+    if permission:
+        admin_user.user_permissions.add(Permission.objects.get(codename=permission))
+    listing = admin_client.get(reverse("admin:core_schoolterm_changelist"))
+    assert listing.status_code == 200
+    assert b"Import school terms" not in listing.content
     path = reverse("admin:core_schoolterm_import")
     assert admin_client.get(path).status_code == 403
     assert admin_client.post(path, {"confirm": "abc"}).status_code == 403
@@ -102,7 +109,76 @@ def test_download() -> None:
             download_calendar(LINK)
 
 
-@pytest.mark.parametrize("url", ["file:///local.ics", "http://127.0.0.1/file", "https://[::1]/file"])
+@pytest.mark.parametrize(
+    "url",
+    ["https://user@calendar.example.org/feed", "file:///local.ics", "http://127.0.0.1/file", "https://[::1]/file"],
+)
 def test_invalid_destination(url: str) -> None:
     with pytest.raises(ValidationError, match="public"):
         download_calendar(url)
+
+
+V4 = (2, 1, 6, "", ("192.0.2.1", 443))
+V6 = (10, 1, 6, "", ("2001:db8::1", 443, 0, 0))
+
+
+def test_address_fallback() -> None:
+    with (
+        patch("socket.getaddrinfo", return_value=[V6, V6, V4]),
+        patch("ipaddress.IPv4Address.is_global", True),
+        patch("ipaddress.IPv6Address.is_global", True),
+        patch("netrecon.core.school_import.getproxies", return_value={}),
+        patch("urllib3.PoolManager.request") as request,
+    ):
+        response = request.return_value.__enter__.return_value
+        response.status = 200
+        response.get_redirect_location.return_value = False
+        response.read.return_value = CALENDAR.encode()
+        request.side_effect = [OSError("unreachable"), request.return_value]
+        assert download_calendar(LINK) == CALENDAR.encode()
+        assert [call.args[1] for call in request.call_args_list] == [
+            "https://[2001:db8::1]/export?year=2026",
+            "https://192.0.2.1/export?year=2026",
+        ]
+        assert all(call.kwargs["headers"]["Host"] == "calendar.example.org" for call in request.call_args_list)
+        request.reset_mock()
+        request.side_effect = TimeoutError
+        with pytest.raises(ValidationError, match="failed"):
+            download_calendar(LINK)
+        assert request.call_count == 2
+
+
+def test_mixed_addresses() -> None:
+    with (
+        patch("socket.getaddrinfo", return_value=[V4, V6]),
+        patch("ipaddress.IPv4Address.is_global", True),
+        patch("urllib3.PoolManager.request") as request,
+    ):
+        with pytest.raises(ValidationError, match="public"):
+            download_calendar(LINK)
+        request.assert_not_called()
+
+
+@pytest.mark.parametrize("bypass", [True, False])
+def test_proxy_and_redirect(bypass: bool) -> None:
+    proxy = "http://proxy.example.org:8080"
+    with (
+        patch("socket.getaddrinfo", side_effect=[[V4], [V6]]),
+        patch("ipaddress.IPv4Address.is_global", True),
+        patch("netrecon.core.school_import.getproxies", return_value={"https": proxy}),
+        patch("netrecon.core.school_import.proxy_bypass", return_value=bypass),
+        patch("urllib3.ProxyManager") as proxied,
+        patch("urllib3.PoolManager.request") as direct,
+    ):
+        request = direct if bypass else proxied.return_value.request
+        response = request.return_value.__enter__.return_value
+        response.get_redirect_location.return_value = "https://other.example.org/feed"
+        with pytest.raises(ValidationError, match="public"):
+            download_calendar(LINK)
+        request.assert_called_once()
+        if bypass:
+            proxied.assert_not_called()
+        else:
+            proxied.assert_called_once_with(proxy)
+            assert request.call_args.args[1] == LINK
+            direct.assert_not_called()
