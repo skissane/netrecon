@@ -65,7 +65,11 @@ jobs:
 
       # A base predating these jobs has no status. Report absolute figures then.
       - name: Wait briefly for base coverage
-        if: github.event_name == 'pull_request'
+        if: >-
+          github.event_name == 'pull_request' &&
+          github.event.pull_request.head.repo.full_name == github.repository &&
+          github.event.pull_request.user.login != 'dependabot[bot]' &&
+          github.actor != 'dependabot[bot]' && github.triggering_actor != 'dependabot[bot]'
         continue-on-error: true
         env:
           GITHUB_TOKEN: ${{ github.token }}
@@ -167,7 +171,6 @@ jobs:
           GITHUB_TOKEN: ${{ github.token }}
           COMMIT: ${{ github.event.pull_request.head.sha || github.sha }}
           BASE: ${{ github.event.pull_request.base.sha || github.event.before }}
-          PR: ${{ github.event.pull_request.number }}
         run: |
           reports="$RUNNER_TEMP/reports"
           uv run --locked --only-group repoutils repoutils post-coverage-status "$COMMIT" \

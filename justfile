@@ -104,10 +104,12 @@ coverage:
 # Measure changed lines and branches against the merge base
 patch-coverage base='origin/master': coverage (diff-cover base)
 
+# Report changed-line and branch coverage from an existing coverage.xml
 [positional-arguments]
 diff-cover base='origin/master' *args:
     base="$1"; shift; uv run --locked --group dev diff-cover coverage.xml --branch-coverage --compare-branch="$base" "$@"
 
+# Wait for the base commit's project coverage status (owner/repo and SHA)
 [positional-arguments]
 wait-for-base-coverage *args:
     uv run --locked --only-group repoutils repoutils wait-for-base-coverage "$@"
