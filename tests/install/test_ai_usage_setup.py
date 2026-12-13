@@ -55,7 +55,7 @@ class FakeSystem(setup.System):
             case ["docker", "ps", *_] if self.docker_error is not None:
                 raise setup.SetupError(self.docker_error)
             case ["docker", "ps", *_]:
-                return f"{self.web_container}\n" if self.web_container else ""
+                return f"\n{self.web_container}\n" if self.web_container else ""
             case ["docker", "exec", container, "python", "manage.py", "ai_usage_config"]:
                 if container != self.web_container:
                     raise setup.SetupError(f"no such container: {container}")
