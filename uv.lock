@@ -373,6 +373,15 @@ wheels = [
 ]
 
 [[package]]
+name = "exolot"
+version = "0.7.0"
+source = { registry = "https://pypi.org/simple" }
+sdist = { url = "https://files.pythonhosted.org/packages/02/ab/fa974ff187e5e51712f374de243b2dfd0e1076c52cdfe93ceea7adba27a5/exolot-0.7.0.tar.gz", hash = "sha256:b8f1573e4ae31d895d3f021b0c29c4a0cdb349d5dcaee99bde74c76a574424f2", size = 197331, upload-time = "2026-11-29T06:48:41.833Z" }
+wheels = [
+    { url = "https://files.pythonhosted.org/packages/70/ea/0204367e89ea71305a310be4755dcdce7cd10edb8f577fe99c4f34c3a441/exolot-0.7.0-py3-none-any.whl", hash = "sha256:310c293eff2c3c2e46742d1fb204c88aa013cd3012c12bdf3a1c704260ea851b", size = 62879, upload-time = "2026-11-29T06:48:40.526Z" },
+]
+
+[[package]]
 name = "gunicorn"
 version = "27.0.1"
 source = { registry = "https://pypi.org/simple" }
@@ -564,6 +573,7 @@ dev = [
     { name = "diff-cover" },
     { name = "django-stubs", extra = ["compatible-mypy"] },
     { name = "djlint" },
+    { name = "exolot" },
     { name = "jactionlint" },
     { name = "pytest" },
     { name = "pytest-cov" },
@@ -596,6 +606,7 @@ dev = [
     { name = "diff-cover", specifier = ">=12.0.0" },
     { name = "django-stubs", extras = ["compatible-mypy"], specifier = ">=6.1.2" },
     { name = "djlint", specifier = ">=1.54.2" },
+    { name = "exolot", specifier = ">=0.7.0" },
     { name = "jactionlint", specifier = ">=2.7.1" },
     { name = "pytest", specifier = ">=9.2.0" },
     { name = "pytest-cov", specifier = ">=7.1.0" },
