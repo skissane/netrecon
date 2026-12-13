@@ -1405,7 +1405,11 @@ def health_checks(system: System, paths: Paths, env_file: Path, values: Mapping[
     except InstallError as error:
         results.append(CheckResult("Web port", FAILED, f"ss failed: {error}"))
     url = f"http://127.0.0.1:{port}/healthz/"
-    results.append(check_web(*system.http_get(url), url))
+    web = check_web(*system.http_get(url), url)
+    if web.status == FAILED and "web" in running and containers["web"].get("Health") == "starting":
+        # Gunicorn isn't answering yet after a (re)start: wait for it, as Docker's own healthcheck does.
+        web = dataclasses.replace(web, status=PENDING)
+    results.append(web)
 
     if "web" in running:
         try:

@@ -184,6 +184,38 @@ def test_check_waits_for_pending_checks() -> None:
     assert system.clock == 2 * install.CHECK_POLL
 
 
+class StartingWebSystem(CheckSystem):
+    """/healthz/ times out the first time, as it does while gunicorn starts."""
+
+    timed_out = False
+
+    @override
+    def http_get(self, url: str) -> tuple[int, str]:
+        if not self.timed_out:
+            self.timed_out = True
+            return 0, "timed out"
+        return super().http_get(url)
+
+
+def test_check_waits_for_the_web_ui_while_web_is_starting() -> None:
+    starting = [container("migrate", "exited"), container("web", health="starting"), container("collector")]
+    system = StartingWebSystem(containers=[starting, HEALTHY])
+    status, stdout, stderr = run_check(system)
+    assert status == 0, stderr
+    assert stdout.splitlines()[0] == (
+        "Waiting: Containers (web starting); Web UI (http://127.0.0.1:8000/healthz/: timed out)"
+    )
+    assert system.clock == install.CHECK_POLL
+
+
+def test_check_web_ui_fails_once_web_has_started() -> None:
+    system = CheckSystem(http=(0, "timed out"), app=[APP_PENDING])
+    status, stdout, _ = run_check(system)
+    assert status == 1
+    assert "FAILED   Web UI: http://127.0.0.1:8000/healthz/: timed out" in stdout
+    assert system.clock == 0
+
+
 def test_check_gives_up_waiting() -> None:
     system = CheckSystem(app=[APP_PENDING])
     status, stdout, stderr = run_check(system, "--wait", "40")
