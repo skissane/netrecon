@@ -162,7 +162,7 @@ def test_stop_group_kills_children(tmp_path: Path) -> None:
 def process_state(pid: int) -> str | None:
     try:
         return Path(f"/proc/{pid}/stat").read_text().rsplit(")", 1)[1].split()[0]
-    except (FileNotFoundError, ProcessLookupError):
+    except FileNotFoundError, ProcessLookupError:
         return None
 
 
