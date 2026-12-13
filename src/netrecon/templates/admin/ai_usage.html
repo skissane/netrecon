@@ -160,7 +160,7 @@
                 </td>
                 <td>
                   {{ section.plan|default:"—" }}
-                  {% if section.lifetime_tokens != None %}<br>{{ section.lifetime_tokens }} lifetime tokens{% endif %}
+                  {% if section.lifetime_tokens != None %}<br>{{ section.lifetime_tokens|floatformat:"0g" }} lifetime tokens{% endif %}
                 </td>
                 <td>
                   <div>{{ section.freshness_label }}</div>

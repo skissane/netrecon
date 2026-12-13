@@ -176,27 +176,21 @@ def _failure(entry: dict[str, Any]) -> str:
 
 
 def codex_request(
-    proc: subprocess.Popen[bytes], request_id: int, method: str, params: dict[str, Any]
+    proc: subprocess.Popen[bytes], pending: bytearray, request_id: int, method: str, params: dict[str, Any]
 ) -> dict[str, Any]:
     assert proc.stdin and proc.stdout
     message = {"id": request_id, "method": method, "params": params}
     proc.stdin.write(json.dumps(message).encode() + b"\n")
     proc.stdin.flush()
     deadline = time.monotonic() + CODEX_TIMEOUT
-    pending = bytearray()
     while True:
-        remaining = deadline - time.monotonic()
-        if remaining <= 0 or not select.select([proc.stdout], [], [], remaining)[0]:
-            raise ProbeError(f"codex: timeout waiting for {method}")
-        chunk = os.read(proc.stdout.fileno(), 16384)
-        if not chunk:
-            raise ProbeError(f"codex: app-server closed during {method}")
-        pending.extend(chunk)
-        if len(pending) > MAX_STDOUT:
-            raise ProbeError(f"codex: oversized response to {method}")
-        # Only one outstanding request. Other lines are notifications.
-        while b"\n" in pending:
-            line, _, pending = pending.partition(b"\n")
+        # A response can share a read with the start of the next notification.
+        end = pending.find(b"\n")
+        if (end if end >= 0 else len(pending)) > MAX_STDOUT:
+            raise ProbeError(f"oversized response to {method}")
+        if end >= 0:
+            line = pending[:end]
+            del pending[: end + 1]
             if not line.strip():
                 continue
             reply = json.loads(line)
@@ -204,8 +198,23 @@ def codex_request(
                 continue
             result = reply.get("result")
             if "error" in reply or not isinstance(result, dict):
-                raise ProbeError(f"codex: {method} failed")
+                error = reply.get("error")
+                details = []
+                if isinstance(error, dict):
+                    if isinstance(error.get("code"), int):
+                        details.append(str(error["code"])[:12])
+                    if isinstance(error.get("message"), str):
+                        details.append(" ".join(error["message"].split())[:150])
+                suffix = f" ({', '.join(details)})" if details else ""
+                raise ProbeError(f"{method} failed{suffix}")
             return result
+        remaining = deadline - time.monotonic()
+        if remaining <= 0 or not select.select([proc.stdout], [], [], remaining)[0]:
+            raise ProbeError(f"timeout waiting for {method}")
+        chunk = os.read(proc.stdout.fileno(), 16384)
+        if not chunk:
+            raise ProbeError(f"closed during {method}")
+        pending.extend(chunk)
 
 
 def probe_codex(env: dict[str, str], cwd: Path) -> dict[str, Any]:
@@ -223,16 +232,17 @@ def probe_codex(env: dict[str, str], cwd: Path) -> dict[str, Any]:
             stderr=subprocess.DEVNULL,
         ) as proc:
             try:
-                codex_request(proc, 1, "initialize", {"clientInfo": {"name": "netrecon", "version": "1"}})
+                pending = bytearray()
+                codex_request(proc, pending, 1, "initialize", {"clientInfo": {"name": "netrecon", "version": "1"}})
                 assert proc.stdin
                 proc.stdin.write(b'{"method":"initialized","params":{}}\n')
-                responses["limits"] = codex_request(proc, 2, "account/rateLimits/read", {})
+                responses["limits"] = codex_request(proc, pending, 2, "account/rateLimits/read", {})
                 # Older servers may lack usage statistics. Keep a successful limits sample.
                 for index, (key, method) in enumerate(
                     (("account", "account/read"), ("usage", "account/usage/read")), 3
                 ):
                     with contextlib.suppress(ProbeError, OSError, ValueError):
-                        responses[key] = codex_request(proc, index, method, {})
+                        responses[key] = codex_request(proc, pending, index, method, {})
             finally:
                 _stop_group(proc)
     except (ProbeError, OSError, ValueError) as exc:

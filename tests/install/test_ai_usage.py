@@ -355,9 +355,10 @@ if [ "$1" = --version ]; then echo codex-cli 1.2.3; exit; fi
 [ "$1" = app-server ] || exit 1
 read -r init
 head -c 200000 /dev/zero >&2
-echo '{"id":1,"result":{}}'
+printf '{"id":1,"result":{}}\\n{"meth'
 read -r ready
 read -r limits
+echo 'od":"notice"}'
 case "$limits" in *account/rateLimits/read*) ;; *) exit 1;; esac
 echo
 echo '{"method":"notice"}'
@@ -383,6 +384,11 @@ read -r done
     ("script", "message"),
     [
         ("exit 1", "closed"),
+        ("head -c 300000 /dev/zero", "oversized response to initialize"),
+        (
+            """echo '{"id":1,"error":{"code":-1,"message":"Sign in"}}'""",
+            "codex app-server: initialize failed (-1, Sign in)",
+        ),
         ("echo invalid", "Expecting value"),
         ('echo \'{"id":1,"error":{}}\'', "initialize failed"),
         ("while true; do echo '{}'; sleep 0.02; done", "timeout"),

@@ -245,8 +245,8 @@ def codex_limits(data: Mapping[str, object]) -> list[Limit]:
                     resets_at = datetime.fromtimestamp(reset, UTC)
             minutes = window.get("windowDurationMins")
             name = slot.title()
-            if isinstance(minutes, int) and minutes > 0:
-                name = {300: "5 hours", 10080: "7 days"}.get(minutes, f"{minutes} minutes")
+            if isinstance(minutes, int) and not isinstance(minutes, bool) and minutes > 0:
+                name = {300: "5 hours", 10080: "7 days"}.get(minutes, f"{minutes} minutes")[:_MAX_TEXT]
             key = f"{bucket_id[:89]}:{slot}"
             limits.setdefault(
                 key, Limit(key, _text(bucket.get("limitName")) or bucket_id[:200], name, percent / 100, resets_at)

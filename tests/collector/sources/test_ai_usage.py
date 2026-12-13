@@ -432,3 +432,8 @@ def test_codex_fallback() -> None:
         )[0].used_fraction
         == 0.05
     )
+
+
+def test_codex_invalid_duration() -> None:
+    window = {"usedPercent": 1, "windowDurationMins": True}
+    assert ai_usage.codex_limits({"rateLimits": {"primary": window}})[0].name == "Primary"
