@@ -30,6 +30,7 @@ from netrecon.collector.sources import fingerbank
 from netrecon.core import cf_access, upgrade
 from netrecon.core import views as core_views
 from netrecon.core.management.commands.ensure_superuser import DEFAULT_USERNAME
+from netrecon.core.models import Jurisdiction, SchoolTerm
 from netrecon.inventory.models import FingerbankState, UpdateCheckState, UpgradeRun
 from screenshot_tests import fake_ai_usage, fake_network
 
@@ -150,6 +151,8 @@ def admin(transactional_db: None) -> User:
 def network(admin: User, host: Path, commit: str, now: datetime) -> fake_network.FakeNetwork:
     """The whole made-up network, so each page shows the same one."""
     network = fake_network.create_network(now)
+    region, _ = Jurisdiction.objects.get_or_create(code="NSW", defaults={"name": "New South Wales"})
+    SchoolTerm.objects.create(jurisdiction=region, year=2026, term=1, start_date="2026-01-27", end_date="2026-04-02")
     fake_network.create_heartbeat(now)
     fake_network.create_events(network, now)
     fake_network.create_cast(network, now)
@@ -273,6 +276,8 @@ def _screenshot(page: Page, name: str) -> None:
     ("path", "name"),
     [
         ("/admin/now/", "now"),
+        ("/admin/core/jurisdiction/", "jurisdictions"),
+        ("/admin/core/schoolterm/", "school-terms"),
         ("/admin/cast/", "cast"),
         ("/admin/ai-usage/", "ai-usage"),
         ("/admin/events/", "events"),
