@@ -173,7 +173,7 @@ include = ["*.py"]
 exclude = ["*/migrations/*"]
 
 [[tool.repoutils.added-strings.strings]]
-regex = '''^(?:[^"'#]|"(?:[^"\\]|\\.)*"|'(?:[^'\\]|\\.)*')*#(?:.*#)?\s*(?i:noqa)\b'''
+regex = '''^(?:[^"'#]|"(?:[^"\\]|\\.)*"|'(?:[^'\\]|\\.)*')*#(?:.*#)?\s*(?i:(?:(?:ruff|flake8):\s*)?noqa)\b'''
 name = "# noqa"
 
 [[tool.repoutils.added-strings.strings]]
@@ -183,3 +183,7 @@ name = "# type: ignore"
 [[tool.repoutils.added-strings.strings]]
 regex = '''^(?:[^"'#]|"(?:[^"\\]|\\.)*"|'(?:[^'\\]|\\.)*')*#(?:.*#)?\s*(?i:pragma:\s*no\s*(?:cover|branch))\b'''
 name = "# pragma: no cover / no branch"
+
+[[tool.repoutils.added-strings.strings]]
+regex = '''^\s*#\s*mypy:\s*(?:[^#]*,\s*)?(?:ignore[-_]errors\s*(?:=\s*(?i:true|yes|1)\s*)?(?:,|$)|disable[-_]error[-_]code\s*=\s*\S)'''
+name = "# mypy: ignore-errors / disable-error-code"
