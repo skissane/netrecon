@@ -1,4 +1,4 @@
-from typing import Any, override
+from typing import TYPE_CHECKING, Any, override
 
 from django.conf import settings
 from django.contrib import admin
@@ -8,6 +8,9 @@ from django.utils.html import format_html
 from django.utils.safestring import SafeString
 
 from netrecon.core import cf_access, version
+
+if TYPE_CHECKING:
+    from django.utils.functional import _StrOrPromise
 
 # Git's default abbreviated object name length, also what GitHub displays.
 _SHORT_COMMIT_ID_LENGTH = 7
@@ -45,8 +48,8 @@ class NetreconAdminSite(admin.AdminSite):
     depends on whether the visitor is logged in, so it's built per request rather
     than set once on the shared site object."""
 
-    site_title = SITE_NAME
-    index_title = "Network"
+    site_title: _StrOrPromise = SITE_NAME
+    index_title: _StrOrPromise = "Network"
 
     @override
     def each_context(self, request: HttpRequest) -> dict[str, Any]:

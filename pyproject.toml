@@ -300,7 +300,7 @@ exclude = ["*/migrations/*.py"]
 per-file-target-version = { "install/*.py" = "py312" }
 
 [tool.ruff.lint]
-select = ["E", "F", "W", "I", "UP", "TID252", "PLC0415", "RUF100", "TC005"]
+select = ["E", "F", "W", "I", "UP", "TID252", "PLC0415", "PGH004", "RUF100", "RUF102", "TC005"]
 ignore = []
 
 [tool.ruff.lint.flake8-tidy-imports]
@@ -333,6 +333,10 @@ parallel = true
 exclude_also = ['if __name__ == "__main__":']
 show_missing = true
 skip_covered = false
+skip_empty = true
+
+[tool.coverage.xml]
+output = "coverage.xml"
 
 [tool.uv]
 # Older uv writes uv.lock in an older format; keep CI's and the Dockerfile's pin
@@ -354,11 +358,13 @@ mypy_path = "src"
 explicit_package_bases = true
 warn_unreachable = true
 disallow_any_unimported = true
+disallow_any_decorated = true
 enable_error_code = [
     "deprecated",
     "exhaustive-match",
     "explicit-override",
     "ignore-without-code",
+    "mutable-override",
     "possibly-undefined",
     "redundant-expr",
     "redundant-self",
@@ -374,6 +380,18 @@ ignore_errors = true
 [[tool.mypy.overrides]]
 module = ["gunicorn.*"]
 ignore_missing_imports = true
+
+# Django treats ModelAdmin and Meta attributes as declarative options.
+# Their concrete defaults narrow the unions accepted by django-stubs.
+[[tool.mypy.overrides]]
+module = ["netrecon.inventory.admin", "netrecon.inventory.models"]
+disable_error_code = ["mutable-override"]
+
+# pytest marks on tests with Any-valued payloads and a contextmanager
+# yielding JSON records retain Any in the decorated signatures.
+[[tool.mypy.overrides]]
+module = ["tests.core.test_cf_access", "tests.install.test_check", "tests.collector.sources.test_fingerbank"]
+disallow_any_decorated = false
 
 [tool.django-stubs]
 django_settings_module = "netrecon.settings"
