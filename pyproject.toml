@@ -242,10 +242,19 @@ color = "ffffff"
 description = "This will not be worked on"
 
 [tool.repoutils.repo-settings]
+issues = true
+projects = true
+wiki = true
+discussions = false
+pull-requests = true
+pull-request-creation = "collaborators"
 merge-commit = { allow = false }
+squash-merge = { allow = true, title = "pr-title", message = "blank" }
 rebase-merge = { allow = false }
-squash-merge = { allow = true }
+allow-auto-merge = true
+allow-update-branch = true
 delete-branch-on-merge = true
+require-web-commit-signoff = false
 
 [tool.repoutils.actions-settings]
 default-token-permissions = "read"
@@ -275,6 +284,8 @@ allowed-merge-methods = ["squash"]
 required-approving-review-count = 0
 
 [tool.repoutils.rulesets.main.rules.required-status-checks]
+# Require branches to be up to date, so checks ran against what the PR merges into.
+strict-required-status-checks-policy = true
 required-status-checks = [{ context = "test", app = "github-actions" }]
 
 [tool.repoutils.justfile]
@@ -391,7 +402,7 @@ disable_error_code = ["mutable-override"]
 # pytest marks on tests with Any-valued payloads and a contextmanager
 # yielding JSON records retain Any in the decorated signatures.
 [[tool.mypy.overrides]]
-module = ["tests.core.test_cf_access", "tests.install.test_check", "tests.collector.sources.test_fingerbank"]
+module = ["tests.test_added_strings", "tests.core.test_cf_access", "tests.install.test_check", "tests.collector.sources.test_fingerbank"]
 disallow_any_decorated = false
 
 [tool.django-stubs]
@@ -440,6 +451,12 @@ message = "Add a test for the missing path or explain why it cannot run. Use no 
 regex = '''^\s*#\s*mypy:\s*(?:[^#]*,\s*)?(?:ignore[-_]errors\s*(?:=\s*(?i:true|yes|1)\s*)?(?:,|$)|disable[-_]error[-_]code\s*=\s*\S)'''
 name = "# mypy: ignore-errors / disable-error-code"
 message = "Avoid silencing a whole module. Prefer a targeted fix or a line-specific ignore with an error code."
+
+# Formatted code puts it on a line of its own.
+[[tool.repoutils.added-strings.strings]]
+regex = '^\s*if (typing\.)?TYPE_CHECKING\b'
+name = "if TYPE_CHECKING:"
+message = "Import at runtime unless that causes an import cycle or a measurable cost."
 
 [tool.repoutils.workflows]
 # Read-only maintenance replaces push, merge and comment workflows.
