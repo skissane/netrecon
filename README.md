@@ -117,6 +117,19 @@ Run the setup command again on existing machines to install the updated script b
 
 `python3 install/ai_usage_setup.py --check` checks that machine's side, running each tool once, and the **Health** page shows each target's last poll and when its login expires.
 
+## School terms
+
+Download a full-year NSW Education calendar and import the local file with `uv run python manage.py import_school_terms 2027_Calendar.ics`.
+The command reads the numbered term weeks and updates all four terms together, so you can import a revised file again.
+The migration creates NSW, the default jurisdiction.
+You can manage terms and Australian jurisdictions in Django admin and select a jurisdiction with `--jurisdiction NSW`.
+The importer expects the NSW event format regardless of jurisdiction.
+
+Call `netrecon.core.school_days.is_school_day(day)` with a local date.
+Weekends and public holidays always return `False`.
+Other weekdays count as school days from the first through the last date of each term, including staff development days.
+If the jurisdiction has no terms for that year, weekdays outside public holidays return `True` unless you pass `default=False` or `default=None`.
+
 ## Development
 
 You need [uv](https://docs.astral.sh/uv/) and [just](https://just.systems/); Docker for the image recipes.

@@ -11,6 +11,8 @@ dependencies = [
     "django>=6.1.3",
     "django-stubs-ext>=6.1.2",
     "gunicorn>=27.0.1",
+    "holidays>=0.110",
+    "icalendar>=7.3.3",
     "paramiko>=5.1.0",
     "pychromecast>=14.1.1",
     "pyjwt>=2.15.1",
@@ -402,7 +404,7 @@ ignore_missing_imports = true
 # Django treats ModelAdmin and Meta attributes as declarative options.
 # Their concrete defaults narrow the unions accepted by django-stubs.
 [[tool.mypy.overrides]]
-module = ["netrecon.inventory.admin", "netrecon.inventory.models"]
+module = ["netrecon.core.admin", "netrecon.core.models", "netrecon.inventory.admin", "netrecon.inventory.models"]
 disable_error_code = ["mutable-override"]
 
 # pytest marks on tests with Any-valued payloads and a contextmanager
