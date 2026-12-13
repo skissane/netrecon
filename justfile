@@ -58,6 +58,14 @@ pins-fix:
 check-justfile:
     {{ repoutils }} check-justfile --just {{ quote(just_executable()) }} --justfile {{ quote(justfile()) }}
 
+# Check workflows against the configured repoutils standard
+check-workflows:
+    {{ repoutils }} check-workflows
+
+# Check that every checkout sets persist-credentials explicitly
+check-checkout-credentials:
+    {{ repoutils }} check-checkout-credentials
+
 # Lint Python code with ruff
 lint:
     uv run --group dev repoutils ruff-check .
@@ -165,7 +173,7 @@ just-fmt-check:
     {{ quote(just_executable()) }} --justfile {{ quote(justfile()) }} --fmt --check
 
 # Run every check (no fixes, no tests)
-check: whitespace-check sentence-per-line-check links-check doubled-spaces-check lock-platforms-check check-pins actions-lock-check check-justfile lint fmt-check mypy templates-lint templates-fmt-check just-fmt-check
+check: whitespace-check sentence-per-line-check links-check doubled-spaces-check lock-platforms-check check-pins actions-lock-check check-justfile check-workflows check-checkout-credentials lint fmt-check mypy templates-lint templates-fmt-check just-fmt-check
 
 # Autofix lint issues and reformat code, templates and the justfile
 fix: doubled-spaces-fix pins-fix actions-lock lint-fix fmt templates-fmt just-fmt

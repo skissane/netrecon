@@ -67,9 +67,9 @@ omit = [
     "pyright", "requirements-check", "requirements-fix",
     # No mechanical reformat to ignore. See AGENTS.md for the prose assessment.
     "blame-ignore-revs-check", "prose-check",
-    # Workflow policy belongs to the next migration phase.
-    "lint-workflows", "check-checkout-credentials", "secrets-workflows-check", "variables-workflows-check",
-    "check-workflows", "check-dependabot",
+    # Additional workflow checks require external tools or repository metadata.
+    "lint-workflows", "secrets-workflows-check", "variables-workflows-check",
+    "check-dependabot",
     # No build hooks, secret export or repository administration in local checks.
     "check-build-hooks", "secrets-export-test", "github-settings-check", "github-settings-ensure",
     "inspect-secrets", "export-secrets",
@@ -187,3 +187,20 @@ name = "# pragma: no cover / no branch"
 [[tool.repoutils.added-strings.strings]]
 regex = '''^\s*#\s*mypy:\s*(?:[^#]*,\s*)?(?:ignore[-_]errors\s*(?:=\s*(?i:true|yes|1)\s*)?(?:,|$)|disable[-_]error[-_]code\s*=\s*\S)'''
 name = "# mypy: ignore-errors / disable-error-code"
+
+[tool.repoutils.workflows]
+# Read-only maintenance replaces push, merge and comment workflows.
+# No AI integrations or secret exports.
+omit = [
+    "fix.yml", "fix-push.yml", "autofix-comment.yml", "claude.yml", "claude-code-review.yml",
+    "bump-uv.yml", "dependabot-merge.yml", "inspect-secrets.yml", "export-secrets.yml",
+]
+# CI combines build and coverage in test, runs reports as a matrix and
+# invokes posting commands directly. Corrections run separately.
+omit-jobs."ci.yml" = [
+    "build", "coverage", "long-files", "added-strings", "secrets-export", "dependabot-fix", "dependabot-push",
+]
+omit-actions."ci.yml" = [
+    "export-secrets-test", "push-bundle", "post-patch-coverage", "post-coverage-status",
+    "long-files", "added-strings", "dependabot-fix",
+]

@@ -1,0 +1,84 @@
+name: Maintenance patches
+
+on:
+  schedule:
+    - cron: '17 6 * * 2'
+  workflow_dispatch:
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  tools:
+    if: github.event_name != 'pull_request' && github.ref == 'refs/heads/master'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7.0.1
+        with:
+          persist-credentials: false
+      - uses: sjktools/repoutils/.github/actions/setup-uv-just@v0.6.3
+        with:
+          uv-version: "0.13.5"
+          just-version: "1.58.0"
+          enable-cache: false
+      - name: Select stable releases at least a week old
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          for repo in astral-sh/uv casey/just; do
+            gh api "repos/$repo/releases?per_page=100" |
+              jq -er '[.[] | select(.draft or .prerelease | not)
+                | select((.published_at | fromdateiso8601) <= now - 604800)
+                | .tag_name | select(test("^[0-9]+\\.[0-9]+\\.[0-9]+$"))]
+                | max_by(split(".") | map(tonumber))' > "$RUNNER_TEMP/${repo##*/}.version"
+          done
+      - name: Update matching pins
+        run: |
+          bash .github/update-tools.sh "$(cat "$RUNNER_TEMP/uv.version")" "$(cat "$RUNNER_TEMP/just.version")"
+          git diff --exit-code -- . ':(exclude)Dockerfile' ':(exclude)justfile' ':(exclude)pyproject.toml' ':(exclude)uv.lock' ':(exclude).github/workflows/*.yml'
+          git diff > maintenance.patch
+      - uses: actions/upload-artifact@v7.0.2
+        with:
+          name: tools-${{ github.sha }}
+          path: maintenance.patch
+          retention-days: 7
+
+  corrections:
+    if: >-
+      github.event_name == 'pull_request' &&
+      github.event.pull_request.head.repo.full_name == github.repository &&
+      github.event.pull_request.user.login == 'dependabot[bot]' &&
+      github.actor == 'dependabot[bot]' && github.triggering_actor == 'dependabot[bot]'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7.0.1
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: sjktools/repoutils/.github/actions/setup-uv-just@v0.6.3
+        with:
+          uv-version: "0.13.5"
+          just-version: "1.58.0"
+          enable-cache: false
+      - uses: sjktools/repoutils/.github/actions/install-gh-actions-lock@v0.6.3
+      - name: Reproduce locked versions and format
+        env:
+          BASE: ${{ github.event.pull_request.base.sha }}
+        run: |
+          uv run --frozen --only-group repoutils repoutils dependabot-relock "$BASE"
+          just fmt templates-fmt just-fmt
+          git diff --exit-code -- . ':(exclude)uv.lock' ':(exclude)*.py' ':(exclude)*.html' ':(exclude)justfile'
+      - name: Refresh action references
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          just actions-lock
+          git diff --exit-code -- .github ':(exclude).github/workflows/actions.lock'
+          git diff -- uv.lock '*.py' '*.html' justfile .github/workflows/actions.lock > maintenance.patch
+      - uses: actions/upload-artifact@v7.0.2
+        with:
+          name: corrections-${{ github.event.pull_request.head.sha }}
+          path: maintenance.patch
+          retention-days: 7
