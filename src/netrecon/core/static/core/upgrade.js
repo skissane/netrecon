@@ -182,7 +182,9 @@
       if (!el || terminalFailed) {
         return;
       }
-      var hostState = el.dataset.hostState || "";
+      // The server's state, not the host's: while a new request waits for the
+      // host, status.json still says "ok" from the previous run.
+      var state = el.dataset.state || "";
       var targetSha = (el.dataset.targetSha || "").trim().toLowerCase();
       var active = el.dataset.active === "1";
 
@@ -190,7 +192,7 @@
         watched = true;
       }
 
-      if (hostState === "ok" && watched) {
+      if (state === "ok" && watched) {
         fetchHealthz().then(function (res) {
           if (terminalFailed) {
             return;
