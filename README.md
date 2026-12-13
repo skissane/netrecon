@@ -112,7 +112,7 @@ For Codex, the script queries the signed-in `codex app-server` for account detai
 Run the setup command again on existing machines to install the updated script before adding a Codex target.
 
 1. Let the SSH source see the machine's host key, as for ActivityWatch.
-2. As the user signed in to the tools, from a checkout of this repository on that machine, run the command the **Settings** page shows under **SSH client key** for AI usage; on netrecon's own host, add `--docker-network netrecon_default` (which needs the `docker` group).
+2. As the user signed in to the tools, from a checkout of this repository on that machine, run `python3 install/ai_usage_setup.py` on netrecon's own host (which needs the `docker` group), or the full command the **Settings** page shows under **SSH client key** on other machines.
 3. Add an **AI usage target** in the admin for each tool, with the device and OS user.
 
 `python3 install/ai_usage_setup.py --check` checks that machine's side, running each tool once, and the **Health** page shows each target's last poll and when its login expires.
