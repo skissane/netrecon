@@ -209,10 +209,12 @@ fix: requirements-fix doubled-spaces-fix pins-fix actions-lock lint-fix fmt temp
 ci: lock-check sync check patch-coverage compose-check docker-build docker-smoke
 
 # Report GitHub settings drift without making changes
-github-settings-check:
-    {{ repoutils }} github-settings check
+[positional-arguments]
+github-settings-check *args:
+    {{ repoutils }} github-settings check "$@"
 
 # Apply reviewed settings manually from a trusted checkout
 [confirm]
-github-settings-ensure:
-    {{ repoutils }} github-settings ensure
+[positional-arguments]
+github-settings-ensure *args:
+    {{ repoutils }} github-settings ensure "$@"

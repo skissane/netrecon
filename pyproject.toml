@@ -112,7 +112,7 @@ omit = [
     # Additional workflow checks require external tools or repository metadata.
     "secrets-workflows-check", "variables-workflows-check",
     "check-dependabot",
-    # No build hooks, secret export in local checks.
+    # No build hooks or secret export in local checks.
     "check-build-hooks", "secrets-export-test",
     "inspect-secrets", "export-secrets",
 ]
