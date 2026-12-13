@@ -1,4 +1,4 @@
-"""Source: Claude Code and Antigravity usage limits, CLI versions and logins, over SSH.
+"""Source: Claude Code, Codex and Antigravity usage limits, CLI versions and logins, over SSH.
 
 Each run opens one SSH connection per ``AiUsageTarget`` as the target's OS user,
 whose ``authorized_keys`` makes ``netrecon-ai-usage`` (``install/ai_usage.py``) the
@@ -13,6 +13,7 @@ Three layers are kept apart:
 - Storing: ``store`` writes one ``AiUsageSample`` with its ``AiUsageLimit`` rows.
 """
 
+import contextlib
 import dataclasses
 import ipaddress
 import json
@@ -79,6 +80,7 @@ class Probe:
     error: str | None
     # From the script's credential write-back (Claude only).
     credentials: Mapping[str, bool] | None = None
+    lifetime_tokens: int | None = None
 
 
 # --- Parsing -------------------------------------------------------------------
@@ -91,7 +93,10 @@ def _text(value: object, limit: int = _MAX_TEXT) -> str:
 def _number(value: object) -> float | None:
     if isinstance(value, bool) or not isinstance(value, int | float):
         return None
-    return float(value)
+    try:
+        return float(value)
+    except OverflowError:
+        return None
 
 
 def parse_time(value: object) -> datetime | None:
@@ -220,6 +225,35 @@ def agy_limits(usage: Mapping[str, object]) -> list[Limit]:
     return sorted(limits, key=lambda limit: limit.key)
 
 
+def codex_limits(data: Mapping[str, object]) -> list[Limit]:
+    """Prefer named buckets, filling missing windows from the legacy rateLimits object."""
+    buckets = dict(_dict(data.get("rateLimitsByLimitId")))
+    default = _dict(data.get("rateLimits"))
+    default_id = _text(default.get("limitId")) or "codex"
+    limits: dict[str, Limit] = {}
+    for bucket_id, raw in [*buckets.items(), (default_id, default)]:
+        bucket = _dict(raw)
+        for slot in ("primary", "secondary"):
+            window = _dict(bucket.get(slot))
+            percent = _number(window.get("usedPercent"))
+            if percent is None or not 0 <= percent < float("inf"):
+                continue
+            reset = _number(window.get("resetsAt"))
+            resets_at = None
+            if reset is not None and reset > 0:
+                with contextlib.suppress(ValueError, OverflowError, OSError):
+                    resets_at = datetime.fromtimestamp(reset, UTC)
+            minutes = window.get("windowDurationMins")
+            name = slot.title()
+            if isinstance(minutes, int) and not isinstance(minutes, bool) and minutes > 0:
+                name = {300: "5 hours", 10080: "7 days"}.get(minutes, f"{minutes} minutes")[:_MAX_TEXT]
+            key = f"{bucket_id[:89]}:{slot}"
+            limits.setdefault(
+                key, Limit(key, _text(bucket.get("limitName")) or bucket_id[:200], name, percent / 100, resets_at)
+            )
+    return list(limits.values())
+
+
 def _credentials(value: object) -> Mapping[str, bool] | None:
     if not isinstance(value, dict):
         return None
@@ -240,12 +274,26 @@ def parse_output(text: str, tool: str) -> Probe:
         raise ValueError(f"tool {raw.get('tool')!r}, expected {tool!r}")
     commands = _commands(raw)
     version = parse_version(_stdout(_find(commands, "--version")))
+    lifetime_tokens = None
     if tool == AiUsageTarget.Tool.CLAUDE:
         responses = _dict(raw.get("responses"))
         identity = claude_identity(
             _json_object(_stdout(_find(commands, "auth", "status"))), _dict(responses.get("profile"))
         )
         limits = claude_limits(_dict(responses.get("usage")))
+    elif tool == AiUsageTarget.Tool.CODEX:
+        responses = _dict(raw.get("responses"))
+        account = _dict(_dict(responses.get("account")).get("account"))
+        rates = _dict(responses.get("limits"))
+        identity = Identity(
+            email=_text(account.get("email"), 254),
+            org_name=_text(account.get("workspaceName")),
+            plan=_text(account.get("planType"), 100) or _text(_dict(rates.get("rateLimits")).get("planType"), 100),
+        )
+        limits = codex_limits(rates)
+        tokens = _dict(_dict(responses.get("usage")).get("summary")).get("lifetimeTokens")
+        if isinstance(tokens, int) and not isinstance(tokens, bool) and 0 <= tokens < 2**63:
+            lifetime_tokens = tokens
     else:
         identity = Identity()
         usage = _json_object(_stdout(_find(commands, "--output-format", "json", "-p", "/usage")))
@@ -262,6 +310,7 @@ def parse_output(text: str, tool: str) -> Probe:
         limits=limits,
         error=error_text,
         credentials=_credentials(raw.get("credentials")),
+        lifetime_tokens=lifetime_tokens,
     )
 
 
@@ -333,6 +382,7 @@ def store(target: AiUsageTarget, probe: Probe, now: datetime) -> AiUsageSample:
         target=target,
         taken_at=now,
         cli_version=probe.cli_version,
+        lifetime_tokens=probe.lifetime_tokens,
         email=probe.identity.email,
         org_id=probe.identity.org_id,
         org_name=probe.identity.org_name,

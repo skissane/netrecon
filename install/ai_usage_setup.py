@@ -1,14 +1,14 @@
 #!/usr/bin/env python3
 """Set a machine up for netrecon's ``ai_usage`` source (``sources/ai_usage.py``).
 
-Run it, not as root, as the user who is signed in to Claude Code or Antigravity,
+Run it, not as root, as the user who is signed in to Claude Code, Codex or Antigravity,
 from a checkout of netrecon: ``python3 install/ai_usage_setup.py --key KEY --from ADDRS``,
 with the key and addresses from netrecon's Settings page (on netrecon's own host,
 add ``--docker-network netrecon_default``: the collector reaches the host over that
 bridge, and inspecting it needs the ``docker`` group). It:
 
 - installs ``ai_usage.py`` (beside this script) as ``~/.local/bin/netrecon-ai-usage``;
-- finds ``claude``, ``agy`` and ``uvx`` on the user's ``PATH``, and records their
+- finds ``claude``, ``agy``, ``codex`` and ``uvx`` on the user's ``PATH``, and records their
   directories in the forced command, since sshd's ``PATH`` lacks them;
 - adds one line to ``~/.ssh/authorized_keys`` that lets netrecon's key, from the
   collector's addresses, run that script and nothing else
@@ -37,7 +37,7 @@ from pathlib import Path
 
 SCRIPT_NAME = "netrecon-ai-usage"
 SOURCE_FILE = "ai_usage.py"
-TOOLS = ("claude", "agy")
+TOOLS = ("claude", "agy", "codex")
 HELPERS = ("uvx",)
 KEY_RE = re.compile(r"^(ssh-ed25519|ecdsa-sha2-nistp(?:256|384|521)|ssh-rsa) ([A-Za-z0-9+/]+={0,2})(?: (\S+))?$")
 SAFE_DIR = re.compile(r"^/[A-Za-z0-9._/+-]*$")
@@ -276,7 +276,7 @@ def setup(args: argparse.Namespace, system: System, paths: Paths) -> None:
     if "claude" in found and "claude" not in tools:
         system.say("claude: uvx not found; skipped")
     if not tools:
-        raise SetupError("no claude or agy on PATH")
+        raise SetupError("no claude, codex or agy on PATH")
     try:
         source = paths.source.read_bytes()
     except OSError as error:
@@ -328,7 +328,7 @@ def check(args: argparse.Namespace, system: System, paths: Paths) -> None:
     command = shlex.split(line.command) if line and line.command else [str(paths.script)]
     tools = usable_tools(find_tools(system))
     if not tools:
-        results.append(CheckResult("tools", FAILED, "no claude or agy on PATH"))
+        results.append(CheckResult("tools", FAILED, "no claude, codex or agy on PATH"))
     for tool in tools:
         worked, detail = probe_summary(system.output([*command, tool], timeout=CHECK_TIMEOUT))
         results.append(CheckResult(tool, OK if worked else FAILED, detail))

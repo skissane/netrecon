@@ -531,3 +531,21 @@ def test_ai_usage_page_disabled_unnamed_expired_login_and_missing_device_filter(
     assert missing.status_code == 200
     assert "Device 999999" in missing.content.decode()
     assert "No AI usage targets for this device." in missing.content.decode()
+
+
+@pytest.mark.parametrize(
+    ("tokens", "label"), [(None, None), (0, "0 lifetime tokens"), (1147087, "1,147,087 lifetime tokens")]
+)
+def test_codex_tokens(admin_client: Client, tokens: int | None, label: str | None) -> None:
+    now = timezone.now()
+    iface = make_interface("02:00:5e:00:00:92", first_seen=now, last_seen=now)
+    target = make_ai_usage_target(iface.device, tool=AiUsageTarget.Tool.CODEX)
+    sample = make_ai_usage_sample(target, taken_at=now)
+    sample.lifetime_tokens = tokens
+    sample.save()
+    page = admin_client.get("/admin/ai-usage/").content.decode()
+    assert "Codex" in page
+    if label is None:
+        assert "lifetime tokens" not in page
+    else:
+        assert label in page

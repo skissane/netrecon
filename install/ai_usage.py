@@ -6,6 +6,7 @@ makes it the forced command of netrecon's key in the user's ``authorized_keys``,
 so the collector can run it and nothing else. The tool comes from the SSH
 command line (``SSH_ORIGINAL_COMMAND``) or the first argument, and must be one of:
 
+- ``codex``: ``codex --version`` and the local ``codex app-server`` JSON-RPC interface.
 - ``agy``: ``agy --version`` and ``agy --output-format json -p /usage``.
 - ``claude``: ``claude --version``, ``claude auth status`` and ``claude -p /usage``
   through a local ``mitmdump``, which keeps the bodies of the official client's own
@@ -27,6 +28,7 @@ import dataclasses
 import fcntl
 import json
 import os
+import select
 import shlex
 import signal
 import socket
@@ -38,9 +40,10 @@ from collections.abc import Callable, Iterator, Sequence
 from pathlib import Path
 from typing import Any
 
-TOOLS = ("agy", "claude")
+TOOLS = ("agy", "claude", "codex")
 MITMPROXY = "mitmproxy==12.3.1"
 COMMAND_TIMEOUT = 90.0
+CODEX_TIMEOUT = 10.0
 PROXY_START_TIMEOUT = 120.0
 MAX_STDOUT = 256 * 1024
 MAX_STDERR = 2000
@@ -167,6 +170,84 @@ def _failure(entry: dict[str, Any]) -> str:
     if entry["returncode"] is None:
         return f"{name}: {entry['stderr']}"
     return f"{name}: exit {entry['returncode']}"
+
+
+# --- codex ---------------------------------------------------------------------------
+
+
+def codex_request(
+    proc: subprocess.Popen[bytes], pending: bytearray, request_id: int, method: str, params: dict[str, Any]
+) -> dict[str, Any]:
+    assert proc.stdin and proc.stdout
+    message = {"id": request_id, "method": method, "params": params}
+    proc.stdin.write(json.dumps(message).encode() + b"\n")
+    proc.stdin.flush()
+    deadline = time.monotonic() + CODEX_TIMEOUT
+    while True:
+        # A response can share a read with the start of the next notification.
+        end = pending.find(b"\n")
+        if (end if end >= 0 else len(pending)) > MAX_STDOUT:
+            raise ProbeError(f"oversized response to {method}")
+        if end >= 0:
+            line = pending[:end]
+            del pending[: end + 1]
+            if not line.strip():
+                continue
+            reply = json.loads(line)
+            if not isinstance(reply, dict) or reply.get("id") != request_id:
+                continue
+            result = reply.get("result")
+            if "error" in reply or not isinstance(result, dict):
+                error = reply.get("error")
+                details = []
+                if isinstance(error, dict):
+                    if isinstance(error.get("code"), int):
+                        details.append(str(error["code"])[:12])
+                    if isinstance(error.get("message"), str):
+                        details.append(" ".join(error["message"].split())[:150])
+                suffix = f" ({', '.join(details)})" if details else ""
+                raise ProbeError(f"{method} failed{suffix}")
+            return result
+        remaining = deadline - time.monotonic()
+        if remaining <= 0 or not select.select([proc.stdout], [], [], remaining)[0]:
+            raise ProbeError(f"timeout waiting for {method}")
+        chunk = os.read(proc.stdout.fileno(), 16384)
+        if not chunk:
+            raise ProbeError(f"closed during {method}")
+        pending.extend(chunk)
+
+
+def probe_codex(env: dict[str, str], cwd: Path) -> dict[str, Any]:
+    version = run_command(["codex", "--version"], env, cwd, timeout=CODEX_TIMEOUT)
+    responses: dict[str, Any] = {}
+    report = {"tool": "codex", "commands": [version], "responses": responses, "error": None}
+    try:
+        with subprocess.Popen(
+            ["codex", "app-server"],
+            cwd=cwd,
+            env=env,
+            start_new_session=True,
+            stdin=subprocess.PIPE,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.DEVNULL,
+        ) as proc:
+            try:
+                pending = bytearray()
+                codex_request(proc, pending, 1, "initialize", {"clientInfo": {"name": "netrecon", "version": "1"}})
+                assert proc.stdin
+                proc.stdin.write(b'{"method":"initialized","params":{}}\n')
+                responses["limits"] = codex_request(proc, pending, 2, "account/rateLimits/read", {})
+                # Older servers may lack usage statistics. Keep a successful limits sample.
+                for index, (key, method) in enumerate(
+                    (("account", "account/read"), ("usage", "account/usage/read")), 3
+                ):
+                    with contextlib.suppress(ProbeError, OSError, ValueError):
+                        responses[key] = codex_request(proc, pending, index, method, {})
+            finally:
+                _stop_group(proc)
+    except (ProbeError, OSError, ValueError) as exc:
+        report["error"] = f"codex app-server: {exc}"
+    return report
 
 
 # --- claude --------------------------------------------------------------------------
@@ -417,6 +498,8 @@ def probe(tool: str, extra_path: Sequence[str], home: Path | None = None) -> dic
     env.pop("SSH_ORIGINAL_COMMAND", None)
     with locked(state_dir(home) / "lock"), tempfile.TemporaryDirectory(prefix="netrecon-ai-usage.") as temp:
         work = Path(temp)
+        if tool == "codex":
+            return probe_codex(env, work)
         if tool == "agy":
             return probe_agy(env, work)
         return probe_claude(env, home, work)
