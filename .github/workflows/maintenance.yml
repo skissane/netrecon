@@ -74,7 +74,7 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          gh actions-lock
+          just actions-lock
           git diff --exit-code -- .github ':(exclude).github/workflows/actions.lock'
           git diff -- uv.lock '*.py' '*.html' justfile .github/workflows/actions.lock > maintenance.patch
       - uses: actions/upload-artifact@v7.0.2

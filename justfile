@@ -58,9 +58,11 @@ pins-fix:
 check-justfile:
     {{ repoutils }} check-justfile --just {{ quote(just_executable()) }} --justfile {{ quote(justfile()) }}
 
+# Check workflows against the configured repoutils standard
 check-workflows:
     {{ repoutils }} check-workflows
 
+# Check that every checkout sets persist-credentials explicitly
 check-checkout-credentials:
     {{ repoutils }} check-checkout-credentials
 
