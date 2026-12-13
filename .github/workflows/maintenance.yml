@@ -42,7 +42,7 @@ jobs:
       - name: Update matching pins
         run: |
           bash .github/update-tools.sh "$(cat "$RUNNER_TEMP/uv.version")" "$(cat "$RUNNER_TEMP/just.version")"
-          git diff --exit-code -- . ':(exclude)Dockerfile' ':(exclude)justfile' ':(exclude)pyproject.toml' ':(exclude)pyproject.toml' ':(exclude)uv.lock' ':(exclude).github/workflows/*.yml'
+          git diff --exit-code -- . ':(exclude)Dockerfile' ':(exclude)justfile' ':(exclude)pyproject.toml' ':(exclude)uv.lock' ':(exclude).github/workflows/*.yml'
           git diff > maintenance.patch
       - uses: actions/upload-artifact@v7.0.2
         with:
