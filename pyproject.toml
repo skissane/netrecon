@@ -63,6 +63,13 @@ supported = ["any", "linux:x86_64", "linux:aarch64", "macosx"]
 # uv retains these wheels even with the environment markers below.
 tolerated = ["ios", "pyemscripten"]
 
+# GitHub supplies GITHUB_TOKEN automatically.
+[tool.repoutils.secrets]
+actions = []
+
+[tool.repoutils.variables]
+actions = []
+
 [tool.repoutils.repo-settings]
 merge-commit = { allow = false }
 rebase-merge = { allow = false }
@@ -109,8 +116,7 @@ omit = [
     "pyright",
     # No mechanical reformat to ignore.
     "blame-ignore-revs-check",
-    # Additional workflow checks require external tools or repository metadata.
-    "secrets-workflows-check", "variables-workflows-check",
+    # Defer check-dependabot until we agree on standard labels.
     "check-dependabot",
     # No build hooks or secret export in local checks.
     "check-build-hooks", "secrets-export-test",
