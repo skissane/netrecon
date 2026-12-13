@@ -8,15 +8,19 @@ license-files = ["LICENSE"]
 requires-python = "~=3.14.9"
 dependencies = [
     "cryptography>=51.0.1",
-    "django>=6.1.2",
+    "django>=6.1.3",
     "django-stubs-ext>=6.1.2",
-    "gunicorn>=26.2.0",
+    "gunicorn>=27.0.1",
     "paramiko>=5.1.0",
     "pychromecast>=14.1.1",
-    "pyjwt>=2.10.0",
+    "pyjwt>=2.15.1",
     "whitenoise>=6.12.0",
     "zeroconf>=0.154.0",
 ]
+
+[project.urls]
+Repository = "https://github.com/skissane/netrecon"
+Issues = "https://github.com/skissane/netrecon/issues"
 
 [build-system]
 requires = ["hatchling"]
@@ -29,15 +33,16 @@ packages = ["src/netrecon"]
 repoutils = ["repoutils>=0.6.3"]
 dev = [
     { include-group = "repoutils" },
-    "coverage>=7.17.0",
-    "diff-cover>=11.0.5",
+    "coverage>=7.17.5",
+    "diff-cover>=12.0.0",
     "django-stubs[compatible-mypy]>=6.1.2",
-    "djlint>=1.49.2",
+    "djlint>=1.54.2",
+    "jactionlint>=2.7.1",
     "pytest>=9.2.0",
     "pytest-cov>=7.1.0",
     "pytest-django>=4.14.0",
     "pytest-xdist>=3.8.0",
-    "ruff>=0.17.3",
+    "ruff>=0.17.6",
     "types-paramiko>=5.1.0.20261125",
 ]
 
@@ -63,12 +68,12 @@ omit = [
     # Posting jobs use the trusted base directly, including before this justfile lands.
     "patch-coverage-post", "coverage-status-post",
     "long-files", "added-strings",
-    # Strict mypy is the type checker. Dependencies live in uv.lock.
-    "pyright", "requirements-check", "requirements-fix",
+    # Strict mypy is the type checker.
+    "pyright",
     # No mechanical reformat to ignore. See AGENTS.md for the prose assessment.
     "blame-ignore-revs-check", "prose-check",
     # Additional workflow checks require external tools or repository metadata.
-    "lint-workflows", "secrets-workflows-check", "variables-workflows-check",
+    "secrets-workflows-check", "variables-workflows-check",
     "check-dependabot",
     # No build hooks, secret export or repository administration in local checks.
     "check-build-hooks", "secrets-export-test", "github-settings-check", "github-settings-ensure",

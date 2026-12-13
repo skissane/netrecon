@@ -9,7 +9,7 @@ Neither pushes, merges, comments, publishes or needs a deployment environment.
   It checks the latest 100 releases of uv and just, skips prereleases and releases younger than seven days, and only raises versions.
   Review the Dockerfile, project minimum, lock, justfile and workflow pins together.
 * **corrections** runs on same-repository Dependabot PRs authored and triggered by the bot.
-  It reproduces the bot's package versions from the merge base, formats Python, templates and the justfile, and refreshes actions.lock.
+  It reproduces the bot's package versions from the merge base, aligns direct dependency minimums, formats Python, templates and the justfile, and refreshes actions.lock.
   A different package selection fails the job for manual review.
   A Docker uv change may still need the matching tools patch.
 

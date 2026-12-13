@@ -6,6 +6,10 @@ on:
   workflow_dispatch:
   pull_request:
 
+concurrency:
+  group: maintenance-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+
 permissions:
   contents: read
 
@@ -13,6 +17,7 @@ jobs:
   tools:
     if: github.event_name != 'pull_request' && github.ref == 'refs/heads/master'
     runs-on: ubuntu-latest
+    timeout-minutes: 15
     steps:
       - uses: actions/checkout@v7.0.1
         with:
@@ -23,6 +28,7 @@ jobs:
           just-version: "1.58.0"
           enable-cache: false
       - name: Select stable releases at least a week old
+        shell: bash
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
@@ -36,7 +42,7 @@ jobs:
       - name: Update matching pins
         run: |
           bash .github/update-tools.sh "$(cat "$RUNNER_TEMP/uv.version")" "$(cat "$RUNNER_TEMP/just.version")"
-          git diff --exit-code -- . ':(exclude)Dockerfile' ':(exclude)justfile' ':(exclude)pyproject.toml' ':(exclude)uv.lock' ':(exclude).github/workflows/*.yml'
+          git diff --exit-code -- . ':(exclude)Dockerfile' ':(exclude)justfile' ':(exclude)pyproject.toml' ':(exclude)pyproject.toml' ':(exclude)uv.lock' ':(exclude).github/workflows/*.yml'
           git diff > maintenance.patch
       - uses: actions/upload-artifact@v7.0.2
         with:
@@ -51,6 +57,7 @@ jobs:
       github.event.pull_request.user.login == 'dependabot[bot]' &&
       github.actor == 'dependabot[bot]' && github.triggering_actor == 'dependabot[bot]'
     runs-on: ubuntu-latest
+    timeout-minutes: 15
     steps:
       - uses: actions/checkout@v7.0.1
         with:
@@ -68,15 +75,15 @@ jobs:
           BASE: ${{ github.event.pull_request.base.sha }}
         run: |
           uv run --frozen --only-group repoutils repoutils dependabot-relock "$BASE"
-          just fmt templates-fmt just-fmt
-          git diff --exit-code -- . ':(exclude)uv.lock' ':(exclude)*.py' ':(exclude)*.html' ':(exclude)justfile'
+          just requirements-fix fmt templates-fmt just-fmt
+          git diff --exit-code -- . ':(exclude)pyproject.toml' ':(exclude)uv.lock' ':(exclude)*.py' ':(exclude)*.html' ':(exclude)justfile'
       - name: Refresh action references
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
           just actions-lock
           git diff --exit-code -- .github ':(exclude).github/workflows/actions.lock'
-          git diff -- uv.lock '*.py' '*.html' justfile .github/workflows/actions.lock > maintenance.patch
+          git diff -- pyproject.toml uv.lock '*.py' '*.html' justfile .github/workflows/actions.lock > maintenance.patch
       - uses: actions/upload-artifact@v7.0.2
         with:
           name: corrections-${{ github.event.pull_request.head.sha }}
