@@ -4,6 +4,9 @@ version: 2
 updates:
   - package-ecosystem: "uv"
     directory: "/"
+    labels:
+      - "dependencies"
+      - "type:maintenance"
     schedule:
       interval: "weekly"
     cooldown:
@@ -12,6 +15,9 @@ updates:
 
   - package-ecosystem: "github-actions"
     directory: "/"
+    labels:
+      - "dependencies"
+      - "type:maintenance"
     schedule:
       interval: "weekly"
     cooldown:
@@ -19,7 +25,13 @@ updates:
 
   - package-ecosystem: "docker"
     directory: "/"
+    labels:
+      - "dependencies"
+      - "type:maintenance"
     schedule:
       interval: "weekly"
     cooldown:
       default-days: 7
+    # Maintenance patches updates the image and all matching pins together.
+    ignore:
+      - dependency-name: "astral-sh/uv"
