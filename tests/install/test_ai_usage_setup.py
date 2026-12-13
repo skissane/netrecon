@@ -32,6 +32,7 @@ class FakeSystem(setup.System):
         }
         self.networks = {"netrecon_default": '[{"Subnet": "172.18.0.0/16", "Gateway": "172.18.0.1"}]'}
         self.web_container: str | None = None
+        self.docker_error: str | None = None
         self.container_config = json.dumps({"key": KEY, "sources": ["192.0.2.250/32", "2001:db8:0:1::7"]})
         self.container_networks: dict[str, dict[str, object]] = {"netrecon_default": {}}
         self.network_info: dict[str, dict[str, object]] = {}
@@ -51,6 +52,8 @@ class FakeSystem(setup.System):
         args = list(args)
         self.commands.append(args)
         match args:
+            case ["docker", "ps", *_] if self.docker_error is not None:
+                raise setup.SetupError(self.docker_error)
             case ["docker", "ps", *_]:
                 return f"{self.web_container}\n" if self.web_container else ""
             case ["docker", "exec", container, "python", "manage.py", "ai_usage_config"]:
@@ -145,8 +148,10 @@ def test_parse_ai_usage_config() -> None:
     for bad in ("not json", "[]", '{"key": 1, "sources": []}', f'{{"key": "{KEY}", "sources": [1]}}'):
         with pytest.raises(setup.SetupError, match="ai_usage_config: bad output"):
             setup.parse_ai_usage_config(bad)
-    with pytest.raises(setup.SetupError, match="not an OpenSSH public key"):
+    with pytest.raises(setup.SetupError, match="^ai_usage_config: not an OpenSSH public key"):
         setup.parse_ai_usage_config(json.dumps({"key": "ssh-dss AAAA", "sources": []}))
+    with pytest.raises(setup.SetupError, match="^ai_usage_config: bad address 'nope'"):
+        setup.parse_ai_usage_config(json.dumps({"key": KEY, "sources": ["nope"]}))
 
 
 def test_parse_container_networks() -> None:
@@ -169,6 +174,10 @@ def test_select_bridge_network() -> None:
     assert setup.select_bridge_network(f"{lan}\n{other}\n{default}\n") == "stack_default"
     assert setup.select_bridge_network(f"{lan}\n{other}\n") == "extra_bridge"
     assert setup.select_bridge_network(f"{lan}\n") is None
+    nameless = json.dumps({"Name": "", "Driver": "bridge"})
+    assert setup.select_bridge_network(f"\n{nameless}\n{other}\n") == "extra_bridge"
+    with pytest.raises(setup.SetupError, match="docker network inspect: bad output"):
+        setup.select_bridge_network("[]\n")
     with pytest.raises(setup.SetupError, match="docker network inspect: bad output"):
         setup.select_bridge_network("not json\n")
 
@@ -349,6 +358,7 @@ def _no_tools(system: FakeSystem) -> None:
         (["--from", SOURCES], _as_root, "run as the user signed in to the tools, not root"),
         ([], None, "no addresses: give --from or --docker-network"),
         (["--docker-network", "nope"], None, "no such network: nope"),
+        (["--from", ""], None, "no addresses: give --from or --docker-network"),
         (["--from", SOURCES], _no_tools, "no claude, codex or agy on PATH"),
     ],
 )
@@ -440,3 +450,68 @@ def test_check_no_args_without_container(system: FakeSystem, paths: setup.Paths)
     assert setup.main(["--check"], system, paths) == 0
     assert not any(cmd[0] == "docker" for cmd in system.commands)
     assert "OK       authorized_keys: from 192.0.2.250,2001:db8:0:1::7" in system.said
+
+
+def test_check_docker_unreachable(system: FakeSystem, paths: setup.Paths) -> None:
+    assert setup.main(["--key", KEY, "--from", SOURCES], system, paths) == 0
+    system.tools["docker"] = "/usr/bin/docker"
+    system.docker_error = "permission denied"
+    system.said.clear()
+    assert setup.main(["--check"], system, paths) == 0
+    assert "OK       authorized_keys: from 192.0.2.250,2001:db8:0:1::7" in system.said
+
+
+def test_check_key_only_uses_container_sources(system: FakeSystem, paths: setup.Paths) -> None:
+    assert setup.main(["--key", KEY, "--from", SOURCES], system, paths) == 0
+    system.enable_container()
+    system.said.clear()
+    assert setup.main(["--check", "--key", KEY], system, paths) == 1
+    assert "FAILED   authorized_keys: missing 172.18.0.0/16" in system.said
+
+
+def test_check_explicit_sources(system: FakeSystem, paths: setup.Paths) -> None:
+    args = ["--key", KEY, "--from", "192.0.2.250", "--docker-network", "netrecon_default"]
+    assert setup.main(args, system, paths) == 0
+    system.said.clear()
+    assert setup.main(["--check", *args], system, paths) == 0
+    assert not any(cmd[:2] == ["docker", "ps"] for cmd in system.commands)
+    assert "OK       authorized_keys: from 192.0.2.250,172.18.0.0/16" in system.said
+    system.said.clear()
+    assert setup.main(["--check", "--from", "198.51.100.5"], system, paths) == 1
+    assert "FAILED   authorized_keys: missing 198.51.100.5" in system.said
+
+
+def test_check_docker_network_with_container(system: FakeSystem, paths: setup.Paths) -> None:
+    system.enable_container()
+    system.networks["custom_net"] = '[{"Subnet": "172.22.0.0/16"}]'
+    assert setup.main(["--docker-network", "custom_net"], system, paths) == 0
+    system.said.clear()
+    assert setup.main(["--check", "--docker-network", "custom_net"], system, paths) == 0
+    assert "OK       authorized_keys: from 192.0.2.250,2001:db8:0:1::7,172.22.0.0/16" in system.said
+
+
+@pytest.mark.parametrize(
+    ("networks", "info", "message"),
+    [
+        ({}, {}, "netrecon-web-1: no Docker network"),
+        (
+            {"a": {}, "b": {}},
+            {"a": {"Name": "a", "Driver": "macvlan"}, "b": {"Name": "b", "Driver": "host"}},
+            "netrecon-web-1: no bridge Docker network",
+        ),
+    ],
+)
+def test_detect_docker_network_errors(
+    system: FakeSystem, networks: dict[str, dict[str, object]], info: dict[str, dict[str, object]], message: str
+) -> None:
+    system.enable_container()
+    system.container_networks = networks
+    system.network_info = info
+    with pytest.raises(setup.SetupError, match=message):
+        setup.detect_docker_network(system, "netrecon-web-1")
+
+
+def test_docker_network_without_ipv4_subnet(system: FakeSystem) -> None:
+    system.networks["v6only"] = '[{"Subnet": "2001:db8:1::/64"}]'
+    with pytest.raises(setup.SetupError, match="v6only: no IPv4 subnet"):
+        setup.docker_network_subnets(system, "v6only")

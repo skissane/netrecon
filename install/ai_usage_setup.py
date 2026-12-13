@@ -75,19 +75,19 @@ class Paths:
 # --- Pure helpers ---------------------------------------------------------------
 
 
-def parse_public_key(text: str) -> str:
+def parse_public_key(text: str, label: str = "--key") -> str:
     """``type base64 [comment]``, normalised to single spaces."""
     match = KEY_RE.match(" ".join(text.split()))
     if match is None:
-        raise SetupError("--key: not an OpenSSH public key")
+        raise SetupError(f"{label}: not an OpenSSH public key")
     try:
         base64.b64decode(match.group(2), validate=True)
     except binascii.Error:
-        raise SetupError("--key: bad base64") from None
+        raise SetupError(f"{label}: bad base64") from None
     return " ".join(part for part in match.groups() if part)
 
 
-def parse_sources(text: str) -> list[str]:
+def parse_sources(text: str, label: str = "--from") -> list[str]:
     """Comma-separated addresses or CIDR networks."""
     result = []
     for item in text.split(","):
@@ -97,7 +97,7 @@ def parse_sources(text: str) -> list[str]:
         try:
             network = ipaddress.ip_network(item, strict=False)
         except ValueError:
-            raise SetupError(f"--from: bad address {item!r}") from None
+            raise SetupError(f"{label}: bad address {item!r}") from None
         result.append(str(network.network_address) if network.num_addresses == 1 else str(network))
     return result
 
@@ -138,7 +138,8 @@ def parse_ai_usage_config(text: str) -> tuple[str, list[str]]:
         or not all(isinstance(item, str) for item in raw_sources)
     ):
         raise SetupError("ai_usage_config: bad output")
-    return parse_public_key(raw_key), parse_sources(",".join(raw_sources))
+    label = "ai_usage_config"
+    return parse_public_key(raw_key, label), parse_sources(",".join(raw_sources), label)
 
 
 def parse_container_networks(text: str) -> list[str]:
@@ -399,23 +400,26 @@ def resolve_setup_config(system: System, args: argparse.Namespace) -> tuple[str,
 
 
 def resolve_check_config(system: System, args: argparse.Namespace) -> tuple[str | None, list[str] | None]:
-    """Expected ``(public_key, sources)`` for ``--check``: CLI flags, or the local container if present."""
-    if args.key is not None or args.sources is not None or args.docker_network is not None:
-        key = parse_public_key(args.key) if args.key is not None else None
-        if args.sources is not None or args.docker_network is not None:
-            sources = parse_sources(args.sources or "")
-            if args.docker_network:
-                sources += docker_network_subnets(system, args.docker_network)
-            return key, list(dict.fromkeys(sources))
-        return key, None
-
-    container = find_web_container(system)
+    """Expected ``(public_key, sources)`` for ``--check``: as for setup, but None for what neither the flags
+    nor a local netrecon container give (Docker may be stopped or unreachable on other machines)."""
+    key = parse_public_key(args.key) if args.key is not None else None
+    flag_sources = parse_sources(args.sources) if args.sources is not None else None
+    extra = docker_network_subnets(system, args.docker_network) if args.docker_network else []
+    container = None
+    if key is None or (flag_sources is None and not extra):
+        try:
+            container = find_web_container(system)
+        except SetupError:
+            container = None
     if container is None:
-        return None, None
+        if flag_sources is None and not extra:
+            return key, None
+        return key, list(dict.fromkeys([*(flag_sources or []), *extra]))
     container_key, container_sources = fetch_container_config(system, container)
-    network = detect_docker_network(system, container)
-    sources = list(dict.fromkeys([*container_sources, *docker_network_subnets(system, network)]))
-    return container_key, sources
+    sources = flag_sources if flag_sources is not None else list(container_sources)
+    if not extra and flag_sources is None:
+        extra = docker_network_subnets(system, detect_docker_network(system, container))
+    return key or container_key, list(dict.fromkeys([*sources, *extra]))
 
 
 def setup(args: argparse.Namespace, system: System, paths: Paths) -> None:
