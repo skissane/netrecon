@@ -99,7 +99,11 @@ def host(settings: Settings, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) ->
     # No request to Cloudflare: the team's JWKS has its usual two keys.
     monkeypatch.setattr(cf_access, "fetch_jwks_key_count", lambda: 2)
     # The test database isn't a file in the data directory, as it is in the container.
-    monkeypatch.setattr(health, "check_files", lambda *_args: health.Check("Database files", health.Status.OK, ""))
+    monkeypatch.setattr(
+        health,
+        "check_files",
+        lambda *_args: health.Check("Database files", health.Status.OK, "/data: modes and group OK"),
+    )
     displayed = {
         str(oui_file): "/usr/share/arp-scan/ieee-oui.txt",
         str(data): "/data",
@@ -117,9 +121,7 @@ def host(settings: Settings, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) ->
 
     def displayed_checks(now: datetime | None = None) -> list[health.Check]:
         checks = run_checks(now)
-        return [
-            dataclasses.replace(check, detail=display(check.detail) or "/data: modes and group OK") for check in checks
-        ]
+        return [dataclasses.replace(check, detail=display(check.detail)) for check in checks]
 
     def displayed_settings_rows() -> list[tuple[str, str]]:
         return [(name, display(value)) for name, value in settings_rows()]
@@ -280,6 +282,10 @@ def _screenshot(page: Page, name: str) -> None:
     ],
 )
 def test_page(page: Page, path: str, name: str) -> None:
-    page.goto(path)
+    response = page.goto(path)
+    # goto doesn't fail on an error page or a redirect to the login page.
+    assert response is not None
+    assert response.status == 200
+    assert page.url.endswith(path)
     page.wait_for_load_state("networkidle")
     _screenshot(page, name)

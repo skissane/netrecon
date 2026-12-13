@@ -236,7 +236,7 @@ def create_network(now: datetime) -> FakeNetwork:
             vendor=fake.vendor,
             is_self=fake.mac == HOST_MAC,
         )
-        recent = last_seen - timedelta(hours=6)
+        recent = max(first_seen, last_seen - timedelta(hours=6))
         for address in (fake.ipv4, *fake.ipv6):
             if address:
                 make_sighting(interface, address, first_seen=recent, duration=last_seen - recent)

@@ -7,12 +7,13 @@ show the saw-tooth they do with real polls.
 
 from dataclasses import dataclass
 from datetime import datetime, timedelta
+from zoneinfo import ZoneInfo
 
 from netrecon.inventory.models import AiUsageTarget, Device
 from tests.inventory.factories import make_ai_usage_sample, make_ai_usage_target
 
-# The browser's offset from UTC (Australia/Sydney in summer), so "daytime" means its daytime.
-_LOCAL_OFFSET = timedelta(hours=11)
+# The browser's time zone (see test_admin.py), so "daytime" means its daytime.
+_LOCAL_ZONE = ZoneInfo("Australia/Sydney")
 _SAMPLE_EVERY = timedelta(hours=1)
 _HISTORY = timedelta(days=8)
 
@@ -105,7 +106,7 @@ TARGETS: tuple[FakeTarget, ...] = (
 def _intensity(when: datetime, working_hours: range) -> float:
     """How hard the user works in the hour ending at ``when``: zero outside working hours,
     varying from hour to hour (deterministically) within them."""
-    local = when + _LOCAL_OFFSET
+    local = when.astimezone(_LOCAL_ZONE)
     if local.hour not in working_hours:
         return 0.0
     hour_number = int(when.timestamp()) // 3600
