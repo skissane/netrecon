@@ -116,7 +116,7 @@ omit = [
     "pyright",
     # No mechanical reformat to ignore.
     "blame-ignore-revs-check",
-    # Additional workflow checks require external tools or repository metadata.
+    # Defer check-dependabot until we agree on standard labels.
     "check-dependabot",
     # No build hooks or secret export in local checks.
     "check-build-hooks", "secrets-export-test",
