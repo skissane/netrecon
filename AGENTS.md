@@ -32,6 +32,18 @@ When you change the CI workflow's steps, change the `ci` recipe to match.
 - `just run` runs the development server against a database in the repository root.
 - `just docker-build` and `just docker-smoke` build the image and check it answers.
 - `just compose-check` validates `compose/compose.yaml` with the values in `compose/example.env`.
+- `just screenshots` saves light and dark screenshots of admin pages to the gitignored `screenshots/` directory.
+
+### Screenshots
+
+The screenshot tests in `screenshot_tests/` log in to a live server with Playwright's Chromium and capture each page in both colour schemes.
+They sit outside `testpaths`, need the `screenshots` dependency group, and aren't measured for coverage.
+Every page shows the same made-up network (`screenshot_tests/fake_network.py` and `fake_ai_usage.py`), with times relative to now, so a change shows up against realistic data.
+The fake data follows the privacy rules above: documentation addresses, MACs from IANA's documentation block `00:00:5e:00:53:xx` or locally administered ones, and invented names.
+When you add or change a page, add it to `test_page`'s list and extend the fake data so the page has something to show.
+On a pull request, the `screenshots` job takes them and `post-screenshots` posts them as one PR comment, edited on each push.
+Posting needs a `SCREENSHOTS_TOKEN` Actions secret: a fine-grained personal access token for this repository that can upload comment attachments, which `GITHUB_TOKEN` can't.
+`just ci` leaves the screenshots out because the first run downloads Chromium.
 
 ### Repository checks
 
@@ -67,6 +79,7 @@ When a reformat warrants a blame exclusion, add `.git-blame-ignore-revs`, enable
   `install/aw_setup.py` is the same kind of script, run on a desktop to set it up for the ActivityWatch source.
   `install/ai_usage_setup.py` sets a machine up for the AI usage source, installing `install/ai_usage.py` as the forced command netrecon's key runs there.
 - `tests/fixtures/` holds synthetic tool output for the parser tests.
+- `screenshot_tests/` holds the screenshot tests and their made-up network; `screenshots/` is where they write.
 - `compose/` holds the static Compose file and an example of the per-host env file.
 - `docs/spike.md` records how Docker behaved on a real host (the Phase 0 spike).
 - `docs/checklist.md` is the manual checklist to run on the real host after each phase.
