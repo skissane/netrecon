@@ -43,6 +43,7 @@ def test_infer_window_duration_known_and_fallback() -> None:
     assert infer_window_duration("codex:primary", "90 minutes", ()) == timedelta(minutes=90)
     assert infer_window_duration("codex:primary", "1 day", ()) == timedelta(days=1)
     assert infer_window_duration("codex:primary", "0 minutes", ()) is None
+    assert infer_window_duration("codex:primary", f"{10**12} days", ()) is None
 
     # Unknown key with no reset history returns None.
     assert infer_window_duration("custom_bucket", "Custom Bucket", ()) is None
@@ -101,9 +102,28 @@ def test_detect_resets_ignores_moving_reset_time_while_unused() -> None:
         for i in range(4)
     ]
     assert detect_resets(points) == []
+    # First use after idling: the reset time jumps again, still not a reset.
+    first_use = LimitPoint(
+        taken_at=T0 + timedelta(minutes=60), used_fraction=0.1, resets_at=T0 + timedelta(hours=6, minutes=10)
+    )
+    assert detect_resets([*points, first_use]) == []
     # Usage before the jump is a real reset, even if nothing is used after it.
     used = [LimitPoint(taken_at=T0, used_fraction=0.3, resets_at=T0 + timedelta(hours=1)), points[-1]]
     assert len(detect_resets(used)) == 1
+
+
+@pytest.mark.parametrize(
+    ("remaining", "expected"),
+    [
+        (timedelta(seconds=45), "in 45s"),
+        (timedelta(minutes=13, seconds=59), "in 13m"),
+        (timedelta(hours=2, minutes=20, seconds=30), "in 2h 20m"),
+        (timedelta(0), "Reset due"),
+    ],
+)
+def test_reset_countdown(remaining: timedelta, expected: str) -> None:
+    assert ai_usage_views._reset_countdown(T0 + remaining, T0) == expected
+    assert ai_usage_views._reset_countdown(None, T0) == "—"
 
 
 def test_build_burndown_badge_follows_pace_delta() -> None:

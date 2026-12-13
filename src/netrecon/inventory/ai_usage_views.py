@@ -1,5 +1,6 @@
 """Custom admin view for AI tool usage over time, burn-down, and pacing."""
 
+import contextlib
 import re
 import statistics
 from collections import defaultdict
@@ -181,7 +182,8 @@ def infer_window_duration(key: str, name: str, history: Sequence[LimitPoint]) ->
     if match := _DURATION_NAME.fullmatch(name_lower):
         count = int(match.group(1))
         if count > 0:
-            return count * _DURATION_UNITS[match.group(2)]
+            with contextlib.suppress(OverflowError):
+                return count * _DURATION_UNITS[match.group(2)]
 
     clusters: list[datetime] = []
     for point in history:
@@ -207,8 +209,9 @@ def detect_resets(points: Sequence[LimitPoint]) -> list[ResetMarker]:
         prev = points[idx - 1]
         curr = points[idx]
         if prev.resets_at is not None and curr.resets_at is not None:
-            # An unused limit can report a reset time that moves on with every poll; nothing was reset.
-            if prev.used_fraction <= 0 and curr.used_fraction <= 0:
+            # An unused limit can report a reset time that moves on with every poll,
+            # up to the poll where it is first used; nothing was reset.
+            if prev.used_fraction <= 0:
                 continue
             if curr.resets_at - prev.resets_at > RESET_JITTER_TOLERANCE:
                 marker_at = prev.resets_at if prev.taken_at <= prev.resets_at <= curr.taken_at else curr.taken_at
