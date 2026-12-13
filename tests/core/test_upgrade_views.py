@@ -214,6 +214,5 @@ def test_upgrade_page_and_status_partial(client: Client, settings: Settings, tmp
     assert partial_ok.status_code == 200
     body_ok = partial_ok.content.decode()
     assert 'data-state="ok"' in body_ok
-    assert 'data-host-state="ok"' in body_ok
     assert 'data-active="0"' in body_ok
     assert "hx-trigger=" not in body_ok

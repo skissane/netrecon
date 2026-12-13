@@ -231,6 +231,12 @@ def test_build_snapshot_state_machine() -> None:
     assert snap.state == UpgradeState.OK
     assert snap.summary == f"ok ({SHA_NEW[:7]})"
 
+    # A new request before the host picks it up is "requested", though status.json still says "ok".
+    new_req = UpgradeRequestInfo(requested_at=T0, from_sha=SHA_NEW, target_sha=SHA_OLD, requested_by="admin")
+    snap = upgrade.build_snapshot(ok_status, new_req, running_sha=SHA_NEW, now=T0)
+    assert snap.state == UpgradeState.REQUESTED
+    assert snap.is_active is True
+
     # The host's to_sha wins over an older target in the matching request.
     sha_newer = "3333333333333333333333333333333333333333"
     newer_status = HostUpgradeStatus(
