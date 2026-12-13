@@ -31,10 +31,7 @@
     {% endif %}
     <div class="now-toolbar">
       <div class="now-summary">
-        <strong>{{ target_count }} AI usage target{{ target_count|pluralize }}</strong>
-        {% if error_count %}· {{ error_count }} with error{{ error_count|pluralize }}{% endif %}
-        {% if disabled_count %}· {{ disabled_count }} disabled{% endif %}
-        {% if ignored_count %}· {{ ignored_count }} ignored{% endif %}.
+        <strong>{{ target_count }} AI usage target{{ target_count|pluralize }}</strong>{% for part in summary_counts %} · {{ part }}{% endfor %}.
         Updated
         <time data-lt-local datetime="{{ rendered_at_iso }}">{{ rendered_at|utc|date:"Y-m-d H:i" }} UTC</time>.
         <span data-lt-local-only hidden>
@@ -96,13 +93,7 @@
                     {% if not section.enabled %}<span class="aiu-badge aiu-badge-muted">Disabled</span>{% endif %}
                   </div>
                   <div class="now-meta">
-                    <span class="now-mono">{{ section.os_user }}</span>@<a href="{% url 'device_detail' section.device_id %}">
-                      {% if section.device_is_unnamed %}
-                        (unnamed)
-                      {% else %}
-                        {{ section.device_name }}
-                      {% endif %}
-                    </a>
+                    <span class="now-mono">{{ section.os_user }}</span>@<a href="{% url 'device_detail' section.device_id %}">{{ section.device_label }}</a>
                   </div>
                 </td>
                 <td>
@@ -129,10 +120,7 @@
                           </div>
                           <div class="now-meta">
                             {% if limit.resets_at %}
-                              Resets {{ limit.reset_countdown }} (
-                              <time data-lt-local
-                                    datetime="{{ limit.resets_at_iso }}">{{ limit.resets_at|utc|date:"Y-m-d H:i" }} UTC</time>
-                              )
+                              Resets {{ limit.reset_countdown }} (<time data-lt-local datetime="{{ limit.resets_at_iso }}">{{ limit.resets_at|utc|date:"Y-m-d H:i" }} UTC</time>)
                             {% else %}
                               Reset: —
                             {% endif %}
@@ -160,7 +148,9 @@
                 </td>
                 <td>
                   {{ section.plan|default:"—" }}
-                  {% if section.lifetime_tokens != None %}<br>{{ section.lifetime_tokens|floatformat:"0g" }} lifetime tokens{% endif %}
+                  {% if section.lifetime_tokens != None %}
+                    <div class="now-meta">{{ section.lifetime_tokens|floatformat:"0g" }} lifetime tokens</div>
+                  {% endif %}
                 </td>
                 <td>
                   <div>{{ section.freshness_label }}</div>
@@ -192,12 +182,7 @@
         <section class="module now-group aiu-target-section"
                  id="target-{{ section.target_id }}">
           <h2>
-            {{ section.tool_label }} — {{ section.os_user }}@
-            {% if section.device_is_unnamed %}
-              (unnamed)
-            {% else %}
-              {{ section.device_name }}
-            {% endif %}
+            {{ section.tool_label }} — {{ section.os_user }}@{{ section.device_label }}
             {% if not section.enabled %}(disabled){% endif %}
           </h2>
           {% if section.history_truncated %}
@@ -217,10 +202,7 @@
                     <div class="aiu-card-meta">
                       {% if limit.resets_at %}
                         <span class="now-meta">
-                          Resets {{ limit.reset_countdown }} (
-                          <time data-lt-local
-                                datetime="{{ limit.resets_at_iso }}">{{ limit.resets_at|utc|date:"Y-m-d H:i" }} UTC</time>
-                          )
+                          Resets {{ limit.reset_countdown }} (<time data-lt-local datetime="{{ limit.resets_at_iso }}">{{ limit.resets_at|utc|date:"Y-m-d H:i" }} UTC</time>)
                         </span>
                       {% endif %}
                       {% if limit.burndown %}

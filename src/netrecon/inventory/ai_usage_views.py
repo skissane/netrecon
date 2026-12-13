@@ -1,5 +1,6 @@
 """Custom admin view for AI tool usage over time, burn-down, and pacing."""
 
+import re
 import statistics
 from collections import defaultdict
 from collections.abc import Mapping, Sequence
@@ -43,6 +44,10 @@ PAD_TOP = 14.0
 PAD_BOTTOM = 16.0
 PLOT_WIDTH = CHART_WIDTH - PAD_LEFT - PAD_RIGHT
 PLOT_HEIGHT = CHART_HEIGHT - PAD_TOP - PAD_BOTTOM
+
+# Codex names its windows by length, such as "5 hours" or "300 minutes".
+_DURATION_NAME = re.compile(r"(\d+) (minute|hour|day)s?")
+_DURATION_UNITS = {"minute": timedelta(minutes=1), "hour": timedelta(hours=1), "day": timedelta(days=1)}
 
 
 # --- Pure domain types --------------------------------------------------------
@@ -173,6 +178,11 @@ def infer_window_duration(key: str, name: str, history: Sequence[LimitPoint]) ->
     ):
         return timedelta(days=7)
 
+    if match := _DURATION_NAME.fullmatch(name_lower):
+        count = int(match.group(1))
+        if count > 0:
+            return count * _DURATION_UNITS[match.group(2)]
+
     clusters: list[datetime] = []
     for point in history:
         if point.resets_at is None:
@@ -197,6 +207,9 @@ def detect_resets(points: Sequence[LimitPoint]) -> list[ResetMarker]:
         prev = points[idx - 1]
         curr = points[idx]
         if prev.resets_at is not None and curr.resets_at is not None:
+            # An unused limit can report a reset time that moves on with every poll; nothing was reset.
+            if prev.used_fraction <= 0 and curr.used_fraction <= 0:
+                continue
             if curr.resets_at - prev.resets_at > RESET_JITTER_TOLERANCE:
                 marker_at = prev.resets_at if prev.taken_at <= prev.resets_at <= curr.taken_at else curr.taken_at
                 resets.append(ResetMarker(at=marker_at, split_index=idx))
@@ -264,9 +277,10 @@ def build_burndown(points: Sequence[LimitPoint], *, window: timedelta | None, no
             burn_rate = rate
             if rate > 1.0:
                 projected_exhaustion_at = period_start + timedelta(seconds=window_seconds / rate)
-            if pace_delta_pct >= 5.0 or rate >= 1.15:
+            # By pace delta alone: early in a period the burn rate swings on a point or two.
+            if pace_delta_pct >= 5.0:
                 status, status_label = "ahead", "Ahead of pace"
-            elif pace_delta_pct <= -5.0 or rate <= 0.85:
+            elif pace_delta_pct <= -5.0:
                 status, status_label = "under", "Under-utilising"
             else:
                 status, status_label = "on_pace", "On pace"
@@ -489,6 +503,10 @@ class TargetSection:
     detail_limits: tuple[LimitDetailCard, ...]
     history_truncated: bool
 
+    @property
+    def device_label(self) -> str:
+        return "(unnamed)" if self.device_is_unnamed else self.device_name
+
 
 @dataclass(frozen=True)
 class RangeLink:
@@ -507,12 +525,13 @@ def _device_display_name(device: Device) -> tuple[str, bool]:
     return "", True
 
 
-def _limit_display_label(key: str, group: str, name: str) -> str:
+def _limit_display_label(key: str, group: str, name: str, tool: str) -> str:
     label = name.strip() or key
     # Antigravity names buckets "... Remaining", but the page shows the fraction used.
     if label.casefold().endswith(" remaining"):
         label = label[: -len(" remaining")].rstrip() or key
-    if group.strip():
+    # Codex's main bucket is named after the tool, which the section already says.
+    if group.strip() and group.strip().casefold() != tool.casefold():
         return f"{group.strip()} — {label}"
     return label
 
@@ -522,7 +541,11 @@ def _reset_countdown(resets_at: datetime | None, now: datetime) -> str:
         return "—"
     if now >= resets_at:
         return "Reset due"
-    return f"in {format_duration(resets_at - now, whole_seconds=True)}"
+    remaining = resets_at - now
+    if remaining >= timedelta(minutes=1):
+        # Whole minutes, like the longer countdowns: polls are minutes apart anyway.
+        remaining = timedelta(minutes=remaining // timedelta(minutes=1))
+    return f"in {format_duration(remaining, whole_seconds=True)}"
 
 
 def _login_expiry_info(expires_at: datetime | None, now: datetime) -> tuple[str, str]:
@@ -609,7 +632,7 @@ def _build_target_section(
 
     for key in ordered_keys:
         group, name = meta_by_key.get(key, ("", ""))
-        label = _limit_display_label(key, group, name)
+        label = _limit_display_label(key, group, name, target.tool)
         full_points = all_points_by_key[key]
         window = infer_window_duration(key, name, full_points)
         burndown = build_burndown(full_points, window=window, now=now)
@@ -816,6 +839,11 @@ def ai_usage_page(request: HttpRequest) -> HttpResponse:
 
     error_count = sum(1 for section in sections if section.last_error)
     disabled_count = sum(1 for section in sections if not section.enabled)
+    summary_counts = [
+        *([f"{error_count} with error{'s' if error_count != 1 else ''}"] if error_count else []),
+        *([f"{disabled_count} disabled"] if disabled_count else []),
+        *([f"{ignored_count} ignored"] if ignored_count else []),
+    ]
 
     context = {
         **admin.site.each_context(request),
@@ -823,9 +851,7 @@ def ai_usage_page(request: HttpRequest) -> HttpResponse:
         "heartbeat": heartbeat,
         "sections": sections,
         "target_count": len(sections),
-        "error_count": error_count,
-        "disabled_count": disabled_count,
-        "ignored_count": ignored_count,
+        "summary_counts": summary_counts,
         "range_key": range_key,
         "range_links": _range_links(range_key, device_id),
         "device_filter_id": device_id,
