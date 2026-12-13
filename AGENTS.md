@@ -40,7 +40,10 @@ The omissions in `pyproject.toml` explain which recipes do not apply here.
 `just check-pins` checks tool versions and consistent action references.
 `just actions-lock-check` verifies the workflow lock and `just actions-lock` refreshes it.
 
-Keep `repoutils check-prose` advisory.
+`just long-files` flags Python files over 500 lines outside migrations and allows 1,000 lines under `tests/` so related cases can share fixtures.
+`just added-strings` reports new suppression comments relative to `origin/master` by default.
+Check matches inside multiline strings manually because the report reads one added line at a time.
+Both reports and `just prose-check` are advisory and run separately from `just check`.
 The default limits flag the module descriptions here, README instructions and the manual checklist.
 Review those passages for clarity separately from automatic formatting.
 No bulk reformat was needed for these checks.
