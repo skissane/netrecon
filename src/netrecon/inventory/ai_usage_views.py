@@ -471,6 +471,7 @@ class TargetSection:
     os_user: str
     enabled: bool
     cli_version: str
+    lifetime_tokens: int | None
     email: str
     org_name: str
     plan: str
@@ -700,6 +701,7 @@ def _build_target_section(
         os_user=target.os_user,
         enabled=target.enabled,
         cli_version=latest_sample.cli_version if latest_sample is not None else "",
+        lifetime_tokens=latest_sample.lifetime_tokens if latest_sample is not None else None,
         email=latest_sample.email if latest_sample is not None else "",
         org_name=latest_sample.org_name if latest_sample is not None else "",
         plan=latest_sample.plan if latest_sample is not None else "",

@@ -384,3 +384,56 @@ def test_parse_time() -> None:
     assert ai_usage.parse_time("2026-01-01T00:00:00") is None
     assert ai_usage.parse_time("soon") is None
     assert ai_usage.parse_time(5) is None
+
+
+@pytest.mark.django_db
+def test_codex_sample() -> None:
+    target = make_target(tool="codex")
+    rates = {
+        "limitId": "codex",
+        "primary": {"usedPercent": 0, "windowDurationMins": 300, "resetsAt": 3600},
+        "secondary": {"usedPercent": 65, "resetsAt": 1e100},
+    }
+    report = {
+        "tool": "codex",
+        "commands": [{"cmd": ["codex", "--version"], "returncode": 0, "stdout": "codex-cli 1.2.3"}],
+        "responses": {
+            "account": {"account": {"email": "a@example.org", "planType": "plus", "workspaceName": "Example"}},
+            "limits": {
+                "rateLimits": rates,
+                "rateLimitsByLimitId": {"codex": rates, "extra": {"primary": {"usedPercent": 105}}},
+            },
+            "usage": {"summary": {"lifetimeTokens": 123}},
+        },
+    }
+    probe = ai_usage.parse_output(json.dumps(report), "codex")
+    assert probe.error is None
+    sample = ai_usage.store(target, probe, T0)
+    assert (sample.cli_version, sample.email, sample.plan, sample.org_name, sample.lifetime_tokens) == (
+        "1.2.3",
+        "a@example.org",
+        "plus",
+        "Example",
+        123,
+    )
+    assert list(sample.limits.values_list("key", "used_fraction", "resets_at")) == [
+        ("codex:primary", 0, datetime(1970, 1, 1, 1, tzinfo=UTC)),
+        ("codex:secondary", 0.65, None),
+        ("extra:primary", 1.05, None),
+    ]
+
+
+def test_codex_fallback() -> None:
+    invalid = {"primary": {"usedPercent": True}}
+    assert not ai_usage.codex_limits({"rateLimits": invalid})
+    assert (
+        ai_usage.codex_limits(
+            {"rateLimits": invalid, "rateLimitsByLimitId": {"codex": {"primary": {"usedPercent": 5}}}}
+        )[0].used_fraction
+        == 0.05
+    )
+
+
+def test_codex_invalid_duration() -> None:
+    window = {"usedPercent": 1, "windowDurationMins": True}
+    assert ai_usage.codex_limits({"rateLimits": {"primary": window}})[0].name == "Primary"
