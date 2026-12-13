@@ -13,6 +13,7 @@ from pathlib import Path
 import paramiko
 from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
 from cryptography.hazmat.primitives.serialization import Encoding, NoEncryption, PrivateFormat
+from django.conf import settings
 
 COMMENT = "netrecon"
 PRIVATE_MODE = 0o600
@@ -71,3 +72,8 @@ def read_public_key(private: Path) -> str | None:
     except FileNotFoundError:
         return None
     return text or None
+
+
+def collector_sources() -> list[str]:
+    """The collector's LAN addresses, for ``from=`` in a target's ``authorized_keys``."""
+    return [str(value) for value in (settings.NETRECON_LAN_IP_RANGE, settings.NETRECON_LAN_IP6) if value]
