@@ -11,11 +11,18 @@ permissions:
 
 jobs:
   test:
+    permissions:
+      contents: read
+      checks: read
+      statuses: read
+    outputs:
+      reports: ${{ steps.reports.outcome }}
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7.0.1
         with:
           persist-credentials: false
+          fetch-depth: 0
 
       - name: Set up uv and just
         uses: sjktools/repoutils/.github/actions/setup-uv-just@v0.6.3
@@ -41,7 +48,44 @@ jobs:
           GH_TOKEN: ${{ github.token }}
 
       - name: Run tests with coverage
+        id: tests
         run: just coverage
+
+      - name: Publish test results
+        if: "!cancelled() && steps.tests.outcome != 'skipped'"
+        uses: actions/upload-artifact@v7.0.2
+        with:
+          name: junit
+          path: junit.xml
+
+      - name: Measure patch coverage
+        env:
+          BASE: ${{ github.event.pull_request.base.sha || 'HEAD^' }}
+        run: just diff-cover "$BASE" --format markdown:patch-coverage.md,json:patch-coverage.json
+
+      # A base predating these jobs has no status. Report absolute figures then.
+      - name: Wait briefly for base coverage
+        if: >-
+          github.event_name == 'pull_request' &&
+          github.event.pull_request.head.repo.full_name == github.repository &&
+          github.event.pull_request.user.login != 'dependabot[bot]' &&
+          github.actor != 'dependabot[bot]' && github.triggering_actor != 'dependabot[bot]'
+        continue-on-error: true
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+          BASE: ${{ github.event.pull_request.base.sha }}
+        run: just wait-for-base-coverage "$GITHUB_REPOSITORY" "$BASE" --timeout 90
+
+      - name: Publish coverage reports
+        id: reports
+        uses: actions/upload-artifact@v7.0.2
+        with:
+          name: coverage
+          if-no-files-found: error
+          path: |
+            coverage.xml
+            patch-coverage.json
+            patch-coverage.md
 
       - name: Check the Compose file
         run: just compose-check
@@ -51,3 +95,84 @@ jobs:
 
       - name: Smoke test Docker image
         run: just docker-smoke
+
+  post-patch-coverage:
+    needs: test
+    if: >-
+      !cancelled() && needs.test.outputs.reports == 'success' &&
+      github.event_name == 'pull_request' &&
+      github.event.pull_request.head.repo.full_name == github.repository &&
+      github.event.pull_request.user.login != 'dependabot[bot]' &&
+      github.actor != 'dependabot[bot]' && github.triggering_actor != 'dependabot[bot]'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      pull-requests: write
+      statuses: read
+    concurrency: patch-coverage-${{ github.event.pull_request.number }}
+    steps:
+      - uses: actions/checkout@v7.0.1
+        with:
+          persist-credentials: false
+          ref: ${{ github.event.pull_request.base.sha || github.sha }}
+
+      - name: Set up uv and just
+        uses: sjktools/repoutils/.github/actions/setup-uv-just@v0.6.3
+        with:
+          uv-version: "0.13.5"
+          just-version: "1.58.0"
+          enable-cache: false
+      - uses: actions/download-artifact@v8.0.2
+        with:
+          name: coverage
+          path: ${{ runner.temp }}/reports
+      - name: Publish informational coverage
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+          COMMIT: ${{ github.event.pull_request.head.sha || github.sha }}
+          BASE: ${{ github.event.pull_request.base.sha || github.event.before }}
+          PR: ${{ github.event.pull_request.number }}
+        run: |
+          reports="$RUNNER_TEMP/reports"
+          uv run --locked --only-group repoutils repoutils post-patch-coverage "$PR" --author 'github-actions[bot]' --commit "$COMMIT" \
+            --report "$reports/patch-coverage.md" --coverage-report "$reports/coverage.xml" \
+            --base "$BASE" --run-url "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID"
+
+  post-coverage-status:
+    needs: test
+    if: >-
+      !cancelled() && needs.test.outputs.reports == 'success' &&
+      (github.event_name == 'push' || (github.event_name == 'pull_request' &&
+      github.event.pull_request.head.repo.full_name == github.repository &&
+      github.event.pull_request.user.login != 'dependabot[bot]' &&
+      github.actor != 'dependabot[bot]' && github.triggering_actor != 'dependabot[bot]'))
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      statuses: write
+    steps:
+      - uses: actions/checkout@v7.0.1
+        with:
+          persist-credentials: false
+          ref: ${{ github.event.pull_request.base.sha || github.sha }}
+
+      - name: Set up uv and just
+        uses: sjktools/repoutils/.github/actions/setup-uv-just@v0.6.3
+        with:
+          uv-version: "0.13.5"
+          just-version: "1.58.0"
+          enable-cache: false
+      - uses: actions/download-artifact@v8.0.2
+        with:
+          name: coverage
+          path: ${{ runner.temp }}/reports
+      - name: Publish informational coverage
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+          COMMIT: ${{ github.event.pull_request.head.sha || github.sha }}
+          BASE: ${{ github.event.pull_request.base.sha || github.event.before }}
+        run: |
+          reports="$RUNNER_TEMP/reports"
+          uv run --locked --only-group repoutils repoutils post-coverage-status "$COMMIT" \
+            --report "$reports/coverage.xml" --patch-report "$reports/patch-coverage.json" \
+            --base "$BASE" --run-url "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID"
