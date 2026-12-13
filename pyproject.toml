@@ -63,6 +63,42 @@ supported = ["any", "linux:x86_64", "linux:aarch64", "macosx"]
 # uv retains these wheels even with the environment markers below.
 tolerated = ["ios", "pyemscripten"]
 
+[tool.repoutils.repo-settings]
+merge-commit = { allow = false }
+rebase-merge = { allow = false }
+squash-merge = { allow = true }
+delete-branch-on-merge = true
+
+[tool.repoutils.actions-settings]
+default-token-permissions = "read"
+can-approve-pull-requests = false
+retention-days = 30
+fork-pr-approval = "all-external-contributors"
+
+[tool.repoutils.security-settings]
+dependabot-alerts = true
+dependabot-security-updates = true
+codeql-default-setup = true
+private-vulnerability-reporting = true
+secret-protection = true
+push-protection = true
+
+[tool.repoutils.rulesets.main]
+include = ["~DEFAULT_BRANCH"]
+bypass = []
+
+[tool.repoutils.rulesets.main.rules]
+deletion = true
+non-fast-forward = true
+required-linear-history = true
+
+[tool.repoutils.rulesets.main.rules.pull-request]
+allowed-merge-methods = ["squash"]
+required-approving-review-count = 0
+
+[tool.repoutils.rulesets.main.rules.required-status-checks]
+required-status-checks = [{ context = "test", app = "github-actions" }]
+
 [tool.repoutils.justfile]
 # Keep prose advisory. See AGENTS.md for the prose assessment.
 omit-dependencies = { check = ["prose-check"] }
@@ -76,8 +112,8 @@ omit = [
     # Additional workflow checks require external tools or repository metadata.
     "secrets-workflows-check", "variables-workflows-check",
     "check-dependabot",
-    # No build hooks, secret export or repository administration in local checks.
-    "check-build-hooks", "secrets-export-test", "github-settings-check", "github-settings-ensure",
+    # No build hooks, secret export in local checks.
+    "check-build-hooks", "secrets-export-test",
     "inspect-secrets", "export-secrets",
 ]
 
