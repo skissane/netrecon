@@ -28,6 +28,7 @@ jobs:
       matrix:
         report: [long-files, added-strings]
     runs-on: ubuntu-latest
+    timeout-minutes: 15
     permissions:
       contents: read
       pull-requests: write
@@ -72,6 +73,7 @@ jobs:
     outputs:
       reports: ${{ steps.reports.outcome }}
     runs-on: ubuntu-latest
+    timeout-minutes: 45
     steps:
       - uses: actions/checkout@v7.0.1
         with:
@@ -159,6 +161,7 @@ jobs:
       github.event.pull_request.user.login != 'dependabot[bot]' &&
       github.actor != 'dependabot[bot]' && github.triggering_actor != 'dependabot[bot]'
     runs-on: ubuntu-latest
+    timeout-minutes: 15
     permissions:
       contents: read
       pull-requests: write
@@ -201,6 +204,7 @@ jobs:
       github.event.pull_request.user.login != 'dependabot[bot]' &&
       github.actor != 'dependabot[bot]' && github.triggering_actor != 'dependabot[bot]'))
     runs-on: ubuntu-latest
+    timeout-minutes: 15
     permissions:
       contents: read
       statuses: write

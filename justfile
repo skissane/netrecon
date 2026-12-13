@@ -46,6 +46,19 @@ actions-lock-check:
 actions-lock:
     {{ repoutils }} actions-lock
 
+# Lint GitHub Actions workflows
+lint-workflows:
+    uv run --group dev jactionlint
+
+# Check direct dependency minimums against uv.lock
+requirements-check:
+    {{ repoutils }} requirements-min-versions check
+
+# Align direct dependency minimums and refresh lock metadata
+requirements-fix:
+    {{ repoutils }} requirements-min-versions fix
+    uv lock
+
 # Check uv, just and GitHub Actions version references
 check-pins:
     {{ repoutils }} check-pins
@@ -173,10 +186,10 @@ just-fmt-check:
     {{ quote(just_executable()) }} --justfile {{ quote(justfile()) }} --fmt --check
 
 # Run every check (no fixes, no tests)
-check: whitespace-check sentence-per-line-check links-check doubled-spaces-check lock-platforms-check check-pins actions-lock-check check-justfile check-workflows check-checkout-credentials lint fmt-check mypy templates-lint templates-fmt-check just-fmt-check
+check: requirements-check lint-workflows whitespace-check sentence-per-line-check links-check doubled-spaces-check lock-platforms-check check-pins actions-lock-check check-justfile check-workflows check-checkout-credentials lint fmt-check mypy templates-lint templates-fmt-check just-fmt-check
 
 # Autofix lint issues and reformat code, templates and the justfile
-fix: doubled-spaces-fix pins-fix actions-lock lint-fix fmt templates-fmt just-fmt
+fix: requirements-fix doubled-spaces-fix pins-fix actions-lock lint-fix fmt templates-fmt just-fmt
 
 # Run everything the CI workflow runs
 ci: lock-check sync check patch-coverage compose-check docker-build docker-smoke

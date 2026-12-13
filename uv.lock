@@ -418,6 +418,17 @@ wheels = [
 ]
 
 [[package]]
+name = "jactionlint"
+version = "2.7.1"
+source = { registry = "https://pypi.org/simple" }
+wheels = [
+    { url = "https://files.pythonhosted.org/packages/06/77/720df5b4cf7eb5bb9138904dae8227e32624ba0c597c445ea553b1f5485c/jactionlint-2.7.1-py3-none-macosx_10_9_x86_64.whl", hash = "sha256:4674f7a6607121954ed57534c7421eb31cb8165ac9a0acd8a594cd11244cc123", size = 20182386, upload-time = "2026-12-05T18:40:17.351Z" },
+    { url = "https://files.pythonhosted.org/packages/6f/c2/80ebb3a26698b0432235bd8c5b73fddc3dcbe4d7cae2c6be0bc6b8fa4a46/jactionlint-2.7.1-py3-none-macosx_11_0_arm64.whl", hash = "sha256:9b0f6a48b444d4f7e9a8c6ee8746beeb6ddb321eb5480136ec740980ac0c5a87", size = 18737989, upload-time = "2026-12-05T18:40:19.466Z" },
+    { url = "https://files.pythonhosted.org/packages/01/5a/b60ebdef1ab32d3cdf8294f24981e5aadd7907999bf225271ef1bc06b824/jactionlint-2.7.1-py3-none-manylinux_2_17_aarch64.whl", hash = "sha256:f7ffc78a45a57c3dfa89f20a06cc018a620d9f48a423cdcc0c5bc1442967be79", size = 18293783, upload-time = "2026-12-05T18:40:21.639Z" },
+    { url = "https://files.pythonhosted.org/packages/8b/ce/5b50ade53ef65f83ca44b8d4e6940638931192991fc61b271e20dd27e58f/jactionlint-2.7.1-py3-none-manylinux_2_17_x86_64.whl", hash = "sha256:12bc2a6343568b07fe6594f874006f3e6fc5edb23207e9dc8d66698963472279", size = 19854361, upload-time = "2026-12-05T18:40:23.66Z" },
+]
+
+[[package]]
 name = "jinja2"
 version = "3.1.6"
 source = { registry = "https://pypi.org/simple" }
@@ -553,6 +564,7 @@ dev = [
     { name = "diff-cover" },
     { name = "django-stubs", extra = ["compatible-mypy"] },
     { name = "djlint" },
+    { name = "jactionlint" },
     { name = "pytest" },
     { name = "pytest-cov" },
     { name = "pytest-django" },
@@ -568,28 +580,29 @@ repoutils = [
 [package.metadata]
 requires-dist = [
     { name = "cryptography", specifier = ">=51.0.1" },
-    { name = "django", specifier = ">=6.1.2" },
+    { name = "django", specifier = ">=6.1.3" },
     { name = "django-stubs-ext", specifier = ">=6.1.2" },
-    { name = "gunicorn", specifier = ">=26.2.0" },
+    { name = "gunicorn", specifier = ">=27.0.1" },
     { name = "paramiko", specifier = ">=5.1.0" },
     { name = "pychromecast", specifier = ">=14.1.1" },
-    { name = "pyjwt", specifier = ">=2.10.0" },
+    { name = "pyjwt", specifier = ">=2.15.1" },
     { name = "whitenoise", specifier = ">=6.12.0" },
     { name = "zeroconf", specifier = ">=0.154.0" },
 ]
 
 [package.metadata.requires-dev]
 dev = [
-    { name = "coverage", specifier = ">=7.17.0" },
-    { name = "diff-cover", specifier = ">=11.0.5" },
+    { name = "coverage", specifier = ">=7.17.5" },
+    { name = "diff-cover", specifier = ">=12.0.0" },
     { name = "django-stubs", extras = ["compatible-mypy"], specifier = ">=6.1.2" },
-    { name = "djlint", specifier = ">=1.49.2" },
+    { name = "djlint", specifier = ">=1.54.2" },
+    { name = "jactionlint", specifier = ">=2.7.1" },
     { name = "pytest", specifier = ">=9.2.0" },
     { name = "pytest-cov", specifier = ">=7.1.0" },
     { name = "pytest-django", specifier = ">=4.14.0" },
     { name = "pytest-xdist", specifier = ">=3.8.0" },
     { name = "repoutils", specifier = ">=0.6.3" },
-    { name = "ruff", specifier = ">=0.17.3" },
+    { name = "ruff", specifier = ">=0.17.6" },
     { name = "types-paramiko", specifier = ">=5.1.0.20261125" },
 ]
 repoutils = [{ name = "repoutils", specifier = ">=0.6.3" }]

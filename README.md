@@ -132,6 +132,9 @@ just run
 `just run` migrates a local database in the repository root, creates a `netadmin` superuser (printing its password the first time), and starts the development server.
 Install the GitHub CLI, sign in with `gh auth login` and run `gh extension install github/gh-actions-lock` for workflow checks.
 `just actions-lock-check` verifies `.github/workflows/actions.lock`, and `just actions-lock` updates it after workflow changes.
+`just lint-workflows` runs jactionlint (install ShellCheck for the shell checks used on GitHub runners).
+After updating dependencies, run `just requirements-fix` to align direct minimum versions with `uv.lock`.
+`just check` verifies both policies and `just fix` includes the minimum version update.
 `just check` checks code, templates, Markdown links and spacing, wheel platforms, tool pins and the justfile.
 `just fix` applies automatic fixes, including removing doubled spaces in prose and updating action references.
 For Django templates, run `just templates-lint`, `just templates-fmt-check` or `just templates-fmt`.
