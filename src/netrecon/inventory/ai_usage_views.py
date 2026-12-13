@@ -13,6 +13,7 @@ from django.contrib import admin
 from django.db.models import F, Window
 from django.db.models.functions import RowNumber
 from django.http import HttpRequest, HttpResponse
+from django.template.defaultfilters import pluralize
 from django.template.response import TemplateResponse
 from django.urls import reverse
 from django.utils import timezone
@@ -842,11 +843,13 @@ def ai_usage_page(request: HttpRequest) -> HttpResponse:
 
     error_count = sum(1 for section in sections if section.last_error)
     disabled_count = sum(1 for section in sections if not section.enabled)
-    summary_counts = [
-        *([f"{error_count} with error{'s' if error_count != 1 else ''}"] if error_count else []),
-        *([f"{disabled_count} disabled"] if disabled_count else []),
-        *([f"{ignored_count} ignored"] if ignored_count else []),
-    ]
+    summary_counts: list[str] = []
+    if error_count:
+        summary_counts.append(f"{error_count} with error{pluralize(error_count)}")
+    if disabled_count:
+        summary_counts.append(f"{disabled_count} disabled")
+    if ignored_count:
+        summary_counts.append(f"{ignored_count} ignored")
 
     context = {
         **admin.site.each_context(request),
