@@ -1,0 +1,91 @@
+name: Bump uv
+
+# Opens a PR bumping the project's uv (pyproject.toml's [tool.uv]
+# required-version minimum, every setup-uv pin, and uv.lock) to the version
+# Dependabot's newest uv run used, with `repoutils dependabot-uv bump --pr`. It
+# does nothing if uv is already at that version, or if that version's PR is
+# already open.
+#
+# It runs weekly, four hours after the weekly uv run that .github/dependabot.yml
+# schedules for 02:00 UTC on Mondays, so that run's log is there to read. Run
+# it by hand from master to bump sooner.
+#
+# Two jobs, so the code that re-locks never runs alongside a token that can
+# push:
+#
+# - bump re-locks uv.lock with the new uv, which `uv tool run` downloads, and
+#   that can build packages. It has only a read-only GITHUB_TOKEN, and hands
+#   uv.lock on as an artifact.
+# - push makes the PR with UV_BUMP_TOKEN, which lives in the uv-bump
+#   environment that only master can deploy to. It runs only repoutils, from
+#   the uv-bump-push action's commit, with the runner's python3, installing
+#   nothing. It bumps to the version bump found (`--version`), makes every
+#   change but uv.lock itself, and takes uv.lock from bump as data
+#   (`--lock-file`).
+#
+# Each job runs one repoutils action, uv-bump or uv-bump-push (see repoutils'
+# docs/dependabot.md), which don't check the branch, so the bump job's `if` does.
+#
+# The PR changes workflows, so UV_BUMP_TOKEN needs the Workflows write
+# permission, as well as Contents and Pull requests write. It's a token rather
+# than the GITHUB_TOKEN as a PR a GITHUB_TOKEN opens starts no CI.
+on:
+  schedule:
+    - cron: "23 6 * * 1"
+  workflow_dispatch:
+
+concurrency:
+  group: bump-uv
+
+permissions: {}
+
+env:
+  PYTHONUNBUFFERED: "1"
+
+jobs:
+  bump:
+    if: github.ref == format('refs/heads/{0}', github.event.repository.default_branch)
+    runs-on: ubuntu-latest
+    permissions:
+      # To read Dependabot's run logs.
+      actions: read
+      contents: read
+    timeout-minutes: 10
+    outputs:
+      bumped: ${{ steps.bump.outputs.bumped }}
+      version: ${{ steps.bump.outputs.version }}
+
+    steps:
+      - uses: actions/checkout@v7.0.1
+        with:
+          persist-credentials: false
+
+      # Keep version in step with pyproject.toml's [tool.uv] required-version.
+      # It runs the new uv itself with `uv tool run`. No cache: this run is on
+      # master, so a cache it saved would reach master's other jobs.
+      - name: Install uv
+        uses: astral-sh/setup-uv@v10.4.2
+        with:
+          version: "0.13.5"
+          enable-cache: false
+
+      - name: Bump uv
+        id: bump
+        uses: sjktools/repoutils/.github/actions/uv-bump@v0.6.3
+
+  push:
+    needs: bump
+    if: needs.bump.outputs.bumped == 'true'
+    runs-on: ubuntu-latest
+    environment: uv-bump
+    # UV_BUMP_TOKEN does the writing.
+    permissions:
+      contents: read
+    timeout-minutes: 5
+
+    steps:
+      - name: Open the pull request
+        uses: sjktools/repoutils/.github/actions/uv-bump-push@v0.6.3
+        with:
+          version: ${{ needs.bump.outputs.version }}
+          token: ${{ secrets.UV_BUMP_TOKEN }}

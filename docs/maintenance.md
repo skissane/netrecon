@@ -4,19 +4,35 @@ Repository maintainers own **Maintenance patches** in Actions.
 Use Disable workflow there to stop both jobs, or remove the corresponding trigger to stop one.
 Both use only contents read on GitHub-hosted runners, disable checkout credential persistence and setup caching, and upload run artifacts for seven days.
 Neither pushes, merges, comments, publishes or needs a deployment environment.
+CI's `dependabot-push` job (see [Dependabot lock corrections](#dependabot-lock-corrections)) and [Bump uv](#bump-uv) are the only automated pushes.
 
 * **tools** runs Tuesday at 06:17 UTC or by manual dispatch on master.
-  It checks the latest 100 releases of uv and just, skips prereleases and releases younger than seven days, and only raises versions.
-  Review the Dockerfile, project minimum, lock, justfile and workflow pins together.
+  It checks the latest 100 releases of just, skips prereleases and releases younger than seven days, and only raises versions.
+  Review the justfile and workflow pins together.
+  **Bump uv** handles uv.
 * **corrections** runs on same-repository Dependabot PRs authored and triggered by the bot.
   It reproduces the bot's package versions from the merge base, aligns direct dependency minimums, formats Python, templates and the justfile, and refreshes actions.lock.
   A different package selection fails the job for manual review.
+  CI's `dependabot-push` already pushes the `pyproject.toml` and `uv.lock` part (see [Dependabot lock corrections](#dependabot-lock-corrections)), so the patch matters for formatting and actions.lock.
 
 Download the artifact named for the exact checkout SHA.
 An empty patch means no changes.
 Treat the patch as untrusted, inspect it and check that the branch still points at that SHA.
 Run `git apply --check maintenance.patch` then `git apply maintenance.patch` in a clean checkout and run `just check` before proposing changes.
 Never feed PR artifacts directly into a privileged job.
+
+## Dependabot lock corrections
+
+CI's `dependabot-fix` job runs on PRs whose actor is `dependabot[bot]`.
+It re-locks `uv.lock` with the pinned uv from the merge base, syncs the `pyproject.toml` minimums to it, and uploads any commit as a Git bundle.
+It holds no write-capable token, as `uv lock` may run a bumped sdist's build backend.
+`dependabot-push` runs nothing from the branch: it checks that the bundle is one commit on the PR head changing only `pyproject.toml` and `uv.lock`, and pushes it with a lease.
+When it pushes, that run's `test`, `screenshots` and `exolot` are skipped, and the run the push triggers checks the fixed commit.
+
+The push uses `DEPENDABOT_FIX_TOKEN`, which must be a Dependabot secret (Settings → Secrets and variables → Dependabot), as Dependabot's runs get no Actions secrets.
+Use a fine-grained personal access token for this repository with Contents read and write only, without Workflows, so a bundle can't change workflows.
+A `GITHUB_TOKEN` push would trigger no CI run.
+Without the secret, `dependabot-push` fails and the PR keeps failing `just requirements-check` until fixed by hand.
 
 ## Labels and dependency updates
 
@@ -29,9 +45,24 @@ Until then GitHub skips the missing `type:maintenance` label on dependency PRs.
 
 Dependabot checks uv packages, GitHub Actions and Docker images weekly with a seven-day cooldown.
 All three request `dependencies` and `type:maintenance` in place of automatic ecosystem labels.
-The only exception to version updates is the uv image.
-Maintainers must review and submit the weekly **tools** patch for that image, the project minimum and workflow pins together.
-If the job is disabled, run `bash .github/update-tools.sh UV_VERSION JUST_VERSION` with the chosen stable versions.
+The only exception to version updates is the uv image, which **Bump uv** updates with the other uv pins.
+If the **tools** job is disabled, run `bash .github/update-tools.sh JUST_VERSION` with the chosen stable version.
+
+## Bump uv
+
+**Bump uv** (`bump-uv.yml`) runs Monday at 06:23 UTC, four hours after Dependabot's weekly uv run, or by manual dispatch on master.
+It opens a PR raising `[tool.uv] required-version`, every uv pin in the workflows, the Dockerfile's uv image and `uv.lock` to the uv version Dependabot's newest uv run used.
+It does nothing if uv is already at that version or that version's PR is open.
+Its `bump` job re-locks with only a read-only `GITHUB_TOKEN` and hands `uv.lock` on as an artifact.
+Its `push` job opens the PR with `UV_BUMP_TOKEN` in the `uv-bump` environment, which only master can deploy to.
+
+Setup:
+
+1. Create a fine-grained personal access token for this repository with Contents, Pull requests and Workflows read and write.
+2. Create the `uv-bump` environment with deployment branches limited to master (`just github-settings-ensure` does this from `pyproject.toml`).
+3. Add the token to that environment as `UV_BUMP_TOKEN`.
+
+To bump by hand, run `uv run --only-group repoutils repoutils dependabot-uv bump --version UV_VERSION`.
 
 Under [#135](https://github.com/skissane/netrecon/issues/135), maintainers still need to verify that sjktools/repoutils includes this repository in DOWNSTREAM_REPOS and opens a working coordinated update.
 Until then, review Dependabot proposals for the package and actions together in one PR, refresh uv.lock and actions.lock and run `just check-pins`.
@@ -40,11 +71,11 @@ Once a downstream PR demonstrates coverage, ignore `repoutils` under uv and `sjk
 
 ## Policy and trial
 
-The taxtracker and exolot workflows separate generation from token-backed pushes.
-Keep push and merge automation deferred for independent approval.
+The taxtracker and exolot workflows separate generation from token-backed pushes, as `dependabot-fix` with `dependabot-push` and **Bump uv**'s `bump` with `push` do here.
+Keep other push and merge automation deferred for independent approval.
 A future autofix should require an explicit request by a verified maintainer with write access on a same-repository PR, reject forks and stale heads, and validate the file list in a separate trusted job before a conditional push.
 Give only that job contents write, exclude workflow edits and grant no merge authority.
-Tool PR creation involving workflows would separately require workflow, contents and pull request write access.
+Tool PR creation involving workflows requires workflow, contents and pull request write access, which only `UV_BUMP_TOKEN` has.
 
 CI runs `just check-workflows`, `just check-checkout-credentials` and `just check-justfile` through `just check`.
 See pyproject.toml for the exact omissions.

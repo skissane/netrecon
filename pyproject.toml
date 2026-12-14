@@ -74,8 +74,14 @@ tolerated = ["ios", "pyemscripten"]
 
 # GitHub supplies GITHUB_TOKEN automatically. SCREENSHOTS_TOKEN is a user token
 # that can upload PR comment attachments, which GITHUB_TOKEN can't.
+# DEPENDABOT_FIX_TOKEN pushes ci.yml's dependabot-fix commit (contents write
+# only); Dependabot's runs get only Dependabot secrets.
 [tool.repoutils.secrets]
 actions = ["SCREENSHOTS_TOKEN"]
+dependabot = ["DEPENDABOT_FIX_TOKEN"]
+# bump-uv.yml opens its PR, which changes workflows, with this; only master
+# can deploy to the uv-bump environment.
+environments.uv-bump = ["UV_BUMP_TOKEN"]
 
 [tool.repoutils.variables]
 actions = []
@@ -279,6 +285,14 @@ private-vulnerability-reporting = true
 secret-protection = true
 push-protection = true
 
+# The deployment environments `repoutils github-settings` checks or creates.
+# Only master can deploy to uv-bump, which holds UV_BUMP_TOKEN for bump-uv.yml,
+# so a branch's own copy of a workflow can't read it.
+[tool.repoutils.environments.uv-bump]
+deployment-branches = "selected"
+allowed-branches = ["master"]
+allowed-tags = []
+
 [tool.repoutils.rulesets.main]
 include = ["~DEFAULT_BRANCH"]
 bypass = []
@@ -468,18 +482,15 @@ name = "if TYPE_CHECKING:"
 message = "Import at runtime unless that causes an import cycle or a measurable cost."
 
 [tool.repoutils.workflows]
-# Read-only maintenance replaces push, merge and comment workflows.
+# Read-only maintenance replaces the other push, merge and comment workflows.
 # No AI integrations or secret exports.
 omit = [
     "fix.yml", "fix-push.yml", "autofix-comment.yml", "claude.yml", "claude-code-review.yml",
-    "bump-uv.yml", "dependabot-merge.yml", "inspect-secrets.yml", "export-secrets.yml",
+    "dependabot-merge.yml", "inspect-secrets.yml", "export-secrets.yml",
 ]
 # CI combines build and coverage in test, runs reports as a matrix and
-# invokes posting commands directly. Corrections run separately.
-omit-jobs."ci.yml" = [
-    "build", "coverage", "long-files", "added-strings", "secrets-export", "dependabot-fix", "dependabot-push",
-]
+# invokes posting commands directly.
+omit-jobs."ci.yml" = ["build", "coverage", "long-files", "added-strings", "secrets-export"]
 omit-actions."ci.yml" = [
-    "export-secrets-test", "push-bundle", "post-patch-coverage", "post-coverage-status",
-    "long-files", "added-strings", "dependabot-fix",
+    "export-secrets-test", "post-patch-coverage", "post-coverage-status", "long-files", "added-strings",
 ]
