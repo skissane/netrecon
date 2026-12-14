@@ -32,6 +32,6 @@ updates:
       interval: "weekly"
     cooldown:
       default-days: 7
-    # Maintenance patches updates the image and all matching pins together.
+    # bump-uv.yml updates the image with every other uv pin.
     ignore:
       - dependency-name: "astral-sh/uv"
