@@ -62,6 +62,7 @@ class Owner(models.Model):
     name = models.CharField(max_length=200, unique=True)
     kind = models.CharField(max_length=20, choices=Kind, default=Kind.PERSON)
     notes = models.TextField(blank=True)
+    school = models.ForeignKey("core.School", on_delete=models.SET_NULL, null=True, blank=True, related_name="students")
     usual_people = models.ManyToManyField(
         "self",
         symmetrical=False,
@@ -73,6 +74,17 @@ class Owner(models.Model):
 
     class Meta:
         ordering = ["name"]
+        constraints = [
+            models.CheckConstraint(
+                condition=models.Q(school__isnull=True) | models.Q(kind="person"), name="only_person_can_have_school"
+            )
+        ]
+
+    @override
+    def clean(self) -> None:
+        super().clean()
+        if self.school_id is not None and self.kind != self.Kind.PERSON:
+            raise ValidationError({"school": "Only a person can attend a school."})
 
     @override
     def __str__(self) -> str:

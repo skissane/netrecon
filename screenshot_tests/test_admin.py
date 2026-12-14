@@ -30,8 +30,8 @@ from netrecon.collector.sources import fingerbank
 from netrecon.core import cf_access, upgrade
 from netrecon.core import views as core_views
 from netrecon.core.management.commands.ensure_superuser import DEFAULT_USERNAME
-from netrecon.core.models import Jurisdiction, SchoolTerm
-from netrecon.inventory.models import FingerbankState, UpdateCheckState, UpgradeRun
+from netrecon.core.models import Jurisdiction, School, SchoolTerm
+from netrecon.inventory.models import FingerbankState, Owner, UpdateCheckState, UpgradeRun
 from screenshot_tests import fake_ai_usage, fake_network
 from tests.core.test_school_days import CALENDAR
 
@@ -153,6 +153,8 @@ def network(admin: User, host: Path, commit: str, now: datetime) -> fake_network
     """The whole made-up network, so each page shows the same one."""
     network = fake_network.create_network(now)
     region, _ = Jurisdiction.objects.get_or_create(code="NSW", defaults={"name": "New South Wales"})
+    school = School.objects.create(name="Example Primary", jurisdiction=region, time_zone="Australia/Sydney")
+    Owner.objects.filter(name="Sam").update(school=school)
     SchoolTerm.objects.create(jurisdiction=region, year=2026, term=1, start_date="2026-01-27", end_date="2026-04-02")
     fake_network.create_heartbeat(now)
     fake_network.create_events(network, now)
@@ -278,6 +280,10 @@ def _screenshot(page: Page, name: str) -> None:
     [
         ("/admin/now/", "now"),
         ("/admin/core/jurisdiction/", "jurisdictions"),
+        ("/admin/core/school/", "schools"),
+        ("/admin/core/school/add/", "add-school"),
+        ("/admin/inventory/owner/", "owners"),
+        ("/admin/inventory/owner/add/", "add-owner"),
         ("/admin/core/schoolterm/", "school-terms"),
         ("/admin/core/schoolterm/import/", "import-school-terms"),
         ("/admin/cast/", "cast"),

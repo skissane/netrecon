@@ -234,7 +234,7 @@ class InterfaceInline(admin.TabularInline[Interface, Device]):
 class OwnerAdminForm(forms.ModelForm[Owner]):
     class Meta:
         model = Owner
-        fields = ("name", "kind", "usual_people", "notes")
+        fields = ("name", "kind", "school", "usual_people", "notes")
 
     def clean_name(self) -> str:
         name: str = self.cleaned_data["name"].strip()
@@ -261,11 +261,15 @@ class OwnerAdminForm(forms.ModelForm[Owner]):
 @admin.register(Owner)
 class OwnerAdmin(admin.ModelAdmin[Owner]):
     form = OwnerAdminForm
-    list_display = ("name", "kind", "device_count", "usual_people_display")
-    list_filter = ("kind",)
+    list_display = ("name", "kind", "school", "device_count", "usual_people_display")
+    list_filter = ("kind", "school")
+    list_select_related = ("school__jurisdiction",)
     search_fields = ("name", "notes")
-    fields = ("name", "kind", "usual_people", "notes")
+    fields = ("name", "kind", "school", "usual_people", "notes")
     filter_horizontal = ("usual_people",)
+
+    class Media:
+        css = {"all": ("inventory/owner.css",)}
 
     @override
     def get_queryset(self, request: HttpRequest) -> QuerySet[Owner]:

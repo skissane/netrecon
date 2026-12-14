@@ -1,6 +1,8 @@
-from datetime import date
+from datetime import date, time
 from typing import override
+from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
+from django.conf import settings
 from django.core.exceptions import ValidationError
 from django.db import models
 from django.db.models.functions import Cast, Substr
@@ -57,3 +59,44 @@ def _validate_dates(year: object, start: object, end: object) -> None:
         errors["end_date"] = "The term cannot end before it starts."
     if errors:
         raise ValidationError(errors)
+
+
+def default_school_time_zone() -> str:
+    return settings.TIME_ZONE
+
+
+def validate_time_zone(value: str) -> None:
+    try:
+        ZoneInfo(value)
+    except (ZoneInfoNotFoundError, ValueError) as exc:
+        raise ValidationError("Enter a valid IANA time zone.") from exc
+
+
+class School(models.Model):
+    """Daily hours are wall-clock times in the school's own time zone."""
+
+    name = models.CharField(max_length=200)
+    jurisdiction = models.ForeignKey(Jurisdiction, on_delete=models.PROTECT, related_name="schools")
+    time_zone = models.CharField(max_length=100, default=default_school_time_zone, validators=[validate_time_zone])
+    start_time = models.TimeField(default=time(9))
+    end_time = models.TimeField(default=time(14))
+
+    class Meta:
+        ordering = ["name"]
+        constraints = [
+            models.CheckConstraint(condition=models.Q(end_time__gt=models.F("start_time")), name="valid_school_hours")
+        ]
+
+    @override
+    def clean(self) -> None:
+        super().clean()
+        if None not in (self.start_time, self.end_time) and self.end_time <= self.start_time:
+            raise ValidationError({"end_time": "End time must be after start time."})
+
+    def get_terms(self, year: int) -> models.QuerySet[SchoolTerm]:
+        """Resolve the school's calendar from its jurisdiction."""
+        return SchoolTerm.objects.filter(jurisdiction=self.jurisdiction, year=year).order_by("term")
+
+    @override
+    def __str__(self) -> str:
+        return f"{self.name} ({self.jurisdiction})"

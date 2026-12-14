@@ -1,0 +1,4 @@
+/* Keep an existing enrolment visible until it can be cleared. */
+#owner_form:has(#id_kind option:checked:not([value="person"])) .field-school:has(option[value=""]:checked) {
+    display: none;
+}
