@@ -8,6 +8,7 @@ from django.test import override_settings
 
 from netrecon.core.admin import SchoolForm
 from netrecon.core.models import Jurisdiction, School, SchoolTerm
+from netrecon.core.school_days import is_school_day_for
 from netrecon.inventory.models import Owner
 
 pytestmark = pytest.mark.django_db
@@ -78,3 +79,12 @@ def test_terms(school: School) -> None:
                 jurisdiction=region, year=year, term=1, start_date=date(year, 2, 1), end_date=date(year, 4, 1)
             )
     assert school.get_terms(2026).get().jurisdiction == school.jurisdiction
+
+
+def test_is_school_day_for(school: School) -> None:
+    SchoolTerm.objects.create(
+        jurisdiction=school.jurisdiction, year=2026, term=1, start_date=date(2026, 2, 2), end_date=date(2026, 4, 2)
+    )
+    assert is_school_day_for(school, date(2026, 2, 3)) is True
+    assert is_school_day_for(school, date(2026, 4, 7)) is False
+    assert is_school_day_for(school, date(2027, 2, 3), default=None) is None

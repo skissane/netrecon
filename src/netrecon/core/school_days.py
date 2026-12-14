@@ -7,7 +7,7 @@ from django.db import transaction
 from holidays import country_holidays
 from icalendar import Calendar
 
-from netrecon.core.models import Jurisdiction, SchoolTerm
+from netrecon.core.models import Jurisdiction, School, SchoolTerm
 
 
 @lru_cache(maxsize=64)
@@ -34,6 +34,19 @@ def is_school_day(day: date, *, jurisdiction: str = "NSW", default: bool | None 
     if not ranges:
         return default
     return any(start <= day <= end for start, end in ranges)
+
+
+@overload
+def is_school_day_for(school: School, day: date, *, default: bool = True) -> bool: ...
+
+
+@overload
+def is_school_day_for(school: School, day: date, *, default: None) -> bool | None: ...
+
+
+def is_school_day_for(school: School, day: date, *, default: bool | None = True) -> bool | None:
+    """Classify a local date with the school's calendar, which is its jurisdiction's for now."""
+    return is_school_day(day, jurisdiction=school.jurisdiction.code, default=default)
 
 
 _WEEK = re.compile(r"Term ([1-4]) Week ([1-9]\d*) \(([1-9]\d*) Wk Term\)")
