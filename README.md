@@ -137,6 +137,13 @@ Weekends and public holidays always return `False`.
 Other weekdays count as school days from the first through the last date of each term, including staff development days.
 If the jurisdiction has no terms for that year, weekdays outside public holidays return `True` unless you pass `default=False` or `default=None`.
 
+## Schools
+
+In Django admin, add a **School** with its jurisdiction, IANA time zone and daily hours (local wall-clock times).
+New schools default to `NETRECON_TIME_ZONE` and 09:00 to 14:00.
+On an **Owner** of kind person, select the school they attend.
+Call `netrecon.core.school_days.is_school_day_for(school, day)` to classify a local date with the school's calendar, which is its jurisdiction's terms for now.
+
 ## Development
 
 You need [uv](https://docs.astral.sh/uv/) and [just](https://just.systems/); Docker for the image recipes.

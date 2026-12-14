@@ -1,5 +1,7 @@
 from typing import override
+from zoneinfo import available_timezones
 
+from django import forms
 from django.contrib import admin
 from django.core.exceptions import PermissionDenied, ValidationError
 from django.http import HttpRequest, HttpResponse
@@ -8,7 +10,7 @@ from django.template.response import TemplateResponse
 from django.urls import URLPattern, path
 
 from netrecon.core import school_import
-from netrecon.core.models import Jurisdiction, SchoolTerm
+from netrecon.core.models import Jurisdiction, School, SchoolTerm
 
 admin.site.register(Jurisdiction)
 
@@ -51,3 +53,22 @@ class SchoolTermAdmin(admin.ModelAdmin[SchoolTerm]):
                     terms=sorted(terms.items()),
                 )
         return TemplateResponse(request, "admin/core/schoolterm/import.html", {**context, "form": form})
+
+
+def time_zone_choices() -> list[tuple[str, str]]:
+    return [(zone, zone) for zone in sorted(available_timezones())]
+
+
+class SchoolForm(forms.ModelForm[School]):
+    class Meta:
+        model = School
+        fields = ("name", "jurisdiction", "time_zone", "start_time", "end_time")
+        widgets = {"time_zone": forms.Select(choices=time_zone_choices())}
+
+
+@admin.register(School)
+class SchoolAdmin(admin.ModelAdmin[School]):
+    form = SchoolForm
+    list_display = ("name", "jurisdiction", "time_zone", "start_time", "end_time")
+    list_filter = ("jurisdiction",)
+    search_fields = ("name",)
