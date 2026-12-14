@@ -51,9 +51,11 @@ jobs:
           if-no-files-found: error
 
   # Publish the report as data using only the base commit's tooling.
+  # !cancelled(), as its ancestor dependabot-fix is skipped on most runs.
   post-exolot:
     needs: exolot
     if: >-
+      !cancelled() && needs.exolot.result == 'success' &&
       github.event_name == 'pull_request' &&
       github.event.pull_request.head.repo.full_name == github.repository &&
       github.event.pull_request.user.login != 'dependabot[bot]' &&
