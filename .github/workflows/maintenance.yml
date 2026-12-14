@@ -27,22 +27,21 @@ jobs:
           uv-version: "0.13.5"
           just-version: "1.58.0"
           enable-cache: false
-      - name: Select stable releases at least a week old
+      # bump-uv.yml bumps uv.
+      - name: Select a stable just release at least a week old
         shell: bash
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          for repo in astral-sh/uv casey/just; do
-            gh api "repos/$repo/releases?per_page=100" |
-              jq -er '[.[] | select(.draft or .prerelease | not)
-                | select((.published_at | fromdateiso8601) <= now - 604800)
-                | .tag_name | select(test("^[0-9]+\\.[0-9]+\\.[0-9]+$"))]
-                | max_by(split(".") | map(tonumber))' > "$RUNNER_TEMP/${repo##*/}.version"
-          done
+          gh api "repos/casey/just/releases?per_page=100" |
+            jq -er '[.[] | select(.draft or .prerelease | not)
+              | select((.published_at | fromdateiso8601) <= now - 604800)
+              | .tag_name | select(test("^[0-9]+\\.[0-9]+\\.[0-9]+$"))]
+              | max_by(split(".") | map(tonumber))' > "$RUNNER_TEMP/just.version"
       - name: Update matching pins
         run: |
-          bash .github/update-tools.sh "$(cat "$RUNNER_TEMP/uv.version")" "$(cat "$RUNNER_TEMP/just.version")"
-          git diff --exit-code -- . ':(exclude)Dockerfile' ':(exclude)justfile' ':(exclude)pyproject.toml' ':(exclude)uv.lock' ':(exclude).github/workflows/*.yml'
+          bash .github/update-tools.sh "$(cat "$RUNNER_TEMP/just.version")"
+          git diff --exit-code -- . ':(exclude)justfile' ':(exclude).github/workflows/*.yml'
           git diff > maintenance.patch
       - uses: actions/upload-artifact@v7.0.2
         with:
