@@ -74,8 +74,11 @@ tolerated = ["ios", "pyemscripten"]
 
 # GitHub supplies GITHUB_TOKEN automatically. SCREENSHOTS_TOKEN is a user token
 # that can upload PR comment attachments, which GITHUB_TOKEN can't.
+# DEPENDABOT_FIX_TOKEN pushes ci.yml's dependabot-fix commit (contents write
+# only); Dependabot's runs get only Dependabot secrets.
 [tool.repoutils.secrets]
 actions = ["SCREENSHOTS_TOKEN"]
+dependabot = ["DEPENDABOT_FIX_TOKEN"]
 # bump-uv.yml opens its PR, which changes workflows, with this; only master
 # can deploy to the uv-bump environment.
 environments.uv-bump = ["UV_BUMP_TOKEN"]
@@ -486,11 +489,8 @@ omit = [
     "dependabot-merge.yml", "inspect-secrets.yml", "export-secrets.yml",
 ]
 # CI combines build and coverage in test, runs reports as a matrix and
-# invokes posting commands directly. Corrections run separately.
-omit-jobs."ci.yml" = [
-    "build", "coverage", "long-files", "added-strings", "secrets-export", "dependabot-fix", "dependabot-push",
-]
+# invokes posting commands directly.
+omit-jobs."ci.yml" = ["build", "coverage", "long-files", "added-strings", "secrets-export"]
 omit-actions."ci.yml" = [
-    "export-secrets-test", "push-bundle", "post-patch-coverage", "post-coverage-status",
-    "long-files", "added-strings", "dependabot-fix",
+    "export-secrets-test", "post-patch-coverage", "post-coverage-status", "long-files", "added-strings",
 ]

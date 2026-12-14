@@ -17,8 +17,10 @@ permissions:
   contents: read
 
 jobs:
+  # Skips a commit dependabot-fix is replacing, as do test and screenshots.
   exolot:
-    if: github.event_name == 'pull_request'
+    needs: dependabot-fix
+    if: ${{ always() && github.event_name == 'pull_request' && (needs.dependabot-fix.result == 'skipped' || (needs.dependabot-fix.result == 'success' && !needs.dependabot-fix.outputs.head)) }}
     runs-on: ubuntu-latest
     timeout-minutes: 15
     steps:
@@ -49,9 +51,11 @@ jobs:
           if-no-files-found: error
 
   # Publish the report as data using only the base commit's tooling.
+  # !cancelled(), as its ancestor dependabot-fix is skipped on most runs.
   post-exolot:
     needs: exolot
     if: >-
+      !cancelled() && needs.exolot.result == 'success' &&
       github.event_name == 'pull_request' &&
       github.event.pull_request.head.repo.full_name == github.repository &&
       github.event.pull_request.user.login != 'dependabot[bot]' &&
@@ -135,7 +139,11 @@ jobs:
           uv run --locked --only-group repoutils repoutils "$REPORT" --directory head \
             --base "$BASE" --commit "$COMMIT" --post "$PR" --author 'github-actions[bot]'
 
+  # Skipped when dependabot-fix commits a fix: the run its push triggers tests
+  # the fixed commit. Its dependents check needs.test.result themselves.
   test:
+    needs: dependabot-fix
+    if: ${{ always() && (needs.dependabot-fix.result == 'skipped' || (needs.dependabot-fix.result == 'success' && !needs.dependabot-fix.outputs.head)) }}
     permissions:
       contents: read
       checks: read
@@ -225,6 +233,8 @@ jobs:
   # Takes light and dark screenshots of admin pages showing a made-up network
   # (screenshot_tests/), for post-screenshots to show on the PR.
   screenshots:
+    needs: dependabot-fix
+    if: ${{ always() && (needs.dependabot-fix.result == 'skipped' || (needs.dependabot-fix.result == 'success' && !needs.dependabot-fix.outputs.head)) }}
     runs-on: ubuntu-latest
     timeout-minutes: 15
     steps:
@@ -379,3 +389,85 @@ jobs:
           uv run --locked --only-group repoutils repoutils post-coverage-status "$COMMIT" \
             --report "$reports/coverage.xml" --patch-report "$reports/patch-coverage.json" \
             --base "$BASE" --run-url "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID"
+
+  # Runs on a Dependabot branch, whose bumped dependency we don't trust:
+  # checkout doesn't persist credentials, and nothing installs the project or
+  # its dependencies (the dependabot-fix action runs repoutils from source with
+  # the runner's python3), but `uv lock` may still build a bumped sdist to read
+  # its metadata. So this job never references the write-capable
+  # DEPENDABOT_FIX_TOKEN, and the action hands its commit to dependabot-push as
+  # a Git bundle. GITHUB_TOKEN is read-only on Dependabot runs whatever this
+  # job asks for, so ask for read.
+  dependabot-fix:
+    if: >-
+      github.event_name == 'pull_request' &&
+      github.event.pull_request.head.repo.full_name == github.repository &&
+      github.event.pull_request.user.login == 'dependabot[bot]' &&
+      github.actor == 'dependabot[bot]' && github.triggering_actor == 'dependabot[bot]'
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: read
+    outputs:
+      head: ${{ steps.fix.outputs.head }}
+    steps:
+      # The PR head from the event, which dependabot-push checks the fix is a
+      # single commit on, not the branch, which may have moved since.
+      - uses: actions/checkout@v7.0.1
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          # The base branch and history too, for dependabot-relock's merge base.
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Install uv
+        uses: astral-sh/setup-uv@v10.4.2
+        with:
+          version: "0.13.5"
+          enable-cache: false
+
+      # Dependabot's uv may write uv.lock in a newer format than ours, changing
+      # lines unrelated to the bump, so this redoes its version changes with
+      # our uv, syncs the dependency minimums, and uploads any commit as the
+      # artifact dependabot-fix.
+      - name: Re-lock and sync dependency minimums
+        id: fix
+        uses: sjktools/repoutils/.github/actions/dependabot-fix@v0.6.3
+
+  # A fresh runner that runs no code from the Dependabot branch: it checks out
+  # the PR head, fetches the bundled commit onto it, checks it changes only
+  # pyproject.toml and uv.lock, and pushes it. DEPENDABOT_FIX_TOKEN is a
+  # Dependabot secret (only Dependabot's runs can read it) with contents write
+  # only, without the workflows permission, so a bundle can't change the
+  # workflows either.
+  dependabot-push:
+    needs: dependabot-fix
+    if: needs.dependabot-fix.outputs.head
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    timeout-minutes: 5
+    steps:
+      # The PR head from the event, not a dependabot-fix output, which code
+      # from the branch could have set.
+      - uses: actions/checkout@v7.0.1
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          persist-credentials: false
+
+      # Pushes with DEPENDABOT_FIX_TOKEN, not GITHUB_TOKEN, so the push triggers a
+      # new workflow run. The lease makes the push fail unless the branch is still
+      # at the PR head this run started from; if Dependabot has updated it, the
+      # run Dependabot's push triggers redoes the fix.
+      - name: Push the fix
+        uses: sjktools/repoutils/.github/actions/push-bundle@v0.6.3
+        with:
+          token: ${{ secrets.DEPENDABOT_FIX_TOKEN }}
+          artifact: dependabot-fix
+          branch: ${{ github.head_ref }}
+          start: ${{ github.event.pull_request.head.sha }}
+          expected-head: ${{ needs.dependabot-fix.outputs.head }}
+          single-commit: "true"
+          allow-paths: |
+            pyproject.toml
+            uv.lock
