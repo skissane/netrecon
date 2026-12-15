@@ -95,4 +95,4 @@ When a reformat warrants a blame exclusion, add `.git-blame-ignore-revs`, enable
 - Times are stored in UTC.
 - Tests warn-as-error (`filterwarnings = ["error"]`), so fix a warning rather than suppressing it.
 
-See [repository maintenance](docs/maintenance.md) for scheduled updates, Dependabot corrections and workflow permissions.
+See [repository maintenance](docs/maintenance.md) for scheduled updates, Dependabot corrections and merges, and workflow permissions.
