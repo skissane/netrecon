@@ -4,7 +4,7 @@ Repository maintainers own **Maintenance patches** in Actions.
 Use Disable workflow there to stop both jobs, or remove the corresponding trigger to stop one.
 Both use only contents read on GitHub-hosted runners, disable checkout credential persistence and setup caching, and upload run artifacts for seven days.
 Neither pushes, merges, comments, publishes or needs a deployment environment.
-CI's `dependabot-push` job (see [Dependabot lock corrections](#dependabot-lock-corrections)), [PR Fixes](#pr-fixes) and [Bump uv](#bump-uv) are the only automated pushes, and [Dependabot merge](#dependabot-merge) is the only automated merge.
+CI's `dependabot-push` job (see [Dependabot lock corrections](#dependabot-lock-corrections)), [PR Fixes](#pr-fixes), [Bump uv](#bump-uv) and [Claude](#claude-workflows) are the only automated pushes, and [Dependabot merge](#dependabot-merge) is the only automated merge.
 
 * **tools** runs Tuesday at 06:17 UTC or by manual dispatch on master.
   It checks the latest 100 releases of just, skips prereleases and releases younger than seven days, and only raises versions.
@@ -112,6 +112,21 @@ Until then, review Dependabot proposals for the package and actions together in 
 Expect `just check-dependabot` to report two missing ignores.
 Once a downstream PR demonstrates coverage, ignore `repoutils` under uv and `sjktools/repoutils*` under GitHub Actions, remove the dependency omission in pyproject.toml and add `check-dependabot` to `just check`.
 
+## Claude workflows
+
+Start a comment, review or new issue's body with `@claude` to have Claude act on it (`claude.yml`), or with `@claude review` on a pull request for a review (`claude-code-review.yml`).
+`repoutils claude-route` sends each request to exactly one of them; `@claude` quoted mid-sentence starts nothing.
+Claude can read the checkout and CI results and run `git diff`, `git log` and `git show`, but not `just` or the tests, and the commands it runs get no secrets.
+`claude.yml` commits and pushes through the Claude GitHub App, which acts only for users with write access.
+Both append the [privacy rules](../AGENTS.md#privacy-this-is-a-public-repository-about-a-private-network) to Claude's system prompt.
+A same-repository PR that changes either workflow runs its own copy as a self-test and posts the report as a comment.
+
+Setup:
+
+1. Install the [Claude GitHub App](https://github.com/apps/claude) on this repository.
+2. Run `claude setup-token` and add the token as the Actions secret `CLAUDE_CODE_OAUTH_TOKEN`.
+   It bills the Claude subscription, not the API.
+
 ## Policy and trial
 
 The taxtracker and exolot workflows separate generation from token-backed pushes, as `dependabot-fix` with `dependabot-push` and **Bump uv**'s `bump` with `push` do here.
@@ -126,7 +141,7 @@ CI runs `just check-workflows`, `just check-checkout-credentials` and `just chec
 See pyproject.toml for the exact omissions.
 Existing matrix reports and combined test/build steps replace separate standard jobs.
 Publishing and screenshots are outside scope.
-No secret export, automated settings enforcement or AI comment workflows are required.
+No secret export or automated settings enforcement is required.
 
 The December 2026 read-only GitHub audit found master unprotected, squash merging and branch deletion enabled and zero deployment environments.
 Workflow files reference only the built-in GitHub token and no configured variables.
