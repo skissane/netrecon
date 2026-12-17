@@ -83,6 +83,9 @@ dependabot = ["DEPENDABOT_FIX_TOKEN"]
 # bump-uv.yml opens its PR, which changes workflows, with this; only master
 # can deploy to the uv-bump environment.
 environments.uv-bump = ["UV_BUMP_TOKEN"]
+# dependabot-merge.yml syncs and squash-merges Dependabot's PRs with this; only
+# master can deploy to the dependabot-merge environment.
+environments.dependabot-merge = ["DEPENDABOT_MERGE_TOKEN"]
 
 [tool.repoutils.variables]
 actions = []
@@ -294,6 +297,13 @@ deployment-branches = "selected"
 allowed-branches = ["master"]
 allowed-tags = []
 
+# Only master can deploy to dependabot-merge either, which holds
+# DEPENDABOT_MERGE_TOKEN for dependabot-merge.yml.
+[tool.repoutils.environments.dependabot-merge]
+deployment-branches = "selected"
+allowed-branches = ["master"]
+allowed-tags = []
+
 [tool.repoutils.rulesets.main]
 include = ["~DEFAULT_BRANCH"]
 bypass = []
@@ -483,11 +493,11 @@ name = "if TYPE_CHECKING:"
 message = "Import at runtime unless that causes an import cycle or a measurable cost."
 
 [tool.repoutils.workflows]
-# Read-only maintenance replaces the other push, merge and comment workflows.
+# Read-only maintenance replaces the other push and comment workflows.
 # No AI integrations or secret exports.
 omit = [
     "fix.yml", "fix-push.yml", "autofix-comment.yml", "claude.yml", "claude-code-review.yml",
-    "dependabot-merge.yml", "inspect-secrets.yml", "export-secrets.yml",
+    "inspect-secrets.yml", "export-secrets.yml",
 ]
 # CI combines build and coverage in test, runs reports as a matrix and
 # invokes posting commands directly.

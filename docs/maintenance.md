@@ -4,7 +4,7 @@ Repository maintainers own **Maintenance patches** in Actions.
 Use Disable workflow there to stop both jobs, or remove the corresponding trigger to stop one.
 Both use only contents read on GitHub-hosted runners, disable checkout credential persistence and setup caching, and upload run artifacts for seven days.
 Neither pushes, merges, comments, publishes or needs a deployment environment.
-CI's `dependabot-push` job (see [Dependabot lock corrections](#dependabot-lock-corrections)) and [Bump uv](#bump-uv) are the only automated pushes.
+CI's `dependabot-push` job (see [Dependabot lock corrections](#dependabot-lock-corrections)) and [Bump uv](#bump-uv) are the only automated pushes, and [Dependabot merge](#dependabot-merge) is the only automated merge.
 
 * **tools** runs Tuesday at 06:17 UTC or by manual dispatch on master.
   It checks the latest 100 releases of just, skips prereleases and releases younger than seven days, and only raises versions.
@@ -64,6 +64,22 @@ Setup:
 
 To bump by hand, run `uv run --only-group repoutils repoutils dependabot-uv bump --version UV_VERSION`.
 
+## Dependabot merge
+
+**Dependabot merge** (`dependabot-merge.yml`) runs only by manual dispatch on master.
+It syncs each open Dependabot PR with master and squash-merges them one at a time, with repoutils' `dependabot-merge` action.
+It skips a PR with conflicts, unresolved review threads or failed checks, and stops if a check on master fails.
+Dispatch it with `dry-run` first to see which PR it would act on.
+Without `fix.yml` and `fix-push.yml` ([#176](https://github.com/skissane/netrecon/issues/176)) it can't run PR Fixes, so a PR Dependabot won't rebase stays skipped.
+It merges with `DEPENDABOT_MERGE_TOKEN` in the `dependabot-merge` environment, which only master can deploy to.
+The main ruleset has no bypass, so the token's merges meet the same rules as a manual merge.
+
+Setup:
+
+1. Create a fine-grained personal access token for this repository with Contents, Pull requests, Workflows and Actions read and write.
+2. Create the `dependabot-merge` environment with deployment branches limited to master (`just github-settings-ensure` does this from `pyproject.toml`).
+3. Add the token to that environment as `DEPENDABOT_MERGE_TOKEN`.
+
 Under [#135](https://github.com/skissane/netrecon/issues/135), maintainers still need to verify that sjktools/repoutils includes this repository in DOWNSTREAM_REPOS and opens a working coordinated update.
 Until then, review Dependabot proposals for the package and actions together in one PR, refresh uv.lock and actions.lock and run `just check-pins`.
 Expect `just check-dependabot` to report two missing ignores.
@@ -72,10 +88,11 @@ Once a downstream PR demonstrates coverage, ignore `repoutils` under uv and `sjk
 ## Policy and trial
 
 The taxtracker and exolot workflows separate generation from token-backed pushes, as `dependabot-fix` with `dependabot-push` and **Bump uv**'s `bump` with `push` do here.
+**Dependabot merge** runs no code from the repository, so it needs no such split.
 Keep other push and merge automation deferred for independent approval.
 A future autofix should require an explicit request by a verified maintainer with write access on a same-repository PR, reject forks and stale heads, and validate the file list in a separate trusted job before a conditional push.
 Give only that job contents write, exclude workflow edits and grant no merge authority.
-Tool PR creation involving workflows requires workflow, contents and pull request write access, which only `UV_BUMP_TOKEN` has.
+Tool PR creation involving workflows requires workflow, contents and pull request write access, which only `UV_BUMP_TOKEN` and `DEPENDABOT_MERGE_TOKEN` have.
 
 CI runs `just check-workflows`, `just check-checkout-credentials` and `just check-justfile` through `just check`.
 See pyproject.toml for the exact omissions.
