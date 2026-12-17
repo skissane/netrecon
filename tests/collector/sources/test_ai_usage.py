@@ -324,9 +324,9 @@ class ExecFixture:
                 channel.sendall_stderr(self.stderr)
             channel.sendall(self.server.output)
             channel.send_exit_status(0)
+            channel.close()
         except paramiko.SSHException, EOFError, OSError:
             return  # the client hung up early, as it does on oversized output
-        channel.close()
 
     def close(self) -> None:
         self.listener.close()
