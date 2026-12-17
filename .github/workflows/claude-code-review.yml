@@ -170,12 +170,15 @@ jobs:
           # or https://code.claude.com/docs/en/cli-reference for available options.
           # The repository is public but developed against a private network, so
           # Claude gets AGENTS.md's privacy rules whatever it's asked to do.
+          # A review only reads: deny the git wrappers tag mode adds, which would
+          # let it commit and push to the PR's branch with the Claude app's token.
           # acceptEdits, not the action's default auto mode, in which a safety
           # review can approve a command outside --allowedTools; here, with no
           # one to ask, an unlisted command is denied.
           claude_args: |
             --permission-mode acceptEdits
             --allowedTools "Bash(git diff:*),Bash(git log:*),Bash(git show:*)"
+            --disallowedTools "Bash(git add:*),Bash(git commit:*),Bash(git push:*),Bash(git rm:*)"
             --append-system-prompt "${{ env.PRIVACY_PROMPT }}"
 
       - name: Extract self-test report

@@ -9,7 +9,7 @@ on:
   pull_request_review_comment:
     types: [created]
   issues:
-    types: [opened, assigned]
+    types: [opened]
   pull_request_review:
     types: [submitted]
   # Self-test: a PR that changes this workflow runs its own copy of it, so the
