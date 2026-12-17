@@ -51,7 +51,7 @@ If the **tools** job is disabled, run `bash .github/update-tools.sh JUST_VERSION
 ## PR Fixes
 
 Comment `/autofix` on a pull request to merge its base branch in, run `just fix` and push the result.
-Only the repository owner's comment counts (`author_association` `OWNER`), and the comment must be only `/autofix`, give or take whitespace, optionally followed by a `---` line and a footer.
+Only the repository owner's comment counts (`author_association` `OWNER`, or `MEMBER` were the repository an organization's), and the comment must be only `/autofix`, give or take whitespace, optionally followed by a `---` line and a footer.
 It works on any same-repository PR, Dependabot's included.
 It fails for a closed or fork PR, and a branch that changed since the run started gets nothing pushed.
 
