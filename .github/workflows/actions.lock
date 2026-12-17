@@ -3,6 +3,9 @@
 # Docs: https://gh.io/actions-lockfile
 version: 'v0.0.3'
 workflows:
+    '.github/workflows/autofix-comment.yml':
+        - 'actions/checkout@v7.0.1'
+        - 'sjktools/repoutils@v0.6.3'
     '.github/workflows/bump-uv.yml':
         - 'actions/checkout@v7.0.1'
         - 'astral-sh/setup-uv@v10.4.2'
@@ -14,6 +17,13 @@ workflows:
         - 'astral-sh/setup-uv@v10.4.2'
         - 'sjktools/repoutils@v0.6.3'
     '.github/workflows/dependabot-merge.yml':
+        - 'sjktools/repoutils@v0.6.3'
+    '.github/workflows/fix-push.yml':
+        - 'actions/checkout@v7.0.1'
+        - 'sjktools/repoutils@v0.6.3'
+    '.github/workflows/fix.yml':
+        - 'actions/checkout@v7.0.1'
+        - 'actions/upload-artifact@v7.0.2'
         - 'sjktools/repoutils@v0.6.3'
     '.github/workflows/image.yml':
         - 'actions/checkout@v7.0.1'

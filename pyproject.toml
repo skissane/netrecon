@@ -80,6 +80,9 @@ tolerated = ["ios", "pyemscripten"]
 [tool.repoutils.secrets]
 actions = ["SCREENSHOTS_TOKEN"]
 dependabot = ["DEPENDABOT_FIX_TOKEN"]
+# fix-push.yml pushes /autofix's commits to a PR's branch with this; only
+# master can deploy to the autofix environment.
+environments.autofix = ["AUTOFIX_TOKEN"]
 # bump-uv.yml opens its PR, which changes workflows, with this; only master
 # can deploy to the uv-bump environment.
 environments.uv-bump = ["UV_BUMP_TOKEN"]
@@ -290,6 +293,13 @@ secret-protection = true
 push-protection = true
 
 # The deployment environments `repoutils github-settings` checks or creates.
+# Only master can deploy to autofix, which holds AUTOFIX_TOKEN for
+# fix-push.yml, so a branch's own copy of a workflow can't read it.
+[tool.repoutils.environments.autofix]
+deployment-branches = "selected"
+allowed-branches = ["master"]
+allowed-tags = []
+
 # Only master can deploy to uv-bump, which holds UV_BUMP_TOKEN for bump-uv.yml,
 # so a branch's own copy of a workflow can't read it.
 [tool.repoutils.environments.uv-bump]
@@ -493,11 +503,10 @@ name = "if TYPE_CHECKING:"
 message = "Import at runtime unless that causes an import cycle or a measurable cost."
 
 [tool.repoutils.workflows]
-# Read-only maintenance replaces the other push and comment workflows.
-# No AI integrations or secret exports.
+# Not ported yet: the Claude workflows (#177) and secret inspection and
+# export (#178, #179).
 omit = [
-    "fix.yml", "fix-push.yml", "autofix-comment.yml", "claude.yml", "claude-code-review.yml",
-    "inspect-secrets.yml", "export-secrets.yml",
+    "claude.yml", "claude-code-review.yml", "inspect-secrets.yml", "export-secrets.yml",
 ]
 # CI combines build and coverage in test, runs reports as a matrix and
 # invokes posting commands directly.
