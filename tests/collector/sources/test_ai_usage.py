@@ -319,10 +319,13 @@ class ExecFixture:
         channel = transport.accept(timeout=5)
         if channel is None or not self.server.ready.wait(5):
             return
-        if self.stderr:
-            channel.sendall_stderr(self.stderr)
-        channel.sendall(self.server.output)
-        channel.send_exit_status(0)
+        try:
+            if self.stderr:
+                channel.sendall_stderr(self.stderr)
+            channel.sendall(self.server.output)
+            channel.send_exit_status(0)
+        except paramiko.SSHException, EOFError, OSError:
+            return  # the client hung up early, as it does on oversized output
         channel.close()
 
     def close(self) -> None:
