@@ -119,7 +119,6 @@ Start a comment, review or new issue's body with `@claude` to have Claude act on
 Claude can read the checkout and CI results and run `git diff`, `git log` and `git show`, but no other command (`--permission-mode acceptEdits` denies them, where the action's default auto mode could approve one), and the commands it runs get no secrets.
 `claude.yml` commits and pushes through the Claude GitHub App, which acts only for users with write access.
 A review can't: `claude-code-review.yml` denies `git add`, `commit`, `push` and `rm`.
-Both deny reading `.git`, where the action keeps its write-capable token in `.git/config`.
 Both append the [privacy rules](../AGENTS.md#privacy-this-is-a-public-repository-about-a-private-network) to Claude's system prompt.
 A same-repository PR that changes either workflow runs its own copy as a self-test and posts the report as a comment.
 
