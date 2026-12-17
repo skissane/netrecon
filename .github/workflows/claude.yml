@@ -170,7 +170,11 @@ jobs:
           # or https://code.claude.com/docs/en/cli-reference for available options.
           # The repository is public but developed against a private network, so
           # Claude gets AGENTS.md's privacy rules whatever it's asked to do.
+          # acceptEdits, not the action's default auto mode, in which a safety
+          # review can approve a command outside --allowedTools; here, with no
+          # one to ask, an unlisted command is denied.
           claude_args: |
+            --permission-mode acceptEdits
             --allowedTools "Bash(git diff:*),Bash(git log:*),Bash(git show:*)"
             --append-system-prompt "${{ env.PRIVACY_PROMPT }}"
 

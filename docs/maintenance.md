@@ -116,7 +116,7 @@ Once a downstream PR demonstrates coverage, ignore `repoutils` under uv and `sjk
 
 Start a comment, review or new issue's body with `@claude` to have Claude act on it (`claude.yml`), or with `@claude review` on a pull request for a review (`claude-code-review.yml`).
 `repoutils claude-route` sends each request to exactly one of them; `@claude` quoted mid-sentence starts nothing.
-Claude can read the checkout and CI results and run `git diff`, `git log` and `git show`, but not `just` or the tests, and the commands it runs get no secrets.
+Claude can read the checkout and CI results and run `git diff`, `git log` and `git show`, but no other command (`--permission-mode acceptEdits` denies them, where the action's default auto mode could approve one), and the commands it runs get no secrets.
 `claude.yml` commits and pushes through the Claude GitHub App, which acts only for users with write access.
 Both append the [privacy rules](../AGENTS.md#privacy-this-is-a-public-repository-about-a-private-network) to Claude's system prompt.
 A same-repository PR that changes either workflow runs its own copy as a self-test and posts the report as a comment.
