@@ -4,7 +4,7 @@ Repository maintainers own **Maintenance patches** in Actions.
 Use Disable workflow there to stop both jobs, or remove the corresponding trigger to stop one.
 Both use only contents read on GitHub-hosted runners, disable checkout credential persistence and setup caching, and upload run artifacts for seven days.
 Neither pushes, merges, comments, publishes or needs a deployment environment.
-CI's `dependabot-push` job (see [Dependabot lock corrections](#dependabot-lock-corrections)) and [Bump uv](#bump-uv) are the only automated pushes, and [Dependabot merge](#dependabot-merge) is the only automated merge.
+CI's `dependabot-push` job (see [Dependabot lock corrections](#dependabot-lock-corrections)), [PR Fixes](#pr-fixes) and [Bump uv](#bump-uv) are the only automated pushes, and [Dependabot merge](#dependabot-merge) is the only automated merge.
 
 * **tools** runs Tuesday at 06:17 UTC or by manual dispatch on master.
   It checks the latest 100 releases of just, skips prereleases and releases younger than seven days, and only raises versions.
@@ -48,6 +48,33 @@ All three request `dependencies` and `type:maintenance` in place of automatic ec
 The only exception to version updates is the uv image, which **Bump uv** updates with the other uv pins.
 If the **tools** job is disabled, run `bash .github/update-tools.sh JUST_VERSION` with the chosen stable version.
 
+## PR Fixes
+
+Comment `/autofix` on a pull request to merge its base branch in, run `just fix` and push the result.
+Only the repository owner's comment counts (`author_association` `OWNER`, or `MEMBER` were the repository an organization's), and the comment must be only `/autofix`, give or take whitespace, optionally followed by a `---` line and a footer.
+It works on any same-repository PR, Dependabot's included.
+It fails for a closed or fork PR, and a branch that changed since the run started gets nothing pushed.
+
+* `autofix-comment.yml` runs on master's copy and runs nothing from the branch.
+  Its `autofix-start` action dispatches `fix.yml` on the PR's branch, waits for it and then dispatches `fix-push.yml` on master.
+  If the branch's `actions.lock` is incomplete, GitHub refuses to start `fix.yml`, so its `relock` job relocks the branch with no write-capable token and its `retry` job pushes that and starts again.
+* `fix.yml` (**PR Fixes**) runs on the PR's branch with no secrets and a read-only `GITHUB_TOKEN`.
+  It merges the base branch (failing on conflicts except in `uv.lock` and `actions.lock`, which it relocks), runs `just sync` and `just fix`, and uploads the new commits as a Git bundle.
+  It runs on the branch, not master, because its code can write to the Actions cache of the run's ref.
+  It can also be run by hand (Actions → PR Fixes → Run workflow, on the PR's branch).
+* `fix-push.yml` (**PR Fixes Push**) always runs master's copy and runs nothing from the branch.
+  Its `resolve` job checks the fix run against the PR, its `push` job checks the bundle holds at most a merge of the base and one commit changing nothing under `.github/workflows` except `actions.lock`, and pushes it with a lease, and its `report` job comments the outcome on the PR.
+
+It pushes with `AUTOFIX_TOKEN` in the `autofix` environment, which only master can deploy to, as a `GITHUB_TOKEN` push would trigger no CI run.
+
+Setup:
+
+1. Create a fine-grained personal access token for this repository with Contents and Workflows read and write (Workflows only so the push can change `actions.lock`).
+2. Create the `autofix` environment with deployment branches limited to master (`just github-settings-ensure` does this from `pyproject.toml`).
+3. Add the token to that environment as `AUTOFIX_TOKEN`.
+
+A branch made before `fix.yml` was on master has to merge master in before `/autofix` can run on it.
+
 ## Bump uv
 
 **Bump uv** (`bump-uv.yml`) runs Monday at 06:23 UTC, four hours after Dependabot's weekly uv run, or by manual dispatch on master.
@@ -70,7 +97,7 @@ To bump by hand, run `uv run --only-group repoutils repoutils dependabot-uv bump
 It syncs each open Dependabot PR with master and squash-merges them one at a time, with repoutils' `dependabot-merge` action.
 It skips a PR with conflicts, unresolved review threads or failed checks, and stops if a check on master fails.
 Dispatch it with `dry-run` first to see which PR it would act on.
-Without `fix.yml` and `fix-push.yml` ([#176](https://github.com/skissane/netrecon/issues/176)) it can't run PR Fixes, so a PR Dependabot won't rebase stays skipped.
+When Dependabot won't rebase a PR, it runs [PR Fixes](#pr-fixes) on it to merge master in.
 It merges with `DEPENDABOT_MERGE_TOKEN` in the `dependabot-merge` environment, which only master can deploy to.
 The main ruleset has no bypass, so the token's merges meet the same rules as a manual merge.
 
@@ -90,8 +117,9 @@ Once a downstream PR demonstrates coverage, ignore `repoutils` under uv and `sjk
 The taxtracker and exolot workflows separate generation from token-backed pushes, as `dependabot-fix` with `dependabot-push` and **Bump uv**'s `bump` with `push` do here.
 **Dependabot merge** runs no code from the repository, so it needs no such split.
 Keep other push and merge automation deferred for independent approval.
-A future autofix should require an explicit request by a verified maintainer with write access on a same-repository PR, reject forks and stale heads, and validate the file list in a separate trusted job before a conditional push.
-Give only that job contents write, exclude workflow edits and grant no merge authority.
+[PR Fixes](#pr-fixes) splits them likewise: it runs only on an explicit `/autofix` from the owner on a same-repository PR, rejects stale heads, and validates the bundle's commits and file list in master's `fix-push.yml` before a leased push.
+Only that push job holds a write token, and it has no merge authority.
+`AUTOFIX_TOKEN` needs Workflows write for `actions.lock` alone, so the job refuses any other change under `.github/workflows`.
 Tool PR creation involving workflows requires workflow, contents and pull request write access, which only `UV_BUMP_TOKEN` and `DEPENDABOT_MERGE_TOKEN` have.
 
 CI runs `just check-workflows`, `just check-checkout-credentials` and `just check-justfile` through `just check`.
