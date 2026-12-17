@@ -1,8 +1,8 @@
 name: PR Fixes on comment
 
-# A PR comment from the repo owner (or, in an organization, a member) that is
-# just `/autofix` (whitespace aside) runs the PR Fixes workflow (fix.yml) on the
-# PR's branch, as running it by hand would. This runs no code from the branch.
+# A PR comment from the repo owner that is just `/autofix` (whitespace aside,
+# optionally followed by a `---` line and a footer) runs the PR Fixes workflow
+# (fix.yml) on the PR's branch, as running it by hand would. This runs no code from the branch.
 # The dispatched run is the branch's copy of fix.yml, which holds no secrets;
 # master's copy of fix-push.yml checks what it made before pushing it.
 #
@@ -38,11 +38,11 @@ jobs:
   dispatch:
     # A cheap pre-filter; autofix-start checks the exact match, as expressions
     # can't trim whitespace.
-    # OWNER is a user-owned repository's owner; in an organization's
-    # repository its members, owners included, are MEMBER.
+    # Only the owner: this repository is user-owned, and in an organization's
+    # MEMBER would include members without write access.
     if: >-
       github.event.issue.pull_request &&
-      contains(fromJSON('["OWNER", "MEMBER"]'), github.event.comment.author_association) &&
+      github.event.comment.author_association == 'OWNER' &&
       contains(github.event.comment.body, '/autofix')
     runs-on: ubuntu-latest
     permissions:
