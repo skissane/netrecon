@@ -386,17 +386,16 @@ def test_suggest_merges_matches_lockdownd_device_names() -> None:
     assert {device.pk for device in suggestion.devices} == {first.device.pk, rotated.device.pk}
 
 
-def test_suggest_merges_matches_reverse_dns_names_by_first_label() -> None:
+def test_suggest_merges_ignores_address_and_passive_hostnames() -> None:
     wired = make_interface("02:00:5e:00:00:01", first_seen=T0)
-    make_fact(wired, "rdns", "hostname", "desk-pc.lan")
+    for source in ("rdns", "passive", "nmap"):
+        make_fact(wired, source, "hostname", "desk-pc.lan")
     wireless = make_interface("02:00:5e:00:00:02", first_seen=T0 + timedelta(hours=1))
     make_fact(wireless, "mdns", "hostname", "desk-pc.local.")
     for mac in ("02:00:5e:00:00:03", "02:00:5e:00:00:04"):
         make_fact(make_interface(mac, first_seen=T0), "rdns", "hostname", "192.0.2.30")
 
-    [suggestion] = suggest_merges()
-    assert suggestion.hostname == "desk-pc"
-    assert {device.pk for device in suggestion.devices} == {wired.device.pk, wireless.device.pk}
+    assert suggest_merges() == []
 
 
 def test_suggest_merges_matches_ssh_host_keys_and_deduplicates() -> None:
@@ -470,16 +469,14 @@ def test_suggest_merges_matches_tuya_device_id_and_deduplicates() -> None:
     ]
 
 
-def test_suggest_merges_matches_dhcp_option_81_hostname() -> None:
+def test_suggest_merges_ignores_dhcp_option_81_hostname() -> None:
     wired = make_interface("02:00:5e:00:00:01", first_seen=T0)
     make_fact(wired, "dhcp", "hostname", "win-box")
     make_fact(wired, "dhcp", "fqdn", "win-box.home.lan")
     wireless = make_interface("02:00:5e:00:00:02", first_seen=T0 + timedelta(hours=1))
     make_fact(wireless, "mdns", "hostname", "win-box.local")
 
-    [suggestion] = suggest_merges()
-    assert suggestion.hostname == "win-box"
-    assert {device.pk for device in suggestion.devices} == {wired.device.pk, wireless.device.pk}
+    assert suggest_merges() == []
 
 
 def test_merge_and_split_preserve_scan_requests() -> None:

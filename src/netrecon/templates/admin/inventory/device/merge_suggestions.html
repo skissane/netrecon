@@ -20,6 +20,7 @@
             <thead>
               <tr>
                 <th scope="col">Device</th>
+                <th scope="col">Evidence</th>
                 <th scope="col">Owner</th>
                 <th scope="col">Category</th>
                 <th scope="col">MACs</th>
@@ -33,6 +34,7 @@
                   <td>
                     <a href="{{ row.device.get_absolute_url }}">{{ row.device }}</a>
                   </td>
+                  <td>{{ row.evidence|join:" · " }}</td>
                   <td>{{ row.device.owner|default:"" }}</td>
                   <td>{{ row.device.category }}</td>
                   <td>{{ row.macs|join:", " }}</td>
@@ -43,9 +45,11 @@
             </tbody>
           </table>
           {% if can_merge %}
-            <div class="submit-row">
+            <form method="post" class="submit-row">
+              {% csrf_token %}
+              <button type="submit" name="dismiss" value="{{ suggestion.digest }}">Dismiss</button>
               <a href="{{ suggestion.merge_url }}" class="button default">Review and merge</a>
-            </div>
+            </form>
           {% endif %}
         </section>
       {% endfor %}

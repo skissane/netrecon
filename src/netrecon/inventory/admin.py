@@ -76,6 +76,7 @@ from netrecon.inventory.models import (
     Event,
     Fact,
     Interface,
+    MergeDismissal,
     Owner,
     ScanRequest,
     ScanRun,
@@ -590,10 +591,22 @@ class DeviceAdmin(admin.ModelAdmin[Device]):
             raise PermissionDenied
         suggestions = suggest_merges()
         can_merge = self.has_change_permission(request) and self.has_delete_permission(request)
+        if request.method == "POST":
+            if not can_merge:
+                raise PermissionDenied
+            digest = request.POST.get("dismiss")
+            for suggestion in suggestions:
+                if suggestion.digest == digest:
+                    MergeDismissal.objects.get_or_create(digest=digest)
+                    break
+            return HttpResponseRedirect(reverse("admin:inventory_device_merge_suggestions"))
         suggestion_rows = [
             {
                 "hostname": suggestion.hostname,
-                "device_rows": [_device_row(device) for device in suggestion.devices],
+                "digest": suggestion.digest,
+                "device_rows": [
+                    {**_device_row(device), "evidence": suggestion.evidence[device.pk]} for device in suggestion.devices
+                ],
                 "suggested_target": suggestion.suggested_target,
                 "merge_url": (
                     f"{reverse('admin:inventory_device_merge')}?ids="

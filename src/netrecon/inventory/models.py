@@ -847,3 +847,9 @@ class AiUsageLimit(models.Model):
     @override
     def __str__(self) -> str:
         return f"{self.key}: {self.used_fraction:.1%}"
+
+
+class MergeDismissal(models.Model):
+    """Digest of sorted device IDs and their shared identifying values."""
+
+    digest = models.CharField(max_length=64, primary_key=True)

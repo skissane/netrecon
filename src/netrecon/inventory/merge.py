@@ -7,7 +7,9 @@ re-home interfaces, events and timestamps atomically without losing history.
 
 import contextlib
 import dataclasses
+import hashlib
 import ipaddress
+import json
 from collections import defaultdict
 from collections.abc import Sequence
 from datetime import UTC, datetime
@@ -26,6 +28,7 @@ from netrecon.inventory.models import (
     Event,
     Fact,
     Interface,
+    MergeDismissal,
     ScanRequest,
 )
 
@@ -60,6 +63,8 @@ class MergeSuggestion:
     hostname: str
     devices: tuple[Device, ...]
     suggested_target: Device
+    digest: str
+    evidence: dict[int, list[str]]
 
 
 def _append_note(existing: str, entry: str, *, now: datetime) -> str:
@@ -242,22 +247,26 @@ def split_interface(
 
 def suggest_merges() -> list[MergeSuggestion]:
     """Suggest groups of non-ignored devices that share a normalised
-    ``hostname`` fact (from mDNS, WSD, NetBIOS or reverse DNS), a lockdownd
+    ``hostname`` fact (from mDNS, WSD or NetBIOS), a lockdownd
     device name, an SSH host key fingerprint, or a Tuya device ID."""
     rows = (
-        Fact.objects.filter(Q(key="hostname") | Q(key="friendly_name", source="lockdownd"))
+        Fact.objects.filter(
+            Q(key="hostname", source__in=("mdns", "netbios", "wsd")) | Q(key="friendly_name", source="lockdownd")
+        )
         .filter(interface__device__ignored=False)
         .exclude(value="")
-        .values_list("value", "interface__device_id")
+        .values_list("source", "key", "value", "interface__device_id")
         .distinct()
     )
 
     by_hostname: dict[str, set[int]] = defaultdict(set)
-    for raw_value, device_id in rows:
+    sources: dict[tuple[str, int], set[str]] = defaultdict(set)
+    for source, key, raw_value, device_id in rows:
         hostname = _normalize_hostname(raw_value)
         if not hostname or hostname in _IGNORED_HOSTNAMES:
             continue
         by_hostname[hostname].add(device_id)
+        sources[hostname, device_id].add(f"{key} from {source}")
 
     hostkey_rows = (
         Fact.objects.filter(source="ssh", key__startswith="hostkey_", interface__device__ignored=False)
@@ -289,30 +298,30 @@ def suggest_merges() -> list[MergeSuggestion]:
             continue
         by_tuya_id[tuya_id].add(device_id)
 
-    candidate_groups: list[tuple[str, frozenset[int]]] = []
-    seen_sets: set[frozenset[int]] = set()
-    for hostname in sorted(by_hostname):
-        ids = frozenset(by_hostname[hostname])
-        if len(ids) >= 2 and ids not in seen_sets:
-            seen_sets.add(ids)
-            candidate_groups.append((hostname, ids))
-
+    # Retain every match for a group, in display priority order.
+    groups: dict[frozenset[int], list[tuple[str, str]]] = defaultdict(list)
+    for hostname, members in sorted(by_hostname.items()):
+        if len(members) >= 2:
+            groups[frozenset(members)].append(("hostname", hostname))
     for fingerprint in sorted(by_hostkey, key=lambda fp: (hostkey_priority[fp], fp)):
-        ids = frozenset(by_hostkey[fingerprint])
-        if len(ids) >= 2 and ids not in seen_sets:
-            seen_sets.add(ids)
-            candidate_groups.append((f"SSH host key {fingerprint}", ids))
+        members = by_hostkey[fingerprint]
+        if len(members) >= 2:
+            groups[frozenset(members)].append(("SSH host key", fingerprint))
+    for tuya_id, members in sorted(by_tuya_id.items()):
+        if len(members) >= 2:
+            groups[frozenset(members)].append(("Tuya device", tuya_id))
 
-    for tuya_id in sorted(by_tuya_id):
-        ids = frozenset(by_tuya_id[tuya_id])
-        if len(ids) >= 2 and ids not in seen_sets:
-            seen_sets.add(ids)
-            candidate_groups.append((f"Tuya device {tuya_id}", ids))
-
-    if not candidate_groups:
+    if not groups:
         return []
 
-    all_device_ids = {pk for _label, ids in candidate_groups for pk in ids}
+    dismissed = set(MergeDismissal.objects.values_list("digest", flat=True))
+    all_device_ids = {pk for ids in groups for pk in ids}
+    hassh: dict[int, set[str]] = defaultdict(set)
+    for pk, value in Fact.objects.filter(
+        source="ssh", key="hassh", interface__device_id__in=all_device_ids
+    ).values_list("interface__device_id", "value"):
+        if value.strip():
+            hassh[pk].add(value.strip())
     devices_by_id = {
         device.pk: device
         for device in Device.objects.filter(pk__in=all_device_ids)
@@ -321,14 +330,24 @@ def suggest_merges() -> list[MergeSuggestion]:
     }
 
     suggestions: list[MergeSuggestion] = []
-    for label, ids in candidate_groups:
-        ordered = tuple(order_devices_for_merge([devices_by_id[pk] for pk in ids if pk in devices_by_id]))
-        if len(ordered) >= 2:
-            suggestions.append(
-                MergeSuggestion(
-                    hostname=label,
-                    devices=ordered,
-                    suggested_target=ordered[0],
-                )
-            )
+    for ids, matches in groups.items():
+        digest = hashlib.sha256(json.dumps([sorted(ids), sorted(matches)]).encode()).hexdigest()
+        if digest in dismissed or not ids.issubset(devices_by_id):
+            continue
+        ordered = tuple(order_devices_for_merge([devices_by_id[pk] for pk in ids]))
+        kind, value = matches[0]
+        label = value if kind == "hostname" else f"{kind} {value}"
+        evidence: dict[int, list[str]] = {}
+        for pk in ids:
+            details: list[str] = []
+            for kind, value in matches:
+                if kind == "hostname":
+                    details.extend(f"{source}: {value}" for source in sorted(sources[value, pk]))
+                elif kind == "SSH host key":
+                    details.append(f"host key from ssh: {value}")
+                else:
+                    details.append(f"device_id from tuya: {value}")
+            details.extend(f"hassh from ssh (supporting only): {v}" for v in sorted(hassh[pk]))
+            evidence[pk] = details
+        suggestions.append(MergeSuggestion(label, ordered, ordered[0], digest, evidence))
     return suggestions
