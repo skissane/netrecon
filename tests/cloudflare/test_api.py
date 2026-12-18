@@ -46,6 +46,24 @@ def test_get_all_uses_total_count() -> None:
     assert len(Client("t", fetch).get_all("/x")) == PER_PAGE + 1
 
 
+def test_get_all_uses_capped_per_page() -> None:
+    page = [{"id": i} for i in range(20)]
+    info = {"total_count": 45, "per_page": 20}
+    fetch = Pages([envelope(page, result_info=info), envelope(page, result_info=info), envelope(page[:5])])
+    assert len(Client("t", fetch).get_all("/x")) == 45
+
+
+def test_get_all_capped_per_page_without_total_count() -> None:
+    page = [{"id": i} for i in range(20)]
+    fetch = Pages([envelope(page, result_info={"per_page": 20}), envelope(page[:3], result_info={"per_page": 20})])
+    assert len(Client("t", fetch).get_all("/x")) == 23
+
+
+def test_get_all_ignores_bogus_per_page() -> None:
+    fetch = Pages([envelope([{"id": 1}], result_info={"per_page": True, "total_count": True})])
+    assert Client("t", fetch).get_all("/x") == [{"id": 1}]
+
+
 def test_get_all_without_result_info_fetches_while_pages_are_full() -> None:
     full = [{"id": i} for i in range(PER_PAGE)]
     fetch = Pages([envelope(full), envelope(full), envelope([])])

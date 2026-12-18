@@ -1,4 +1,5 @@
 import json
+import os
 import stat
 from pathlib import Path
 
@@ -54,3 +55,22 @@ def test_write_error(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None
 
 def test_default_output_is_under_gitignored_local() -> None:
     assert cli.DEFAULT_OUTPUT == Path(__file__).resolve().parents[2] / "local" / "cloudflare" / "dump.yaml"
+
+
+def test_write_failure_removes_temp_file(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    def fail(src: object, dst: object) -> None:
+        raise OSError(28, "No space left on device")
+
+    monkeypatch.setattr(os, "replace", fail)
+    with pytest.raises(OSError, match="No space left"):
+        cli.write_private(tmp_path / "dump.yaml", "x")
+    assert list(tmp_path.iterdir()) == []
+
+
+def test_error_without_filename(monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]) -> None:
+    def fail(path: Path, text: str) -> None:
+        raise OSError(28, "No space left on device")
+
+    monkeypatch.setattr(cli, "write_private", fail)
+    assert cli.main(["dump"], system(), FakeAPI()) == 1
+    assert capsys.readouterr().err == "netrecon-cf: No space left on device\n"

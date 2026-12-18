@@ -59,7 +59,9 @@ def test_select_account() -> None:
 def test_clean_redacts_and_drops() -> None:
     assert dump.clean(
         {
-            "zeta": [{"TunnelSecret": "x", "api_token": "y", "client_secret": None, "password": ""}],
+            "zeta": [
+                {"TunnelSecret": "x", "api_token": "y", "sp_private_key": "k", "client_secret": None, "password": ""}
+            ],
             "id": "i",
             "name": "n",
             "modified_on": "t",
@@ -71,7 +73,15 @@ def test_clean_redacts_and_drops() -> None:
         "name": "n",
         "id": "i",
         "secret": "<redacted>",
-        "zeta": [{"TunnelSecret": "<redacted>", "api_token": "<redacted>", "client_secret": None, "password": ""}],
+        "zeta": [
+            {
+                "TunnelSecret": "<redacted>",
+                "api_token": "<redacted>",
+                "sp_private_key": "<redacted>",
+                "client_secret": None,
+                "password": "",
+            }
+        ],
     }
 
 
@@ -99,6 +109,19 @@ def test_tunnel_hostnames() -> None:
         ],
     }
     assert dump.tunnel_hostnames(raw) == {"app.example.com", "dest.example.com", "self.example.com", "t.example.com"}
+
+
+@pytest.mark.parametrize(
+    ("domain", "host"),
+    [
+        ("https://App.example.com/path", "app.example.com"),
+        ("app.example.com:8443/path", "app.example.com"),
+        ("*.example.com", "*.example.com"),
+        ("[bad", "[bad"),
+    ],
+)
+def test_app_domains_with_scheme_port_or_path(domain: str, host: str) -> None:
+    assert dump.tunnel_hostnames({"apps": [{"domain": domain}]}) == {host}
 
 
 def test_normalize_keeps_only_tunnel_records() -> None:
@@ -135,6 +158,7 @@ def test_normalize_keeps_only_tunnel_records() -> None:
         ("x #y", '"x #y"'),
         ("", '""'),
         ('q"\\\n\t\r\x01\x7f', '"q\\"\\\\\\n\\t\\r\\u0001\\u007f"'),
+        ("a\x85b\u2028c\u2029d\x9fé", '"a\\u0085b\\u2028c\\u2029d\\u009fé"'),
         (None, "null"),
         (True, "true"),
         (False, "false"),

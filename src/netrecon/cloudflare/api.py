@@ -84,12 +84,19 @@ class Client:
 
 
 def _total_pages(info: object, count: int, page: int) -> int:
-    """Pages to fetch: ``total_pages``, else from ``total_count``, else one more while pages are full."""
+    """Pages to fetch: ``total_pages``, else from ``total_count``, else one more while pages are full.
+
+    Page size is ``result_info``'s ``per_page`` if given, else what was asked for.
+    """
     if isinstance(info, dict):
         total_pages = info.get("total_pages")
         if isinstance(total_pages, int):
             return total_pages
         total_count = info.get("total_count")
-        if isinstance(total_count, int):
-            return -(-total_count // PER_PAGE)
+        per_page = info.get("per_page")
+        # Some endpoints cap per_page below what was asked for, and say so.
+        size = per_page if isinstance(per_page, int) and not isinstance(per_page, bool) and per_page > 0 else PER_PAGE
+        if isinstance(total_count, int) and not isinstance(total_count, bool):
+            return -(-total_count // size)
+        return page + 1 if count >= size else page
     return page + 1 if count >= PER_PAGE else page

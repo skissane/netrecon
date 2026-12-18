@@ -6,6 +6,7 @@ dropped, lists sorted and keys in a stable order.
 """
 
 import re
+import urllib.parse
 from collections.abc import Mapping, Sequence
 from typing import Any
 
@@ -31,7 +32,7 @@ VOLATILE_KEYS = frozenset(
 )
 VOLATILE_SUFFIXES = ("_modified_on",)
 SECRET_KEYS = frozenset({"client_secret", "credentials", "password", "private_key", "secret", "token"})
-SECRET_SUFFIXES = ("_secret", "_token", "_password")
+SECRET_SUFFIXES = ("_secret", "_token", "_password", "_private_key")
 LEADING_KEYS = ("name", "id")
 
 
@@ -117,7 +118,17 @@ def _str(value: object) -> str:
 def _app_hosts(app: Mapping[str, Any]) -> set[str]:
     domains = [app.get("domain")] + [d.get("uri") for d in app.get("destinations") or [] if isinstance(d, dict)]
     domains += app.get("self_hosted_domains") or []
-    return {_str(d).split("/", 1)[0].lower() for d in domains if _str(d)}
+    return {_host(_str(d)) for d in domains if _str(d)}
+
+
+def _host(domain: str) -> str:
+    """The hostname in an Access domain, which may have a scheme, port or path."""
+    try:
+        parts = urllib.parse.urlsplit(domain if "://" in domain else f"//{domain}")
+        hostname = parts.hostname or parts.netloc
+    except ValueError:
+        hostname = domain
+    return hostname.lower()
 
 
 def _ingress_hosts(tunnel: Mapping[str, Any]) -> set[str]:
@@ -189,8 +200,13 @@ def _scalar(value: object) -> str:
 
 def _quote(text: str) -> str:
     """A YAML double-quoted scalar; JSON's escapes are valid YAML."""
-    escaped = "".join(_ESCAPES.get(c, c) if c in _ESCAPES or " " <= c != "\x7f" else f"\\u{ord(c):04x}" for c in text)
+    escaped = "".join(_ESCAPES.get(c, c) if c in _ESCAPES or _printable(c) else f"\\u{ord(c):04x}" for c in text)
     return f'"{escaped}"'
+
+
+def _printable(c: str) -> bool:
+    """Not a C0 or C1 control (NEL among them), DEL, or a Unicode line or paragraph separator."""
+    return c >= " " and not "\x7f" <= c <= "\x9f" and c not in "\u2028\u2029"
 
 
 _ESCAPES = {'"': '\\"', "\\": "\\\\", "\n": "\\n", "\t": "\\t", "\r": "\\r"}
