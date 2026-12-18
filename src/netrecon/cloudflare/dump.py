@@ -91,7 +91,8 @@ def clean(value: Any) -> Any:
         out: JSONObject = {}
         keys = sorted(value, key=lambda k: (LEADING_KEYS.index(k) if k in LEADING_KEYS else len(LEADING_KEYS), k))
         for key in keys:
-            if _is_volatile(key):
+            # Access objects repeat their id as uid.
+            if _is_volatile(key) or (key == "uid" and value[key] == value.get("id")):
                 continue
             item = value[key]
             if _is_secret(key) and item not in (None, "", [], {}):

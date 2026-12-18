@@ -20,6 +20,7 @@ identity_providers:
     id: idp-2
     config: {}
     type: onetimepin
+    uid: idp-2-other
 access_apps:
   - name: netrecon
     id: app-1
