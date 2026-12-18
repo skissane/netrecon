@@ -346,8 +346,7 @@ omit = [
     # No mechanical reformat to ignore.
     "blame-ignore-revs-check",
     # No build hooks or secret export in local checks.
-    "check-build-hooks", "secrets-export-test",
-    "inspect-secrets", "export-secrets",
+    "check-build-hooks", "secrets-export-test", "export-secrets",
 ]
 
 [tool.ruff]
@@ -505,8 +504,8 @@ name = "if TYPE_CHECKING:"
 message = "Import at runtime unless that causes an import cycle or a measurable cost."
 
 [tool.repoutils.workflows]
-# Not ported yet: secret inspection and export (#178, #179).
-omit = ["inspect-secrets.yml", "export-secrets.yml"]
+# Not ported yet: secret export (#179).
+omit = ["export-secrets.yml"]
 # CI combines build and coverage in test, runs reports as a matrix and
 # invokes posting commands directly.
 omit-jobs."ci.yml" = ["build", "coverage", "long-files", "added-strings", "secrets-export"]

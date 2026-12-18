@@ -256,3 +256,8 @@ github-settings-check *args:
 [positional-arguments]
 github-settings-ensure *args:
     {{ repoutils }} github-settings ensure "$@"
+
+# Run the Inspect Secrets workflow on the default branch and print what it found about each secret (token types, owners, expiry); needs a token with Actions write access
+[positional-arguments]
+inspect-secrets *args:
+    {{ repoutils }} secrets inspect-remote "$@"

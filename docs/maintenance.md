@@ -128,6 +128,18 @@ Setup:
 2. Run `claude setup-token` and add the token as the Actions secret `CLAUDE_CODE_OAUTH_TOKEN`.
    It bills the Claude subscription, not the API.
 
+## Inspect Secrets
+
+**Inspect Secrets** (`inspect-secrets.yml`) runs only by manual dispatch on master.
+It runs repoutils' `inspect-secrets` action once for the repository's secrets and once for each environment `[tool.repoutils.secrets]` lists.
+Its job summary shows each GitHub token's type, owner, expiry and SHA-256 prefix, never the value.
+It fails if GitHub rejects a token or one expires within 14 days, and warns about secrets a job gets that `pyproject.toml` doesn't list.
+Dependabot secrets such as `DEPENDABOT_FIX_TOKEN` can't be inspected, as only Dependabot's runs get them.
+
+`just inspect-secrets` dispatches it with the secret names at each level and prints the summary.
+It needs a token with Actions write access, such as `gh auth login`'s.
+Started from the Actions page instead, it can't tell an environment's own secrets from inherited ones.
+
 ## Policy and trial
 
 The taxtracker and exolot workflows separate generation from token-backed pushes, as `dependabot-fix` with `dependabot-push` and **Bump uv**'s `bump` with `push` do here.
