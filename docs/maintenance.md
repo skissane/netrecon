@@ -171,8 +171,8 @@ Existing matrix reports and combined test/build steps replace separate standard 
 Publishing to PyPI is outside scope.
 
 To trial a workflow once its token is set up, trigger it as its section describes: dispatch **Bump uv** on master, **Dependabot merge** on master with `dry-run` first, `/autofix` on a PR, and wait for a Dependabot PR for `dependabot-push`.
-Check the token permissions in job setup, the job summary, and that only the expected branch or PR changed.
-`just inspect-secrets` checks that every declared token is valid and not about to expire.
+Check the `GITHUB_TOKEN` permissions in job setup, the job summary, and that only the expected branch or PR changed.
+`just inspect-secrets` checks that every declared token except `DEPENDABOT_FIX_TOKEN` is valid and not about to expire.
 
 ## GitHub settings
 
