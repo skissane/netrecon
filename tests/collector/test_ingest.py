@@ -451,6 +451,16 @@ def test_first_hostkey_merges_into_older_and_respects_split() -> None:
     assert Device.objects.count() == 2
 
 
+def test_hostkey_merge_keeps_named_device() -> None:
+    ingest([obs(T0 - GAP), obs(T0, mac=OTHER_MAC)], gap=GAP)
+    named = Interface.objects.get(mac=OTHER_MAC).device
+    named.friendly_name = "Laptop"
+    named.save(update_fields=["friendly_name"])
+    ingest([ssh_key(MAC)], gap=GAP)
+    ingest([ssh_key(OTHER_MAC)], gap=GAP)
+    assert Device.objects.get() == named
+    assert Device.objects.get().friendly_name == "Laptop"
+
 def test_ambiguous_hostkey_batch_stays_separate() -> None:
     ingest([ssh_key(MAC), ssh_key(OTHER_MAC), ssh_key("02:00:5e:00:00:16")], gap=GAP)
     assert Device.objects.count() == 3

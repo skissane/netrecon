@@ -286,8 +286,7 @@ def create_events(network: FakeNetwork, now: datetime) -> None:
     Event.objects.create(
         kind=Event.Kind.AUTO_MERGED,
         device=phone.device,
-        detail=f"Merged Device 99 into Device {phone.device_id} by SSH host key SHA256:synthetic. "
-        "Use Split on the device page to undo.",
+        detail=f"merged Device 99 into Device {phone.device_id}: SSH host key SHA256:synthetic",
         created=now - timedelta(minutes=40),
     )
     Event.objects.create(

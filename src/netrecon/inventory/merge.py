@@ -319,17 +319,15 @@ def _hostkey_pairs(first_keys: dict[int, set[str]]) -> Iterator[tuple[frozenset[
 def auto_merge_hostkeys(first_keys: dict[int, set[str]]) -> None:
     """Consider the whole ingest batch before merging any pair, within its transaction."""
     for pair, fingerprint in _hostkey_pairs(first_keys):
-        target, source = Device.objects.filter(pk__in=pair).order_by("first_seen", "pk").prefetch_related("interfaces")
+        devices = Device.objects.filter(pk__in=pair).prefetch_related("interfaces")
+        target, source = order_devices_for_merge(list(devices))
         if target.is_host() or source.is_host() or any(i.is_self for d in (target, source) for i in d.interfaces.all()):
             continue
         merge_devices(target, [source], actor="SSH host key match")
         Event.objects.create(
             kind=Event.Kind.AUTO_MERGED,
             device=target,
-            detail=(
-                f"Merged {_device_label(source)} into {_device_label(target)} by SSH host key {fingerprint}. "
-                "Use Split on the device page to undo."
-            ),
+            detail=f"merged {_device_label(source)} into {_device_label(target)}: SSH host key {fingerprint}",
             created=timezone.now(),
         )
 
