@@ -29,6 +29,12 @@ The proxy should set `X-Forwarded-Proto: https`, as Cloudflare Tunnel does.
 To log in automatically through Cloudflare Access, also pass `--cf-access-team=https://example.cloudflareaccess.com` and `--cf-access-aud=<AUD>` to install.py and set your email address on the `netadmin` user.
 The admin's **Settings** page shows the settings in effect, and the URL the current request reached Django as.
 
+When a device first reports SSH host keys, netrecon automatically merges it with the one other non-ignored device that has the same keys, if there is exactly one.
+The merged device is the one the Merge page would pick: named before unnamed, then the oldest.
+This machine is excluded.
+If cloned machines share keys, follow the event to the device page and use Split.
+Set `NETRECON_AUTO_MERGE_HOSTKEY=0` to keep these matches as suggestions.
+
 ## Installing
 
 You need a Linux host with a wired connection to the LAN, Docker with the Compose plugin, Python 3.12 or later, and an address on the LAN, outside the router's DHCP pool, for the collector.

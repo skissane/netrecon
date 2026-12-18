@@ -12,7 +12,7 @@ import ipaddress
 import json
 import re
 from collections import defaultdict
-from collections.abc import Sequence
+from collections.abc import Iterator, Sequence
 from datetime import UTC, datetime
 
 from django.db import transaction
@@ -292,6 +292,46 @@ def _announced_names() -> tuple[dict[str, set[int]], _HostnameSources]:
     return by_hostname, sources
 
 
+def is_hostkey_fingerprint(value: str) -> bool:
+    return value.startswith("SHA256:") and len(value) > len("SHA256:")
+
+
+def _hostkey_pairs(first_keys: dict[int, set[str]]) -> Iterator[tuple[frozenset[int], str]]:
+    candidates: dict[frozenset[int], str] = {}
+    peers: dict[int, set[int]] = defaultdict(set)
+    ambiguous: set[int] = set()
+    for fingerprint, owners in _ssh_host_keys().items():
+        if len(owners) > 2:
+            ambiguous.update(owners)
+        elif len(owners) == 2:
+            for owner in owners:
+                peers[owner].update(owners)
+                if fingerprint in first_keys.get(owner, set()):
+                    candidates.setdefault(frozenset(owners), fingerprint)
+
+    for pair, fingerprint in candidates.items():
+        # Different algorithms may point to different peers. Leave those for review.
+        if pair & ambiguous or any(peers[owner] != pair for owner in pair):
+            continue
+        yield pair, fingerprint
+
+
+def auto_merge_hostkeys(first_keys: dict[int, set[str]]) -> None:
+    """Consider the whole ingest batch before merging any pair, within its transaction."""
+    for pair, fingerprint in _hostkey_pairs(first_keys):
+        devices = Device.objects.filter(pk__in=pair).prefetch_related("interfaces")
+        target, source = order_devices_for_merge(list(devices))
+        if target.is_host() or source.is_host() or any(i.is_self for d in (target, source) for i in d.interfaces.all()):
+            continue
+        merge_devices(target, [source], actor="SSH host key match")
+        Event.objects.create(
+            kind=Event.Kind.AUTO_MERGED,
+            device=target,
+            detail=f"merged {_device_label(source)} into {_device_label(target)}: SSH host key {fingerprint}",
+            created=timezone.now(),
+        )
+
+
 def _ssh_host_keys() -> dict[str, set[int]]:
     hostkey_rows = (
         Fact.objects.filter(source="ssh", key__startswith="hostkey_", interface__device__ignored=False)
@@ -303,7 +343,7 @@ def _ssh_host_keys() -> dict[str, set[int]]:
     hostkey_priority: dict[str, int] = {}
     for key, raw_value, device_id in hostkey_rows:
         fingerprint = raw_value.strip()
-        if not fingerprint.startswith("SHA256:") or len(fingerprint) <= len("SHA256:"):
+        if not is_hostkey_fingerprint(fingerprint):
             continue
         by_hostkey[fingerprint].add(device_id)
         priority = _HOSTKEY_PRIORITY.get(key, 9)

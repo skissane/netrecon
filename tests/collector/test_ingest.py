@@ -16,6 +16,7 @@ from netrecon.collector.ingest import (
     recent_targets,
     sync_host,
 )
+from netrecon.inventory.merge import split_interface, suggest_merges
 from netrecon.inventory.models import AddressSighting, Device, Event, Fact, Interface, Owner
 from tests.fixtures import FIXTURES
 from tests.inventory.factories import make_interface
@@ -425,3 +426,91 @@ def test_sync_host_gathers_its_macs_onto_one_device() -> None:
 def test_host_primary_mac() -> None:
     assert host_primary_mac([]) is None
     assert host_primary_mac(["02-00-5E-00-00-15", "02:00:5e:00:00:14"]) == "02:00:5e:00:00:14"
+
+
+def ssh_key(mac: str) -> Observation:
+    return Observation(mac=mac, source="ssh", seen=T0 + GAP, facts=(("hostkey_ed25519", "SHA256:synthetic"),))
+
+
+def test_first_hostkey_merges_into_older_and_respects_split() -> None:
+    ingest([obs(T0, mac=OTHER_MAC), obs(T0 - GAP)], gap=GAP)
+    older = Interface.objects.get(mac=MAC).device
+    newer = Interface.objects.get(mac=OTHER_MAC)
+    source_id = newer.device_id
+    ingest([ssh_key(OTHER_MAC)], gap=GAP)
+    ingest([ssh_key(MAC)], gap=GAP)
+    assert Device.objects.get() == older
+    assert Event.objects.get(kind=Event.Kind.NEW_INTERFACE, interface=newer).device == older
+    event = Event.objects.get(kind=Event.Kind.AUTO_MERGED)
+    assert event.device == older
+    assert f"Device {source_id}" in event.detail
+    assert f"Device {older.pk}" in event.detail
+    assert "SHA256:synthetic" in event.detail
+    split_interface(newer)
+    ingest([ssh_key(MAC), ssh_key(OTHER_MAC)], gap=GAP)
+    assert Device.objects.count() == 2
+
+
+def test_hostkey_merge_keeps_named_device() -> None:
+    ingest([obs(T0 - GAP), obs(T0, mac=OTHER_MAC)], gap=GAP)
+    named = Interface.objects.get(mac=OTHER_MAC).device
+    named.friendly_name = "Laptop"
+    named.save(update_fields=["friendly_name"])
+    ingest([ssh_key(MAC)], gap=GAP)
+    ingest([ssh_key(OTHER_MAC)], gap=GAP)
+    assert Device.objects.get() == named
+    assert Device.objects.get().friendly_name == "Laptop"
+
+
+def test_ambiguous_hostkey_batch_stays_separate() -> None:
+    ingest([ssh_key(MAC), ssh_key(OTHER_MAC), ssh_key("02:00:5e:00:00:16")], gap=GAP)
+    assert Device.objects.count() == 3
+    assert len(suggest_merges()) == 1
+
+
+@pytest.mark.parametrize("protected", [MAC, OTHER_MAC])
+@pytest.mark.parametrize("reason", ["host", "ignored", "disabled", "self"])
+def test_hostkey_exclusions(settings: Settings, protected: str, reason: str) -> None:
+    ingest([obs(T0), obs(T0 + GAP, mac=OTHER_MAC)], gap=GAP)
+    if reason == "host":
+        settings.NETRECON_HOST_MACS = (protected,)
+    elif reason == "self":
+        settings.NETRECON_HOST_MACS = ()
+        Interface.objects.filter(mac=protected).update(is_self=True)
+    elif reason == "ignored":
+        Device.objects.filter(interfaces__mac=protected).update(ignored=True)
+    else:
+        settings.NETRECON_AUTO_MERGE_HOSTKEY = False
+    ingest([ssh_key(MAC), ssh_key(OTHER_MAC)], gap=GAP)
+    assert Device.objects.count() == 2
+    assert not Event.objects.filter(kind=Event.Kind.AUTO_MERGED).exists()
+
+
+def test_conflicting_algorithms_stay_suggestions() -> None:
+    rsa = ("hostkey_rsa", "SHA256:other")
+    third = Observation(mac="02:00:5e:00:00:16", source="ssh", seen=T0, facts=(rsa,))
+    both = Observation(mac=MAC, source="ssh", seen=T0, facts=(*ssh_key(MAC).facts, rsa))
+    ingest([both, ssh_key(OTHER_MAC), third], gap=GAP)
+    assert Device.objects.count() == 3
+
+
+def test_ignored_device_does_not_block_unique_match() -> None:
+    ignored = "02:00:5e:00:00:16"
+    ingest([ssh_key(ignored)], gap=GAP)
+    Device.objects.update(ignored=True)
+    ingest([ssh_key(MAC), ssh_key(OTHER_MAC)], gap=GAP)
+    assert Device.objects.count() == 2
+    assert Interface.objects.get(mac=ignored).device.ignored
+    assert Event.objects.filter(kind=Event.Kind.AUTO_MERGED).count() == 1
+
+
+def test_first_key_on_another_interface_respects_split() -> None:
+    ingest([ssh_key(MAC), ssh_key(OTHER_MAC)], gap=GAP)
+    extra = "02:00:5e:00:00:16"
+    make_interface(extra, device=Device.objects.get())
+    split_interface(Interface.objects.get(mac=OTHER_MAC))
+
+    ingest([ssh_key(extra)], gap=GAP)
+
+    assert Device.objects.count() == 2
+    assert Event.objects.filter(kind=Event.Kind.AUTO_MERGED).count() == 1

@@ -341,6 +341,7 @@ class Event(models.Model):
 
     class Kind(models.TextChoices):
         NEW_INTERFACE = "new_interface", "New interface"
+        AUTO_MERGED = "auto_merged", "Automatically merged"
         IPV6_ONLY = "ipv6_only", "IPv6-only interface"
         PREFIX_MISMATCH = "prefix_mismatch", "IPv6 prefix mismatch"
         COLLECTOR_ERROR = "collector_error", "Collector error"
