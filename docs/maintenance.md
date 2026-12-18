@@ -105,9 +105,7 @@ Setup:
 3. Add the token to that environment as `DEPENDABOT_MERGE_TOKEN`.
 
 This repository is in sjktools/repoutils' `DOWNSTREAM_REPOS`, so a repoutils release opens a PR here bumping the package, its action references, `uv.lock` and `actions.lock` together.
-Until one such PR has merged ([#135](https://github.com/skissane/netrecon/issues/135)), review Dependabot proposals for the package and actions together in one PR, refresh uv.lock and actions.lock and run `just check-pins`.
-Expect `just check-dependabot` to report two missing ignores.
-Once a downstream PR demonstrates coverage, ignore `repoutils` under uv and `sjktools/repoutils*` under GitHub Actions, remove the dependency omission in pyproject.toml and add `check-dependabot` to `just check`.
+Dependabot ignores `repoutils` and `sjktools/repoutils*` for that reason, and `just check-dependabot` (in `just check`) checks it does.
 
 ## Claude workflows
 
