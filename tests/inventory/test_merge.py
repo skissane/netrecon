@@ -14,6 +14,7 @@ from netrecon.inventory.models import (
     Device,
     Event,
     Interface,
+    MergeDismissal,
     Owner,
     ScanRequest,
 )
@@ -382,6 +383,18 @@ def test_unshared_tuya_id_and_blank_hassh_are_excluded_from_evidence() -> None:
 
     [suggestion] = suggest_merges()
     assert suggestion.evidence[first.device_id] == ["hostname from mdns: example.local"]
+
+
+def test_suggest_merges_leaves_out_dismissed_unless_asked() -> None:
+    for mac in ("02:00:5e:00:00:01", "02:00:5e:00:00:02"):
+        make_fact(make_interface(mac, first_seen=T0), "mdns", "hostname", "tablet.local")
+    [suggestion] = suggest_merges()
+    MergeDismissal.objects.create(digest=suggestion.digest)
+
+    assert suggest_merges() == []
+    [dismissed] = suggest_merges(include_dismissed=True)
+    assert dismissed.digest == suggestion.digest
+    assert dismissed.dismissed_at is not None
 
 
 def test_suggest_merges_ignores_default_device_names() -> None:
