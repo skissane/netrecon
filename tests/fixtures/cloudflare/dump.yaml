@@ -1,0 +1,99 @@
+account:
+  name: "Example Account"
+  id: "0123456789abcdef0123456789abcdef"
+organization:
+  name: example
+  auth_domain: example.cloudflareaccess.com
+  login_design: {}
+  session_duration: "24h"
+identity_providers:
+  - name: GitHub
+    id: idp-1
+    config:
+      client_id: Iv1.example
+      client_secret: "<redacted>"
+    scim_config:
+      enabled: false
+      secret: ""
+    type: github
+  - name: "One-time PIN"
+    id: idp-2
+    config: {}
+    type: onetimepin
+    uid: idp-2-other
+access_apps:
+  - name: netrecon
+    id: app-1
+    allowed_idps:
+      - idp-1
+    aud: aaaa
+    domain: netrecon.example.com
+    policies:
+      - name: Owner
+        id: pol-1
+        decision: allow
+        exclude: []
+        include:
+          - email:
+              email: owner@example.com
+        precedence: 1
+        require: []
+      - name: Deny
+        id: pol-2
+        decision: deny
+        include:
+          - everyone: {}
+        precedence: 2
+    session_duration: "24h"
+    type: self_hosted
+  - name: Other
+    id: app-2
+    aud: bbbb
+    domain: other.example.com
+    policies: []
+    type: self_hosted
+tunnels:
+  - name: home
+    id: "11111111-2222-3333-4444-555555555555"
+    config_src: cloudflare
+    configuration:
+      config:
+        ingress:
+          - hostname: netrecon.example.com
+            originRequest: {}
+            service: http://localhost:8000
+          - service: http_status:404
+        warp-routing:
+          enabled: false
+      source: cloudflare
+      tunnel_id: "11111111-2222-3333-4444-555555555555"
+    metadata: {}
+    remote_config: true
+    tun_type: cfd_tunnel
+  - name: legacy
+    id: "66666666-7777-8888-9999-000000000000"
+    config_src: local
+    credentials_file:
+      TunnelSecret: "<redacted>"
+    remote_config: false
+    tun_type: cfd_tunnel
+    tunnel_secret: "<redacted>"
+dns_records:
+  - name: netrecon.example.com
+    id: rec-1
+    comment: null
+    content: "11111111-2222-3333-4444-555555555555.cfargotunnel.com"
+    meta:
+      auto_added: false
+    proxied: true
+    tags: []
+    ttl: 1
+    type: CNAME
+    zone_name: example.com
+  - name: old.example.com
+    id: rec-2
+    content: "66666666-7777-8888-9999-000000000000.cfargotunnel.com"
+    proxied: true
+    ttl: 1
+    type: CNAME
+    zone_name: example.com

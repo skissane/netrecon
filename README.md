@@ -150,6 +150,13 @@ New schools default to `NETRECON_TIME_ZONE` and 09:00 to 14:00.
 On an **Owner** of kind person, select the school they attend.
 Call `netrecon.core.school_days.is_school_day_for(school, day)` to classify a local date with the school's calendar, which is its jurisdiction's terms for now.
 
+## Cloudflare configuration
+
+`uv run netrecon-cf dump`, from a checkout on your workstation, writes the Cloudflare configuration netrecon sits behind to `local/cloudflare/dump.yaml`: the Zero Trust organization, Access applications and their policies, identity providers, tunnels and their ingress rules, and the DNS records for the tunnel hostnames.
+It uses `CLOUDFLARE_API_TOKEN` if set, otherwise the token `cf` stores after `npx -y cf@latest auth login`.
+Secrets are redacted and timestamps dropped, so two dumps differ only where the configuration did.
+Use `--account` if the token reaches more than one account, and `-o -` to print instead.
+
 ## Development
 
 You need [uv](https://docs.astral.sh/uv/) and [just](https://just.systems/); Docker for the image recipes.
