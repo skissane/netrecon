@@ -12,6 +12,10 @@ updates:
     cooldown:
       default-days: 7
     versioning-strategy: "increase"
+    # repoutils' Bump downstream workflow bumps it, along with its actions, at
+    # each release, as `just check-pins` needs both at one commit.
+    ignore:
+      - dependency-name: "repoutils"
 
   - package-ecosystem: "github-actions"
     directory: "/"
@@ -22,6 +26,10 @@ updates:
       interval: "weekly"
     cooldown:
       default-days: 7
+    # See the uv entry's repoutils ignore. The wildcard also covers names that
+    # carry an action's path.
+    ignore:
+      - dependency-name: "sjktools/repoutils*"
 
   - package-ecosystem: "docker"
     directory: "/"

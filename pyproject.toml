@@ -340,8 +340,7 @@ required-status-checks = [{ context = "test", app = "github-actions" }]
 
 [tool.repoutils.justfile]
 # Keep prose advisory. See AGENTS.md for the prose assessment.
-# Run check-dependabot separately until repoutils updates are covered (#135).
-omit-dependencies = { check = ["prose-check", "check-dependabot"] }
+omit-dependencies = { check = ["prose-check"] }
 omit = [
     # Posting jobs use the trusted base directly, including before this justfile lands.
     "patch-coverage-post", "coverage-status-post",
