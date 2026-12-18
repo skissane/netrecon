@@ -26,6 +26,7 @@ from netrecon.inventory.models import (
     Device,
     Event,
     Interface,
+    MergeDismissal,
     Owner,
     ScanRequest,
     ScanRun,
@@ -400,6 +401,19 @@ def test_merge_suggestions_page_and_changelist_button(admin_client: Client) -> N
     assert "device_id from tuya" in admin_client.get(suggestions_url).content.decode()
     make_fact(make_interface("02:00:5e:00:00:03", first_seen=T0), "mdns", "hostname", "tablet.local")
     assert "Merge suggestions (2)" in admin_client.get(changelist_url).content.decode()
+
+
+def test_stale_and_invalid_dismissals_leave_current_suggestions_intact(admin_client: Client) -> None:
+    url = reverse("admin:inventory_device_merge_suggestions")
+    for mac in ("02:00:5e:00:00:01", "02:00:5e:00:00:02"):
+        make_fact(make_interface(mac, first_seen=T0), "mdns", "hostname", "tablet.local")
+    [digest] = re.findall('name="dismiss" value="([a-f0-9]+)"', admin_client.get(url).content.decode())
+
+    make_fact(make_interface("02:00:5e:00:00:03", first_seen=T0), "mdns", "hostname", "tablet.local")
+    for token in (digest, "invalid"):
+        assert admin_client.post(url, {"dismiss": token}).status_code == 302
+    assert not MergeDismissal.objects.exists()
+    assert "<h2>tablet</h2>" in admin_client.get(url).content.decode()
 
 
 def test_merge_and_split_permissions(client: Client) -> None:

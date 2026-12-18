@@ -372,6 +372,18 @@ def test_suggest_merges_matches_mdns_and_wsd_hostnames() -> None:
     assert {device.pk for device in suggestion.devices} == {wired.device.pk, wireless.device.pk}
 
 
+def test_unshared_tuya_id_and_blank_hassh_are_excluded_from_evidence() -> None:
+    first = make_interface("02:00:5e:00:00:01", first_seen=T0)
+    second = make_interface("02:00:5e:00:00:02", first_seen=T0)
+    make_fact(first, "tuya", "device_id", "only-one")
+    make_fact(first, "ssh", "hassh", "  ")
+    for iface in (first, second):
+        make_fact(iface, "mdns", "hostname", "example.local")
+
+    [suggestion] = suggest_merges()
+    assert suggestion.evidence[first.device_id] == ["hostname from mdns: example"]
+
+
 def test_suggest_merges_matches_lockdownd_device_names() -> None:
     first = make_interface("02:00:5e:00:00:01", first_seen=T0)
     make_fact(first, "lockdownd", "friendly_name", "Example iPhone")
