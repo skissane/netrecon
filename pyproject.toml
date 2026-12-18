@@ -22,6 +22,9 @@ dependencies = [
     "zeroconf>=0.154.1",
 ]
 
+[project.scripts]
+netrecon-cf = "netrecon.cloudflare.cli:main"
+
 [project.urls]
 Repository = "https://github.com/skissane/netrecon"
 Issues = "https://github.com/skissane/netrecon/issues"

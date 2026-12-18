@@ -1,0 +1,95 @@
+"""Minimal Cloudflare REST API v4 client: GET requests and pagination."""
+
+import json
+import urllib.error
+import urllib.parse
+import urllib.request
+from collections.abc import Callable, Mapping
+from typing import Any
+
+BASE_URL = "https://api.cloudflare.com/client/v4"
+PER_PAGE = 50
+TIMEOUT = 30
+
+type JSONObject = dict[str, Any]
+type Fetch = Callable[[str, str], tuple[int, bytes]]
+"""Fetches a URL with a bearer token, returning the status and body."""
+
+
+class CloudflareError(Exception):
+    pass
+
+
+def urllib_fetch(url: str, token: str) -> tuple[int, bytes]:
+    request = urllib.request.Request(url, headers={"Authorization": f"Bearer {token}", "Accept": "application/json"})
+    try:
+        with urllib.request.urlopen(request, timeout=TIMEOUT) as response:
+            return int(response.status), response.read()
+    except urllib.error.HTTPError as e:
+        with e:
+            return e.code, e.read()
+    except OSError as e:
+        raise CloudflareError(f"{urllib.parse.urlsplit(url).path}: {e}") from e
+
+
+def _error_message(status: int, body: bytes) -> str:
+    try:
+        envelope = json.loads(body)
+    except ValueError:
+        return f"HTTP {status}"
+    errors = envelope.get("errors") if isinstance(envelope, dict) else None
+    if isinstance(errors, list) and errors and isinstance(errors[0], dict):
+        first = errors[0]
+        return f"{first.get('code', '')} {first.get('message', '')}".strip() or f"HTTP {status}"
+    return f"HTTP {status}"
+
+
+class Client:
+    def __init__(self, token: str, fetch: Fetch = urllib_fetch, base_url: str = BASE_URL) -> None:
+        self._token = token
+        self._fetch = fetch
+        self._base_url = base_url
+
+    def _request(self, path: str, params: Mapping[str, str | int]) -> JSONObject:
+        query = urllib.parse.urlencode(params)
+        url = f"{self._base_url}{path}" + (f"?{query}" if query else "")
+        status, body = self._fetch(url, self._token)
+        if not 200 <= status < 300:
+            raise CloudflareError(f"GET {path}: {_error_message(status, body)}")
+        try:
+            envelope = json.loads(body)
+        except ValueError as e:
+            raise CloudflareError(f"GET {path}: invalid JSON") from e
+        if not isinstance(envelope, dict) or not envelope.get("success", False):
+            raise CloudflareError(f"GET {path}: {_error_message(status, body)}")
+        return envelope
+
+    def get(self, path: str, params: Mapping[str, str | int] | None = None) -> Any:
+        """The ``result`` of one request."""
+        return self._request(path, params or {}).get("result")
+
+    def get_all(self, path: str, params: Mapping[str, str | int] | None = None) -> list[JSONObject]:
+        """Every item of a list endpoint, following ``result_info`` pages."""
+        items: list[JSONObject] = []
+        page = 1
+        while True:
+            envelope = self._request(path, {**(params or {}), "page": page, "per_page": PER_PAGE})
+            result = envelope.get("result") or []
+            if not isinstance(result, list):
+                raise CloudflareError(f"GET {path}: expected a list")
+            items.extend(item for item in result if isinstance(item, dict))
+            if not result or page >= _total_pages(envelope.get("result_info"), len(result), page):
+                return items
+            page += 1
+
+
+def _total_pages(info: object, count: int, page: int) -> int:
+    """Pages to fetch: ``total_pages``, else from ``total_count``, else one more while pages are full."""
+    if isinstance(info, dict):
+        total_pages = info.get("total_pages")
+        if isinstance(total_pages, int):
+            return total_pages
+        total_count = info.get("total_count")
+        if isinstance(total_count, int):
+            return -(-total_count // PER_PAGE)
+    return page + 1 if count >= PER_PAGE else page
