@@ -155,8 +155,9 @@ It requires the variable on master and same-repository PRs, and fails there unti
 
 ## Policy and trial
 
-Every workflow that pushes keeps generation apart from the token-backed write: CI's `dependabot-fix` and `dependabot-push`, **Bump uv**'s `bump` and `push`, and [PR Fixes](#pr-fixes)' `fix.yml` and `fix-push.yml`.
-The job that holds the write token runs nothing from the branch it writes to.
+Every push with a personal access token keeps generation apart from the write: CI's `dependabot-fix` and `dependabot-push`, **Bump uv**'s `bump` and `push`, and [PR Fixes](#pr-fixes)' `fix.yml` and `fix-push.yml`.
+The job that holds the token runs nothing from the branch it writes to.
+The [Claude workflows](#claude-workflows) push through the Claude GitHub App instead, and only for users with write access.
 **Dependabot merge** runs no code from the repository, so it needs no such split.
 [PR Fixes](#pr-fixes) runs only on an explicit `/autofix` from the owner on a same-repository PR, rejects stale heads, and validates the bundle's commits and file list in master's `fix-push.yml` before a leased push.
 `AUTOFIX_TOKEN` needs Workflows write for `actions.lock` alone, so the job refuses any other change under `.github/workflows`.
@@ -169,7 +170,7 @@ See pyproject.toml for the exact omissions.
 Existing matrix reports and combined test/build steps replace separate standard jobs.
 Publishing to PyPI is outside scope.
 
-To trial a workflow once its token is set up, dispatch it on master (**Dependabot merge** with `dry-run` first) or wait for its trigger.
+To trial a workflow once its token is set up, trigger it as its section describes: dispatch **Bump uv** on master, **Dependabot merge** on master with `dry-run` first, `/autofix` on a PR, and wait for a Dependabot PR for `dependabot-push`.
 Check the token permissions in job setup, the job summary, and that only the expected branch or PR changed.
 `just inspect-secrets` checks that every declared token is valid and not about to expire.
 
