@@ -19,7 +19,7 @@ dependencies = [
     "tzdata>=2026.6",
     "urllib3>=2.8.0",
     "whitenoise>=6.12.0",
-    "zeroconf>=0.154.0",
+    "zeroconf>=0.154.1",
 ]
 
 [project.urls]
