@@ -1,7 +1,6 @@
 # Repository maintenance
 
 Repository maintainers own **Maintenance patches** in Actions.
-Use Disable workflow there to stop both jobs, or remove the corresponding trigger to stop one.
 Both use only contents read on GitHub-hosted runners, disable checkout credential persistence and setup caching, and upload run artifacts for seven days.
 Neither pushes, merges, comments, publishes or needs a deployment environment.
 CI's `dependabot-push` job (see [Dependabot lock corrections](#dependabot-lock-corrections)), [PR Fixes](#pr-fixes), [Bump uv](#bump-uv) and [Claude](#claude-workflows) are the only automated pushes, and [Dependabot merge](#dependabot-merge) is the only automated merge.
@@ -44,7 +43,7 @@ After merging, a maintainer with issues write access runs `uv run --only-group r
 Dependabot checks uv packages, GitHub Actions and Docker images weekly with a seven-day cooldown.
 All three request `dependencies` and `type:maintenance` in place of automatic ecosystem labels.
 The only exception to version updates is the uv image, which **Bump uv** updates with the other uv pins.
-If the **tools** job is disabled, run `bash .github/update-tools.sh JUST_VERSION` with the chosen stable version.
+To bump just by hand, run `bash .github/update-tools.sh JUST_VERSION` with the chosen stable version.
 
 ## PR Fixes
 
@@ -173,14 +172,6 @@ Publishing to PyPI is outside scope.
 To trial a workflow once its token is set up, dispatch it on master (**Dependabot merge** with `dry-run` first) or wait for its trigger.
 Check the token permissions in job setup, the job summary, and that only the expected branch or PR changed.
 `just inspect-secrets` checks that every declared token is valid and not about to expire.
-
-### Disabling a workflow
-
-Disabling most workflows under Actions affects nothing else, except:
-
-* **PR Fixes** or **PR Fixes Push**: **Dependabot merge** can then no longer merge master into a PR Dependabot won't rebase.
-* `dependabot-push` is a CI job, not a workflow of its own: remove it from `ci.yml` to stop it, and Dependabot PRs then fail `just requirements-check` until fixed by hand.
-* **CI**: the main ruleset requires its `test` check, so no PR could merge.
 
 ## GitHub settings
 
