@@ -102,7 +102,7 @@ variables-workflows-check:
 check-justfile:
     {{ repoutils }} check-justfile --just {{ quote(just_executable()) }} --justfile {{ quote(justfile()) }}
 
-# Check Dependabot policy separately until downstream updates are verified
+# Check that .github/dependabot.yml has the standard updates, with their labels and ignores
 check-dependabot:
     {{ repoutils }} check-dependabot
 
