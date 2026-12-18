@@ -74,3 +74,81 @@ def test_error_without_filename(monkeypatch: pytest.MonkeyPatch, capsys: pytest.
     monkeypatch.setattr(cli, "write_private", fail)
     assert cli.main(["dump"], system(), FakeAPI()) == 1
     assert capsys.readouterr().err == "netrecon-cf: No space left on device\n"
+
+
+def test_check_passes(capsys: pytest.CaptureFixture[str]) -> None:
+    rc = cli.main(
+        ["check", "--hostname", "netrecon.example.com", "--email", "owner@example.com"],
+        system(),
+        FakeAPI(),
+    )
+    assert rc == 0
+    out = capsys.readouterr().out
+    assert "OK       Access app: netrecon (app-1) covers netrecon.example.com" in out
+    assert "OK       Access policies: allows only owner@example.com" in out
+    assert "OK       Tunnel ingress: home (11111111-2222-3333-4444-555555555555) -> http://localhost:8000" in out
+    assert "OK       Tunnel Access: not enabled on ingress rule" in out
+    assert (
+        "OK       DNS: netrecon.example.com CNAME -> 11111111-2222-3333-4444-555555555555.cfargotunnel.com (proxied)"
+        in out
+    )
+    assert "install.py --cf-access-team=https://example.cloudflareaccess.com --cf-access-aud=aaaa" in out
+    assert out.endswith("All 5 checks passed\n")
+
+
+def test_check_fails_with_nonzero_exit(capsys: pytest.CaptureFixture[str]) -> None:
+    rc = cli.main(
+        [
+            "check",
+            "--hostname",
+            "netrecon.example.com",
+            "--email",
+            "owner@example.com",
+            "--email",
+            "other@example.com",
+            "--port",
+            "9000",
+        ],
+        system(),
+        FakeAPI(),
+    )
+    assert rc == 1
+    out = capsys.readouterr().out
+    assert "FAILED   Access policies:" in out
+    assert "FAILED   Tunnel ingress:" in out
+    assert out.endswith("2 of 5 checks failed\n")
+
+
+def test_check_not_logged_in(capsys: pytest.CaptureFixture[str]) -> None:
+    rc = cli.main(
+        ["check", "--hostname", "netrecon.example.com", "--email", "owner@example.com"],
+        system(env={}),
+        FakeAPI(),
+    )
+    assert rc == 1
+    assert capsys.readouterr().err == f"netrecon-cf: {NOT_LOGGED_IN}\n"
+
+
+def test_check_api_error(capsys: pytest.CaptureFixture[str]) -> None:
+    rc = cli.main(
+        ["check", "--account", "nope", "--hostname", "netrecon.example.com", "--email", "owner@example.com"],
+        system(),
+        FakeAPI(),
+    )
+    assert rc == 1
+    assert capsys.readouterr().err == "netrecon-cf: no such account: nope\n"
+
+
+@pytest.mark.parametrize(
+    "argv",
+    [
+        ["check", "--hostname", "  ", "--email", "owner@example.com"],
+        ["check", "--hostname", "netrecon.example.com", "--email", "  "],
+        ["check", "--hostname", "netrecon.example.com", "--email", "owner@example.com", "--port", "0"],
+        ["check", "--hostname", "netrecon.example.com", "--email", "owner@example.com", "--port", "70000"],
+    ],
+)
+def test_check_invalid_args(argv: list[str]) -> None:
+    with pytest.raises(SystemExit) as exc_info:
+        cli.parse_args(argv)
+    assert exc_info.value.code == 2

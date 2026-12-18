@@ -7,7 +7,7 @@ import tempfile
 from collections.abc import Sequence
 from pathlib import Path
 
-from netrecon.cloudflare import credentials, dump
+from netrecon.cloudflare import check, credentials, dump
 from netrecon.cloudflare.api import Client, CloudflareError, Fetch, urllib_fetch
 
 PROG = "netrecon-cf"
@@ -28,7 +28,31 @@ def parse_args(argv: Sequence[str] | None) -> argparse.Namespace:
         default=DEFAULT_OUTPUT,
         help=f"output file, - for stdout (default: {DEFAULT_OUTPUT})",
     )
-    return parser.parse_args(argv)
+    check_parser = commands.add_parser("check", help="check the configuration against what netrecon needs")
+    check_parser.add_argument("--account", help="account id or name (default: the only account)")
+    check_parser.add_argument("--hostname", required=True, help="public hostname serving netrecon")
+    check_parser.add_argument(
+        "--email",
+        required=True,
+        action="append",
+        dest="emails",
+        help="allowed email address (repeatable)",
+    )
+    check_parser.add_argument(
+        "--port",
+        type=int,
+        default=check.DEFAULT_WEB_PORT,
+        help=f"netrecon web port (default: {check.DEFAULT_WEB_PORT})",
+    )
+    args = parser.parse_args(argv)
+    if args.command == "check":
+        if not args.hostname.strip():
+            parser.error("--hostname must not be empty")
+        if any(not email.strip() for email in args.emails):
+            parser.error("--email must not be empty")
+        if not 1 <= args.port <= 65535:
+            parser.error("--port must be between 1 and 65535")
+    return args
 
 
 def write_private(path: Path, text: str) -> None:
@@ -54,12 +78,23 @@ def run_dump(args: argparse.Namespace, system: credentials.System, fetch: Fetch)
     print(f"wrote {args.output}")
 
 
+def run_check(args: argparse.Namespace, system: credentials.System, fetch: Fetch) -> int:
+    client = Client(credentials.find_token(system), fetch)
+    config = dump.normalize(dump.fetch(client, args.account))
+    report = check.check_config(config, hostname=args.hostname, emails=args.emails, port=args.port)
+    sys.stdout.write(check.format_report(report))
+    return 0 if report.ok else 1
+
+
 def main(
     argv: Sequence[str] | None = None, system: credentials.System | None = None, fetch: Fetch = urllib_fetch
 ) -> int:
     args = parse_args(argv)
+    resolved_system = system or credentials.default_system()
     try:
-        run_dump(args, system or credentials.default_system(), fetch)
+        if args.command == "check":
+            return run_check(args, resolved_system, fetch)
+        run_dump(args, resolved_system, fetch)
     except (CloudflareError, credentials.CredentialsError) as e:
         print(f"{PROG}: {e}", file=sys.stderr)
         return 1

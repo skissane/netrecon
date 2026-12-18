@@ -157,6 +157,9 @@ It uses `CLOUDFLARE_API_TOKEN` if set, otherwise the token `cf` stores after `np
 Secrets are redacted and timestamps dropped, so two dumps differ only where the configuration did.
 Use `--account` if the token reaches more than one account, and `-o -` to print instead.
 
+`uv run netrecon-cf check --hostname netrecon.example.com --email owner@example.com` checks the live configuration against what netrecon needs: an Access application covering the hostname whose policies allow only the given `--email` addresses (repeatable), a tunnel ingress rule routing to netrecon's web port (`--port`, default `8000`) with matching `originRequest.access` settings if enabled, and a proxied CNAME DNS record pointing at that tunnel.
+It also prints the `install.py --cf-access-team=... --cf-access-aud=...` flags for the matched application and exits non-zero if any check fails.
+
 ## Development
 
 You need [uv](https://docs.astral.sh/uv/) and [just](https://just.systems/); Docker for the image recipes.
