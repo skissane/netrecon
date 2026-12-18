@@ -12,11 +12,11 @@
   <link rel="stylesheet" href="{% static 'inventory/device_detail.css' %}">
 {% endblock extrastyle %}
 {% block breadcrumbs %}
-  <div class="breadcrumbs">
-    <a href="{% url 'admin:index' %}">Home</a>
-    › <a href="{% url 'admin:inventory_device_changelist' %}">Devices</a>
-    › {{ display_name }}
-  </div>
+  <ol class="breadcrumbs">
+    <li><a href="{% url 'admin:index' %}">Home</a></li>
+    <li><a href="{% url 'admin:inventory_device_changelist' %}">Devices</a></li>
+    <li aria-current="page">{{ display_name }}</li>
+  </ol>
 {% endblock breadcrumbs %}
 {% block content %}
   <div id="content-main">

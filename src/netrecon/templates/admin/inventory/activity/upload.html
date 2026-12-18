@@ -1,12 +1,12 @@
 {% extends "admin/base_site.html" %}
 
 {% block breadcrumbs %}
-  <div class="breadcrumbs">
-    <a href="{% url 'admin:index' %}">Home</a>
-    › <a href="{% url 'admin:app_list' app_label=opts.app_label %}">{{ opts.app_config.verbose_name }}</a>
-    › <a href="{% url 'admin:inventory_activity_changelist' %}">{{ opts.verbose_name_plural|capfirst }}</a>
-    › Upload JSONL
-  </div>
+  <ol class="breadcrumbs">
+    <li><a href="{% url 'admin:index' %}">Home</a></li>
+    <li><a href="{% url 'admin:app_list' app_label=opts.app_label %}">{{ opts.app_config.verbose_name }}</a></li>
+    <li><a href="{% url 'admin:inventory_activity_changelist' %}">{{ opts.verbose_name_plural|capfirst }}</a></li>
+    <li aria-current="page">Upload JSONL</li>
+  </ol>
 {% endblock breadcrumbs %}
 {% block content %}
   <div id="content-main">
