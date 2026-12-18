@@ -461,6 +461,7 @@ def test_hostkey_merge_keeps_named_device() -> None:
     assert Device.objects.get() == named
     assert Device.objects.get().friendly_name == "Laptop"
 
+
 def test_ambiguous_hostkey_batch_stays_separate() -> None:
     ingest([ssh_key(MAC), ssh_key(OTHER_MAC), ssh_key("02:00:5e:00:00:16")], gap=GAP)
     assert Device.objects.count() == 3
