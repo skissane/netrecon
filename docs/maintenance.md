@@ -176,18 +176,11 @@ Check the token permissions in job setup, the job summary, and that only the exp
 
 ### Disabling a workflow
 
-To stop a workflow without a code change, open it under Actions and choose Disable workflow; Enable workflow restores it.
-A disabled workflow can't be dispatched by hand either.
-Prefer this to deleting its token, which makes the job fail rather than stop.
+Disabling most workflows under Actions affects nothing else, except:
 
-* **PR Fixes** and **PR Fixes Push**: disabling either stops `/autofix`, and **Dependabot merge** can then no longer merge master into a PR Dependabot won't rebase.
-* **Bump uv**: uv stays at its current pins until bumped by hand (see [Bump uv](#bump-uv)).
-* **Maintenance patches**: run `bash .github/update-tools.sh JUST_VERSION` by hand to bump just.
-* **Claude Code** and **Claude Code Review**: requests routed to a disabled one do nothing; `@claude` and `@claude review` don't fall back to each other.
-* **Dependabot merge**, **Inspect Secrets** and **Export Secrets** only run by hand, so disabling them changes nothing else.
-  CI's `secrets-export` job still needs `SECRETS_EXPORT_KEY`.
+* **PR Fixes** or **PR Fixes Push**: **Dependabot merge** can then no longer merge master into a PR Dependabot won't rebase.
 * `dependabot-push` is a CI job, not a workflow of its own: remove it from `ci.yml` to stop it, and Dependabot PRs then fail `just requirements-check` until fixed by hand.
-* Don't disable **CI**: the main ruleset requires its `test` check, so no PR could merge.
+* **CI**: the main ruleset requires its `test` check, so no PR could merge.
 
 ## GitHub settings
 
