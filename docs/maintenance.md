@@ -36,12 +36,10 @@ Without the secret, `dependabot-push` fails and the PR keeps failing `just requi
 
 ## Labels and dependency updates
 
-The inventory keeps all 20 existing labels, including the phase and decision labels.
-Use the new type, concern, size and priority labels for triage.
-Before applying changes, run `uv run --only-group repoutils repoutils labels check --strict --fail-on-unexpected`.
-The initial review found 14 missing labels and no changes needed to existing labels.
-After approval, a maintainer with issues write access should run `uv run --only-group repoutils repoutils labels ensure` and repeat the check.
-Until then GitHub skips the missing `type:maintenance` label on dependency PRs.
+pyproject.toml declares every label, including the phase and decision labels, and all of them exist on GitHub.
+Use the type, concern, size and priority labels for triage.
+To change a label, change its declaration and run `uv run --only-group repoutils repoutils labels check --strict --fail-on-unexpected` to see the drift.
+After merging, a maintainer with issues write access runs `uv run --only-group repoutils repoutils labels ensure` and repeats the check.
 
 Dependabot checks uv packages, GitHub Actions and Docker images weekly with a seven-day cooldown.
 All three request `dependencies` and `type:maintenance` in place of automatic ecosystem labels.
@@ -107,8 +105,8 @@ Setup:
 2. Create the `dependabot-merge` environment with deployment branches limited to master (`just github-settings-ensure` does this from `pyproject.toml`).
 3. Add the token to that environment as `DEPENDABOT_MERGE_TOKEN`.
 
-Under [#135](https://github.com/skissane/netrecon/issues/135), maintainers still need to verify that sjktools/repoutils includes this repository in DOWNSTREAM_REPOS and opens a working coordinated update.
-Until then, review Dependabot proposals for the package and actions together in one PR, refresh uv.lock and actions.lock and run `just check-pins`.
+This repository is in sjktools/repoutils' `DOWNSTREAM_REPOS`, so a repoutils release opens a PR here bumping the package, its action references, `uv.lock` and `actions.lock` together.
+Until one such PR has merged ([#135](https://github.com/skissane/netrecon/issues/135)), review Dependabot proposals for the package and actions together in one PR, refresh uv.lock and actions.lock and run `just check-pins`.
 Expect `just check-dependabot` to report two missing ignores.
 Once a downstream PR demonstrates coverage, ignore `repoutils` under uv and `sjktools/repoutils*` under GitHub Actions, remove the dependency omission in pyproject.toml and add `check-dependabot` to `just check`.
 
@@ -158,50 +156,55 @@ It requires the variable on master and same-repository PRs, and fails there unti
 
 ## Policy and trial
 
-The taxtracker and exolot workflows separate generation from token-backed pushes, as `dependabot-fix` with `dependabot-push` and **Bump uv**'s `bump` with `push` do here.
+Every workflow that pushes keeps generation apart from the token-backed write: CI's `dependabot-fix` and `dependabot-push`, **Bump uv**'s `bump` and `push`, and [PR Fixes](#pr-fixes)' `fix.yml` and `fix-push.yml`.
+The job that holds the write token runs nothing from the branch it writes to.
 **Dependabot merge** runs no code from the repository, so it needs no such split.
-Keep other push and merge automation deferred for independent approval.
-[PR Fixes](#pr-fixes) splits them likewise: it runs only on an explicit `/autofix` from the owner on a same-repository PR, rejects stale heads, and validates the bundle's commits and file list in master's `fix-push.yml` before a leased push.
-Only that push job holds a write token, and it has no merge authority.
+[PR Fixes](#pr-fixes) runs only on an explicit `/autofix` from the owner on a same-repository PR, rejects stale heads, and validates the bundle's commits and file list in master's `fix-push.yml` before a leased push.
 `AUTOFIX_TOKEN` needs Workflows write for `actions.lock` alone, so the job refuses any other change under `.github/workflows`.
-Tool PR creation involving workflows requires workflow, contents and pull request write access, which only `UV_BUMP_TOKEN` and `DEPENDABOT_MERGE_TOKEN` have.
+Only `UV_BUMP_TOKEN` and `DEPENDABOT_MERGE_TOKEN` can open or merge PRs; `AUTOFIX_TOKEN` and `DEPENDABOT_FIX_TOKEN` only push to an open PR's branch.
+Every write token is a fine-grained personal access token for this repository alone, held in an environment only master can deploy to, except `DEPENDABOT_FIX_TOKEN`, which has to be a Dependabot secret.
+Add any new push or merge automation in its own PR, so its permissions get their own review.
 
 CI runs `just check-workflows`, `just check-checkout-credentials` and `just check-justfile` through `just check`.
 See pyproject.toml for the exact omissions.
 Existing matrix reports and combined test/build steps replace separate standard jobs.
-Publishing and screenshots are outside scope.
-No automated settings enforcement is required.
+Publishing to PyPI is outside scope.
 
-The December 2026 read-only GitHub audit found master unprotected, squash merging and branch deletion enabled and zero deployment environments.
-At that time, workflow files referenced only the built-in GitHub token and no configured variables.
-The integration returned 403 for default workflow permissions and Actions secret and variable inventories.
-An administrator can complete the inventory with `gh secret list`, `gh variable list --json name` and `gh api repos/skissane/netrecon/actions/permissions/workflow`.
+To trial a workflow once its token is set up, dispatch it on master (**Dependabot merge** with `dry-run` first) or wait for its trigger.
+Check the token permissions in job setup, the job summary, and that only the expected branch or PR changed.
+`just inspect-secrets` checks that every declared token is valid and not about to expire.
 
-For a controlled hosted trial, dispatch on master and inspect the next same-repository Dependabot run.
-Verify read-only token permissions in job setup, match each artifact to its SHA and inspect the diff.
-Confirm ordinary PRs skip both jobs and that branch tips and PR lists remain unchanged.
-Disable the workflow if unexpected writes or paths appear.
+### Disabling a workflow
+
+To stop a workflow without a code change, open it under Actions and choose Disable workflow; Enable workflow restores it.
+A disabled workflow can't be dispatched by hand either.
+Prefer this to deleting its token, which makes the job fail rather than stop.
+
+* **PR Fixes** and **PR Fixes Push**: disabling either stops `/autofix`, and **Dependabot merge** can then no longer merge master into a PR Dependabot won't rebase.
+* **Bump uv**: uv stays at its current pins until bumped by hand (see [Bump uv](#bump-uv)).
+* **Maintenance patches**: run `bash .github/update-tools.sh JUST_VERSION` by hand to bump just.
+* **Claude Code** and **Claude Code Review**: requests routed to a disabled one do nothing; `@claude` and `@claude review` don't fall back to each other.
+* **Dependabot merge**, **Inspect Secrets** and **Export Secrets** only run by hand, so disabling them changes nothing else.
+  CI's `secrets-export` job still needs `SECRETS_EXPORT_KEY`.
+* `dependabot-push` is a CI job, not a workflow of its own: remove it from `ci.yml` to stop it, and Dependabot PRs then fail `just requirements-check` until fixed by hand.
+* Don't disable **CI**: the main ruleset requires its `test` check, so no PR could merge.
 
 ## GitHub settings
 
-Run `just github-settings-check` from a trusted checkout with GitHub CLI authenticated to skissane/netrecon.
+Run `just github-settings-check` from a trusted checkout with GitHub CLI authenticated to skissane/netrecon with administration access.
 It reads the settings declared in pyproject.toml and exits nonzero for drift or failed reads.
-The December 2026 follow-up found all four merge and cleanup settings matched and the main ruleset was missing.
-Workflow permissions returned 403 and GitHub withheld security settings, so both groups still need administrator verification.
+The declarations were applied with `just github-settings-ensure` in December 2026, and the check passes.
 
 The main ruleset follows the default branch (master), blocks deletion and force pushes and requires linear history through squash-only PRs.
 Admins follow the same rules, with zero required approvals so a sole maintainer can merge after CI passes.
 GitHub Actions reported `test` successfully on [ordinary PR #161](https://github.com/skissane/netrecon/actions/runs/49062716918/job/150917839749) and [Dependabot PR #141](https://github.com/skissane/netrecon/actions/runs/49052308814/job/150884011165).
 Keep conditional reports and maintenance jobs optional because they can be skipped.
 
-The proposed Actions defaults limit token access to read, disable bot PR approval and require approval for all external fork contributors.
+The Actions defaults limit token access to read, disable bot PR approval and require approval for all external fork contributors.
 Thirty days of log and artifact retention allows time to investigate failures while limiting storage.
 Workflows can still request narrower retention or explicit job permissions.
 
-Merging the declarations leaves GitHub unchanged.
-Before applying them, an administrator should rerun the check with repository administration access and share the drift report for separate maintainer review.
-Confirm Dependabot alerts and security updates, CodeQL default setup, private vulnerability reporting, secret scanning and push protection are available.
-Resolve any access errors and review exceptions for unsupported features in pyproject.toml before proceeding.
-After approval, run `just github-settings-ensure` manually on the reviewed master revision and confirm the prompt.
+To change a setting, change its declaration in a PR and review the drift `just github-settings-check` reports.
+After merging, run `just github-settings-ensure` manually on the reviewed master revision and confirm the prompt.
 Keep administrative credentials and writes out of CI.
 Ensure can stop after partial changes, so rerun the check even after a failure and review remaining drift before retrying.
