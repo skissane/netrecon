@@ -390,6 +390,29 @@ jobs:
             --report "$reports/coverage.xml" --patch-report "$reports/patch-coverage.json" \
             --base "$BASE" --run-url "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID"
 
+  # Checks that the Export Secrets workflow's export still works, so a broken
+  # age pin, a change to `secrets export` or a wrong or replaced
+  # SECRETS_EXPORT_KEY shows up here rather than in a backup run. `secrets
+  # export --self-test` round-trips made-up secrets (never real ones) through
+  # the pinned age, encrypting to a throwaway age key and to the GitHub key
+  # SECRETS_EXPORT_KEY names. It references no secrets.
+  secrets-export:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+
+    steps:
+      # Runs repoutils from the action's commit with the same pinned age the
+      # Export Secrets workflow installs. A fork's or Dependabot's run may not
+      # get the repository's variables, so only master's runs and this
+      # repository's own PRs need the key.
+      - name: Round-trip made-up secrets through secrets export
+        uses: sjktools/repoutils/.github/actions/export-secrets-test@v0.6.3
+        with:
+          export-key: ${{ vars.SECRETS_EXPORT_KEY }}
+          require-key: ${{ github.event_name == 'push' || (github.event.pull_request.head.repo.full_name == github.repository && github.actor != 'dependabot[bot]') }}
+
   # Runs on a Dependabot branch, whose bumped dependency we don't trust:
   # checkout doesn't persist credentials, and nothing installs the project or
   # its dependencies (the dependabot-fix action runs repoutils from source with
