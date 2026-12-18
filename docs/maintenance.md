@@ -162,7 +162,7 @@ The job that holds the token runs nothing from the branch it writes to.
 `/autofix` acts only on an explicit comment from the owner on a same-repository PR, and [PR Fixes](#pr-fixes) rejects stale heads and validates the bundle's commits and file list in master's `fix-push.yml` before a leased push.
 `AUTOFIX_TOKEN` needs Workflows write for `actions.lock` alone, so the job refuses any other change under `.github/workflows`.
 Only `UV_BUMP_TOKEN` and `DEPENDABOT_MERGE_TOKEN` can open or merge PRs; `AUTOFIX_TOKEN` and `DEPENDABOT_FIX_TOKEN` only push to an open PR's branch.
-Every write token is a fine-grained personal access token for this repository alone, held in an environment only master can deploy to, except `DEPENDABOT_FIX_TOKEN`, which has to be a Dependabot secret.
+Every push or merge token is a fine-grained personal access token for this repository alone, held in an environment only master can deploy to, except `DEPENDABOT_FIX_TOKEN`, which has to be a Dependabot secret.
 Add any new push or merge automation in its own PR, so its permissions get their own review.
 
 CI runs `just check-workflows`, `just check-checkout-credentials` and `just check-justfile` through `just check`.
