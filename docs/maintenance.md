@@ -159,7 +159,7 @@ Every push with a personal access token keeps generation apart from the write: C
 The job that holds the token runs nothing from the branch it writes to.
 The [Claude workflows](#claude-workflows) push through the Claude GitHub App instead, and only for users with write access.
 **Dependabot merge** runs no code from the repository, so it needs no such split.
-`/autofix` acts only on an explicit comment from the owner on a same-repository PR, and [PR Fixes](#pr-fixes) rejects stale heads, and validates the bundle's commits and file list in master's `fix-push.yml` before a leased push.
+`/autofix` acts only on an explicit comment from the owner on a same-repository PR, and [PR Fixes](#pr-fixes) rejects stale heads and validates the bundle's commits and file list in master's `fix-push.yml` before a leased push.
 `AUTOFIX_TOKEN` needs Workflows write for `actions.lock` alone, so the job refuses any other change under `.github/workflows`.
 Only `UV_BUMP_TOKEN` and `DEPENDABOT_MERGE_TOKEN` can open or merge PRs; `AUTOFIX_TOKEN` and `DEPENDABOT_FIX_TOKEN` only push to an open PR's branch.
 Every write token is a fine-grained personal access token for this repository alone, held in an environment only master can deploy to, except `DEPENDABOT_FIX_TOKEN`, which has to be a Dependabot secret.
