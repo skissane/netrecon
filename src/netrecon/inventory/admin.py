@@ -468,7 +468,10 @@ class DeviceAdmin(admin.ModelAdmin[Device]):
     def changelist_view(self, request: HttpRequest, extra_context: dict[str, Any] | None = None) -> HttpResponse:
         context = dict(extra_context or {})
         if self.has_change_permission(request) and self.has_delete_permission(request):
-            context["merge_suggestion_count"] = len(suggest_merges())
+            # Dismissed suggestions keep the link so they can be restored.
+            suggestions = suggest_merges(include_dismissed=True)
+            context["show_merge_suggestions"] = bool(suggestions)
+            context["merge_suggestion_count"] = sum(not s.dismissed_at for s in suggestions)
         return super().changelist_view(request, extra_context=context)
 
     @admin.action(description="Merge selected devices into one")

@@ -399,7 +399,7 @@ def test_merge_suggestions_page_and_changelist_button(admin_client: Client) -> N
     assert "No suggestions." in dismissed_html
     assert "Dismissed (1)" in dismissed_html
     assert f'name="restore" value="{digest}"' in dismissed_html
-    assert suggestions_url not in admin_client.get(changelist_url).content.decode()
+    assert "Merge suggestions (0)" in admin_client.get(changelist_url).content.decode()
     restored_html = admin_client.post(suggestions_url, {"restore": digest}, follow=True).content.decode()
     assert "Restored tablet." in restored_html
     assert f'name="dismiss" value="{digest}"' in restored_html
