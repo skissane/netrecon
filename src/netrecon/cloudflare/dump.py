@@ -85,21 +85,26 @@ def _is_secret(key: str) -> bool:
     return snake in SECRET_KEYS or snake.endswith(SECRET_SUFFIXES)
 
 
+def _key_order(key: str) -> tuple[int, str]:
+    return (LEADING_KEYS.index(key) if key in LEADING_KEYS else len(LEADING_KEYS), key)
+
+
+def _clean_mapping(value: Mapping[str, Any]) -> JSONObject:
+    out: JSONObject = {}
+    for key in sorted(value, key=_key_order):
+        item = value[key]
+        # Access objects repeat their id as uid.
+        if _is_volatile(key) or (key == "uid" and item == value.get("id")):
+            continue
+        redact = _is_secret(key) and item not in (None, "", [], {})
+        out[key] = REDACTED if redact else clean(item)
+    return out
+
+
 def clean(value: Any) -> Any:
     """``value`` with secrets redacted, volatile fields dropped and dict keys ordered."""
     if isinstance(value, Mapping):
-        out: JSONObject = {}
-        keys = sorted(value, key=lambda k: (LEADING_KEYS.index(k) if k in LEADING_KEYS else len(LEADING_KEYS), k))
-        for key in keys:
-            # Access objects repeat their id as uid.
-            if _is_volatile(key) or (key == "uid" and value[key] == value.get("id")):
-                continue
-            item = value[key]
-            if _is_secret(key) and item not in (None, "", [], {}):
-                out[key] = REDACTED
-            else:
-                out[key] = clean(item)
-        return out
+        return _clean_mapping(value)
     if isinstance(value, list):
         return [clean(item) for item in value]
     return value
