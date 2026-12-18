@@ -131,6 +131,16 @@ DEVICES: tuple[FakeDevice, ...] = (
         (("mdns", "hostname", "alex-laptop.local"), ("ssh", "banner", "SSH-2.0-OpenSSH_10.2")),
     ),
     FakeDevice(
+        "Alex laptop Ethernet",
+        "Alex",
+        "computer",
+        "02:00:5e:00:00:fe",
+        "Example Laptops Ltd",
+        "192.0.2.32",
+        (),
+        (("wsd", "hostname", "ALEX-LAPTOP"),),
+    ),
+    FakeDevice(
         "Sam's phone",
         "Sam",
         "phone",

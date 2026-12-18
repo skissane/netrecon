@@ -1,54 +1,27 @@
 {% extends "admin/base_site.html" %}
 
 {% block breadcrumbs %}
-  <div class="breadcrumbs">
-    <a href="{% url 'admin:index' %}">Home</a>
-    › <a href="{% url 'admin:app_list' app_label=opts.app_label %}">{{ opts.app_config.verbose_name }}</a>
-    › <a href="{% url 'admin:inventory_device_changelist' %}">{{ opts.verbose_name_plural|capfirst }}</a>
-    › Merge suggestions
-  </div>
+  <ol class="breadcrumbs">
+    <li><a href="{% url 'admin:index' %}">Home</a></li>
+    <li><a href="{% url 'admin:app_list' app_label=opts.app_label %}">{{ opts.app_config.verbose_name }}</a></li>
+    <li><a href="{% url 'admin:inventory_device_changelist' %}">{{ opts.verbose_name_plural|capfirst }}</a></li>
+    <li aria-current="page">Merge suggestions</li>
+  </ol>
 {% endblock breadcrumbs %}
 {% block content %}
   <div id="content-main">
-    {% if not suggestions %}
+    {% for suggestion in suggestions %}
+      {% include "admin/inventory/device/merge_suggestion.html" %}
+    {% empty %}
       <p>No suggestions.</p>
-    {% else %}
-      {% for suggestion in suggestions %}
-        <section class="module">
-          <h2>{{ suggestion.hostname }}</h2>
-          <table>
-            <thead>
-              <tr>
-                <th scope="col">Device</th>
-                <th scope="col">Owner</th>
-                <th scope="col">Category</th>
-                <th scope="col">MACs</th>
-                <th scope="col">Vendors</th>
-                <th scope="col">Last seen</th>
-              </tr>
-            </thead>
-            <tbody>
-              {% for row in suggestion.device_rows %}
-                <tr>
-                  <td>
-                    <a href="{{ row.device.get_absolute_url }}">{{ row.device }}</a>
-                  </td>
-                  <td>{{ row.device.owner|default:"" }}</td>
-                  <td>{{ row.device.category }}</td>
-                  <td>{{ row.macs|join:", " }}</td>
-                  <td>{{ row.vendors|join:", " }}</td>
-                  <td>{{ row.last_seen }}</td>
-                </tr>
-              {% endfor %}
-            </tbody>
-          </table>
-          {% if can_merge %}
-            <div class="submit-row">
-              <a href="{{ suggestion.merge_url }}" class="button default">Review and merge</a>
-            </div>
-          {% endif %}
-        </section>
-      {% endfor %}
+    {% endfor %}
+    {% if dismissed %}
+      <details>
+        <summary>Dismissed ({{ dismissed|length }})</summary>
+        {% for suggestion in dismissed %}
+          {% include "admin/inventory/device/merge_suggestion.html" %}
+        {% endfor %}
+      </details>
     {% endif %}
   </div>
 {% endblock content %}

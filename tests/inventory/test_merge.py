@@ -14,6 +14,7 @@ from netrecon.inventory.models import (
     Device,
     Event,
     Interface,
+    MergeDismissal,
     Owner,
     ScanRequest,
 )
@@ -372,6 +373,46 @@ def test_suggest_merges_matches_mdns_and_wsd_hostnames() -> None:
     assert {device.pk for device in suggestion.devices} == {wired.device.pk, wireless.device.pk}
 
 
+def test_unshared_tuya_id_and_blank_hassh_are_excluded_from_evidence() -> None:
+    first = make_interface("02:00:5e:00:00:01", first_seen=T0)
+    second = make_interface("02:00:5e:00:00:02", first_seen=T0)
+    make_fact(first, "tuya", "device_id", "only-one")
+    make_fact(first, "ssh", "hassh", "  ")
+    for iface in (first, second):
+        make_fact(iface, "mdns", "hostname", "example.local")
+
+    [suggestion] = suggest_merges()
+    assert suggestion.evidence[first.device_id] == ["hostname from mdns: example.local"]
+
+
+def test_suggest_merges_leaves_out_dismissed_unless_asked() -> None:
+    for mac in ("02:00:5e:00:00:01", "02:00:5e:00:00:02"):
+        make_fact(make_interface(mac, first_seen=T0), "mdns", "hostname", "tablet.local")
+    [suggestion] = suggest_merges()
+    MergeDismissal.objects.create(digest=suggestion.digest)
+
+    assert suggest_merges() == []
+    [dismissed] = suggest_merges(include_dismissed=True)
+    assert dismissed.digest == suggestion.digest
+    assert dismissed.dismissed_at is not None
+
+
+def test_suggest_merges_ignores_default_device_names() -> None:
+    for index, (source, key, value) in enumerate(
+        (
+            ("lockdownd", "friendly_name", "iPhone"),
+            ("lockdownd", "friendly_name", "iPhone"),
+            ("mdns", "hostname", "Android.local"),
+            ("netbios", "hostname", "ANDROID"),
+            ("wsd", "hostname", "MacBook Air"),
+            ("lockdownd", "friendly_name", "macbook_air"),
+        )
+    ):
+        make_fact(make_interface(f"02:00:5e:00:00:{index + 1:02x}", first_seen=T0), source, key, value)
+
+    assert suggest_merges() == []
+
+
 def test_suggest_merges_matches_lockdownd_device_names() -> None:
     first = make_interface("02:00:5e:00:00:01", first_seen=T0)
     make_fact(first, "lockdownd", "friendly_name", "Example iPhone")
@@ -386,17 +427,16 @@ def test_suggest_merges_matches_lockdownd_device_names() -> None:
     assert {device.pk for device in suggestion.devices} == {first.device.pk, rotated.device.pk}
 
 
-def test_suggest_merges_matches_reverse_dns_names_by_first_label() -> None:
+def test_suggest_merges_ignores_address_and_passive_hostnames() -> None:
     wired = make_interface("02:00:5e:00:00:01", first_seen=T0)
-    make_fact(wired, "rdns", "hostname", "desk-pc.lan")
+    for source in ("rdns", "passive", "nmap"):
+        make_fact(wired, source, "hostname", "desk-pc.lan")
     wireless = make_interface("02:00:5e:00:00:02", first_seen=T0 + timedelta(hours=1))
     make_fact(wireless, "mdns", "hostname", "desk-pc.local.")
     for mac in ("02:00:5e:00:00:03", "02:00:5e:00:00:04"):
         make_fact(make_interface(mac, first_seen=T0), "rdns", "hostname", "192.0.2.30")
 
-    [suggestion] = suggest_merges()
-    assert suggestion.hostname == "desk-pc"
-    assert {device.pk for device in suggestion.devices} == {wired.device.pk, wireless.device.pk}
+    assert suggest_merges() == []
 
 
 def test_suggest_merges_matches_ssh_host_keys_and_deduplicates() -> None:
@@ -470,16 +510,14 @@ def test_suggest_merges_matches_tuya_device_id_and_deduplicates() -> None:
     ]
 
 
-def test_suggest_merges_matches_dhcp_option_81_hostname() -> None:
+def test_suggest_merges_ignores_dhcp_option_81_hostname() -> None:
     wired = make_interface("02:00:5e:00:00:01", first_seen=T0)
     make_fact(wired, "dhcp", "hostname", "win-box")
     make_fact(wired, "dhcp", "fqdn", "win-box.home.lan")
     wireless = make_interface("02:00:5e:00:00:02", first_seen=T0 + timedelta(hours=1))
     make_fact(wireless, "mdns", "hostname", "win-box.local")
 
-    [suggestion] = suggest_merges()
-    assert suggestion.hostname == "win-box"
-    assert {device.pk for device in suggestion.devices} == {wired.device.pk, wireless.device.pk}
+    assert suggest_merges() == []
 
 
 def test_merge_and_split_preserve_scan_requests() -> None:
