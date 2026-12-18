@@ -284,6 +284,13 @@ def create_events(network: FakeNetwork, now: datetime) -> None:
         )
     phone = network.interfaces["02:00:5e:00:53:40"]
     Event.objects.create(
+        kind=Event.Kind.AUTO_MERGED,
+        device=phone.device,
+        detail=f"Merged Device 99 into Device {phone.device_id} by SSH host key SHA256:synthetic. "
+        "Use Split on the device page to undo.",
+        created=now - timedelta(minutes=40),
+    )
+    Event.objects.create(
         kind=Event.Kind.IPV6_ONLY,
         interface=phone,
         device=phone.device,

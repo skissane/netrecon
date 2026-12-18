@@ -18,6 +18,7 @@ from django.utils import timezone
 
 from netrecon.collector import oui
 from netrecon.inventory.addresses import IPAddress, Scope, address_scope, is_locally_administered, normalize_mac
+from netrecon.inventory.merge import auto_merge_hostkeys
 from netrecon.inventory.models import AddressSighting, Device, Event, Fact, Interface, ScanRequest
 
 # Source name recorded on AddressSightings seeded from NETRECON_HOST_IPS.
@@ -258,6 +259,8 @@ def ingest(
     lookup = oui.default_database().lookup
     count = 0
     new_interfaces = 0
+    first_keys: dict[int, set[str]] = {}
+    keyed_interfaces: set[int] | None = None
     seen_interfaces: set[int] = set()
     with transaction.atomic():
         for observation in observations:
@@ -268,7 +271,20 @@ def ingest(
             if observation.address is not None:
                 _address(interface, observation, observation.address, gap)
             for key, value in observation.facts:
+                if settings.NETRECON_AUTO_MERGE_HOSTKEY and observation.source == "ssh" and key.startswith("hostkey_"):
+                    # Snapshot before the first key so repeated scans respect manual splits.
+                    if keyed_interfaces is None:
+                        keyed_interfaces = set(
+                            Fact.objects.filter(source="ssh", key__startswith="hostkey_")
+                            .filter(value__startswith="SHA256:")
+                            .values_list("interface_id", flat=True)
+                            .distinct()
+                        )
+                    if interface.pk not in keyed_interfaces:
+                        first_keys.setdefault(interface.device_id, set()).add(value.strip())
                 _fact(interface, observation, key, value, gap)
+        if first_keys:
+            auto_merge_hostkeys(first_keys)
     return IngestResult(
         observations=count,
         new_interfaces=new_interfaces,

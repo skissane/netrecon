@@ -292,6 +292,39 @@ def _announced_names() -> tuple[dict[str, set[int]], _HostnameSources]:
     return by_hostname, sources
 
 
+def auto_merge_hostkeys(first_keys: dict[int, set[str]]) -> None:
+    """Consider the whole ingest batch before merging any pair, within its transaction."""
+    candidates: dict[frozenset[int], str] = {}
+    peers: dict[int, set[int]] = defaultdict(set)
+    ambiguous: set[int] = set()
+    for fingerprint, owners in _ssh_host_keys().items():
+        if len(owners) > 2:
+            ambiguous.update(owners)
+        elif len(owners) == 2:
+            for owner in owners:
+                peers[owner].update(owners)
+                if fingerprint in first_keys.get(owner, set()):
+                    candidates.setdefault(frozenset(owners), fingerprint)
+
+    for pair, fingerprint in candidates.items():
+        # Different algorithms may point to different peers. Leave those for review.
+        if pair & ambiguous or any(peers[owner] != pair for owner in pair):
+            continue
+        target, source = Device.objects.filter(pk__in=pair).order_by("first_seen", "pk").prefetch_related("interfaces")
+        if target.is_host() or source.is_host() or any(i.is_self for d in (target, source) for i in d.interfaces.all()):
+            continue
+        merge_devices(target, [source], actor="SSH host key match")
+        Event.objects.create(
+            kind=Event.Kind.AUTO_MERGED,
+            device=target,
+            detail=(
+                f"Merged {_device_label(source)} into {_device_label(target)} by SSH host key {fingerprint}. "
+                "Use Split on the device page to undo."
+            ),
+            created=timezone.now(),
+        )
+
+
 def _ssh_host_keys() -> dict[str, set[int]]:
     hostkey_rows = (
         Fact.objects.filter(source="ssh", key__startswith="hostkey_", interface__device__ignored=False)
