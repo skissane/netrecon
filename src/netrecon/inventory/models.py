@@ -853,3 +853,4 @@ class MergeDismissal(models.Model):
     """Digest of sorted device IDs and their shared identifying values."""
 
     digest = models.CharField(max_length=64, primary_key=True)
+    dismissed_at = models.DateTimeField(default=timezone.now)

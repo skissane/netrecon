@@ -10,6 +10,7 @@ import dataclasses
 import hashlib
 import ipaddress
 import json
+import re
 from collections import defaultdict
 from collections.abc import Sequence
 from datetime import UTC, datetime
@@ -32,7 +33,25 @@ from netrecon.inventory.models import (
     ScanRequest,
 )
 
-_IGNORED_HOSTNAMES = frozenset({"localhost"})
+# Default names that many separate devices share (iOS 16 and later name every
+# iPhone "iPhone"), compared with spaces and underscores as hyphens.
+_IGNORED_HOSTNAMES = frozenset(
+    {
+        "localhost",
+        "android",
+        "imac",
+        "ipad",
+        "iphone",
+        "ipod",
+        "ipod-touch",
+        "mac",
+        "mac-mini",
+        "mac-studio",
+        "macbook",
+        "macbook-air",
+        "macbook-pro",
+    }
+)
 _HOSTKEY_PRIORITY: dict[str, int] = {
     "hostkey_ed25519": 0,
     "hostkey_ecdsa": 1,
@@ -65,6 +84,7 @@ class MergeSuggestion:
     suggested_target: Device
     digest: str
     evidence: dict[int, list[str]]
+    dismissed_at: datetime | None = None
 
 
 def _append_note(existing: str, entry: str, *, now: datetime) -> str:
@@ -245,7 +265,7 @@ def split_interface(
     )
 
 
-type _HostnameSources = dict[tuple[str, int], set[str]]
+type _HostnameSources = dict[tuple[str, int], set[tuple[str, str]]]
 type _Match = tuple[str, str]
 
 
@@ -261,13 +281,13 @@ def _announced_names() -> tuple[dict[str, set[int]], _HostnameSources]:
     )
 
     by_hostname: dict[str, set[int]] = defaultdict(set)
-    sources: dict[tuple[str, int], set[str]] = defaultdict(set)
+    sources: _HostnameSources = defaultdict(set)
     for source, key, raw_value, device_id in rows:
         hostname = _normalize_hostname(raw_value)
-        if not hostname or hostname in _IGNORED_HOSTNAMES:
+        if not hostname or re.sub(r"[\s_]+", "-", hostname) in _IGNORED_HOSTNAMES:
             continue
         by_hostname[hostname].add(device_id)
-        sources[hostname, device_id].add(f"{key} from {source}")
+        sources[hostname, device_id].add((f"{key} from {source}", raw_value.strip()))
 
     return by_hostname, sources
 
@@ -339,7 +359,7 @@ def _device_evidence(pk: int, matches: list[_Match], sources: _HostnameSources, 
     details: list[str] = []
     for kind, value in matches:
         if kind == "hostname":
-            details.extend(f"{source}: {value}" for source in sorted(sources[value, pk]))
+            details.extend(f"{source}: {raw}" for source, raw in sorted(sources[value, pk]))
         elif kind == "SSH host key":
             details.append(f"host key from ssh: {value}")
         else:
@@ -348,16 +368,17 @@ def _device_evidence(pk: int, matches: list[_Match], sources: _HostnameSources, 
     return details
 
 
-def suggest_merges() -> list[MergeSuggestion]:
+def suggest_merges(*, include_dismissed: bool = False) -> list[MergeSuggestion]:
     """Suggest groups of non-ignored devices that share a normalised
     ``hostname`` fact (from mDNS, WSD or NetBIOS), a lockdownd
-    device name, an SSH host key fingerprint, or a Tuya device ID."""
+    device name, an SSH host key fingerprint, or a Tuya device ID.
+    Dismissed groups are left out unless ``include_dismissed``."""
     by_hostname, sources = _announced_names()
     groups = _group_matches(by_hostname)
     if not groups:
         return []
 
-    dismissed = set(MergeDismissal.objects.values_list("digest", flat=True))
+    dismissed = dict(MergeDismissal.objects.values_list("digest", "dismissed_at"))
     all_device_ids = {pk for ids in groups for pk in ids}
     hassh = _supporting_hassh(all_device_ids)
     devices_by_id = {
@@ -370,11 +391,12 @@ def suggest_merges() -> list[MergeSuggestion]:
     suggestions: list[MergeSuggestion] = []
     for ids, matches in groups.items():
         digest = hashlib.sha256(json.dumps([sorted(ids), sorted(matches)]).encode()).hexdigest()
-        if digest in dismissed or not ids.issubset(devices_by_id):
+        dismissed_at = dismissed.get(digest)
+        if (dismissed_at and not include_dismissed) or not ids.issubset(devices_by_id):
             continue
         ordered = tuple(order_devices_for_merge([devices_by_id[pk] for pk in ids]))
         kind, value = matches[0]
         label = value if kind == "hostname" else f"{kind} {value}"
         evidence = {pk: _device_evidence(pk, matches, sources, hassh[pk]) for pk in ids}
-        suggestions.append(MergeSuggestion(label, ordered, ordered[0], digest, evidence))
+        suggestions.append(MergeSuggestion(label, ordered, ordered[0], digest, evidence, dismissed_at))
     return suggestions

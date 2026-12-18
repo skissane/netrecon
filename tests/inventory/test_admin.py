@@ -392,10 +392,19 @@ def test_merge_suggestions_page_and_changelist_button(admin_client: Client) -> N
     assert "hostname from mdns" in suggestions_html
     assert "hostname from netbios" in suggestions_html
     assert "hassh from ssh (supporting only): example" in suggestions_html
+    assert "hostname from mdns: TABLET.LOCAL." in suggestions_html
     [digest] = re.findall('name="dismiss" value="([a-f0-9]+)"', suggestions_html)
-    assert admin_client.post(suggestions_url, {"dismiss": digest}).status_code == 302
-    assert "No suggestions." in admin_client.get(suggestions_url).content.decode()
+    dismissed_html = admin_client.post(suggestions_url, {"dismiss": digest}, follow=True).content.decode()
+    assert "Dismissed tablet." in dismissed_html
+    assert "No suggestions." in dismissed_html
+    assert "Dismissed (1)" in dismissed_html
+    assert f'name="restore" value="{digest}"' in dismissed_html
     assert suggestions_url not in admin_client.get(changelist_url).content.decode()
+    restored_html = admin_client.post(suggestions_url, {"restore": digest}, follow=True).content.decode()
+    assert "Restored tablet." in restored_html
+    assert f'name="dismiss" value="{digest}"' in restored_html
+    assert not MergeDismissal.objects.exists()
+    admin_client.post(suggestions_url, {"dismiss": digest})
     for iface in (iface_a, iface_b):
         make_fact(iface, "tuya", "device_id", "example-id")
     assert "device_id from tuya" in admin_client.get(suggestions_url).content.decode()

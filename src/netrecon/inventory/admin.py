@@ -56,6 +56,7 @@ from netrecon.inventory.activity_import import (
 from netrecon.inventory.activity_rules import apply_owner_rules, format_rule_result_message
 from netrecon.inventory.addresses import address_sort_key
 from netrecon.inventory.merge import (
+    MergeSuggestion,
     can_split,
     merge_devices,
     order_devices_for_merge,
@@ -589,21 +590,18 @@ class DeviceAdmin(admin.ModelAdmin[Device]):
     def merge_suggestions_view(self, request: HttpRequest) -> HttpResponse:
         if not self.has_view_permission(request):
             raise PermissionDenied
-        suggestions = suggest_merges()
+        suggestions = suggest_merges(include_dismissed=True)
         can_merge = self.has_change_permission(request) and self.has_delete_permission(request)
         if request.method == "POST":
             if not can_merge:
                 raise PermissionDenied
-            digest = request.POST.get("dismiss")
-            for suggestion in suggestions:
-                if suggestion.digest == digest:
-                    MergeDismissal.objects.get_or_create(digest=digest)
-                    break
+            self._dismiss_or_restore(request, suggestions)
             return HttpResponseRedirect(reverse("admin:inventory_device_merge_suggestions"))
         suggestion_rows = [
             {
                 "hostname": suggestion.hostname,
                 "digest": suggestion.digest,
+                "dismissed_at": suggestion.dismissed_at and _format_time(suggestion.dismissed_at),
                 "device_rows": [
                     {**_device_row(device), "evidence": suggestion.evidence[device.pk]} for device in suggestion.devices
                 ],
@@ -619,10 +617,23 @@ class DeviceAdmin(admin.ModelAdmin[Device]):
             **self.admin_site.each_context(request),
             "opts": self.opts,
             "title": "Merge suggestions",
-            "suggestions": suggestion_rows,
+            "suggestions": [row for row in suggestion_rows if not row["dismissed_at"]],
+            "dismissed": [row for row in suggestion_rows if row["dismissed_at"]],
             "can_merge": can_merge,
         }
         return TemplateResponse(request, "admin/inventory/device/merge_suggestions.html", context)
+
+    def _dismiss_or_restore(self, request: HttpRequest, suggestions: list[MergeSuggestion]) -> None:
+        """Dismiss or restore a current suggestion; a stale or unknown digest does nothing."""
+        dismiss = request.POST.get("dismiss")
+        restore = request.POST.get("restore")
+        for suggestion in suggestions:
+            if dismiss and suggestion.digest == dismiss:
+                MergeDismissal.objects.get_or_create(digest=dismiss)
+                self.message_user(request, f"Dismissed {suggestion.hostname}.")
+            elif restore and suggestion.digest == restore:
+                MergeDismissal.objects.filter(digest=restore).delete()
+                self.message_user(request, f"Restored {suggestion.hostname}.")
 
     @admin.display(description="recent facts")
     def recent_facts(self, device: Device) -> SafeString:

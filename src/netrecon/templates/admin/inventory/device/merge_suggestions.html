@@ -10,49 +10,18 @@
 {% endblock breadcrumbs %}
 {% block content %}
   <div id="content-main">
-    {% if not suggestions %}
+    {% for suggestion in suggestions %}
+      {% include "admin/inventory/device/merge_suggestion.html" %}
+    {% empty %}
       <p>No suggestions.</p>
-    {% else %}
-      {% for suggestion in suggestions %}
-        <section class="module">
-          <h2>{{ suggestion.hostname }}</h2>
-          <table>
-            <thead>
-              <tr>
-                <th scope="col">Device</th>
-                <th scope="col">Evidence</th>
-                <th scope="col">Owner</th>
-                <th scope="col">Category</th>
-                <th scope="col">MACs</th>
-                <th scope="col">Vendors</th>
-                <th scope="col">Last seen</th>
-              </tr>
-            </thead>
-            <tbody>
-              {% for row in suggestion.device_rows %}
-                <tr>
-                  <td>
-                    <a href="{{ row.device.get_absolute_url }}">{{ row.device }}</a>
-                  </td>
-                  <td>{{ row.evidence|join:" · " }}</td>
-                  <td>{{ row.device.owner|default:"" }}</td>
-                  <td>{{ row.device.category }}</td>
-                  <td>{{ row.macs|join:", " }}</td>
-                  <td>{{ row.vendors|join:", " }}</td>
-                  <td>{{ row.last_seen }}</td>
-                </tr>
-              {% endfor %}
-            </tbody>
-          </table>
-          {% if can_merge %}
-            <form method="post" class="submit-row">
-              {% csrf_token %}
-              <button type="submit" name="dismiss" value="{{ suggestion.digest }}">Dismiss</button>
-              <a href="{{ suggestion.merge_url }}" class="button default">Review and merge</a>
-            </form>
-          {% endif %}
-        </section>
-      {% endfor %}
+    {% endfor %}
+    {% if dismissed %}
+      <details>
+        <summary>Dismissed ({{ dismissed|length }})</summary>
+        {% for suggestion in dismissed %}
+          {% include "admin/inventory/device/merge_suggestion.html" %}
+        {% endfor %}
+      </details>
     {% endif %}
   </div>
 {% endblock content %}

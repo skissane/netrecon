@@ -381,7 +381,23 @@ def test_unshared_tuya_id_and_blank_hassh_are_excluded_from_evidence() -> None:
         make_fact(iface, "mdns", "hostname", "example.local")
 
     [suggestion] = suggest_merges()
-    assert suggestion.evidence[first.device_id] == ["hostname from mdns: example"]
+    assert suggestion.evidence[first.device_id] == ["hostname from mdns: example.local"]
+
+
+def test_suggest_merges_ignores_default_device_names() -> None:
+    for index, (source, key, value) in enumerate(
+        (
+            ("lockdownd", "friendly_name", "iPhone"),
+            ("lockdownd", "friendly_name", "iPhone"),
+            ("mdns", "hostname", "Android.local"),
+            ("netbios", "hostname", "ANDROID"),
+            ("wsd", "hostname", "MacBook Air"),
+            ("lockdownd", "friendly_name", "macbook_air"),
+        )
+    ):
+        make_fact(make_interface(f"02:00:5e:00:00:{index + 1:02x}", first_seen=T0), source, key, value)
+
+    assert suggest_merges() == []
 
 
 def test_suggest_merges_matches_lockdownd_device_names() -> None:
