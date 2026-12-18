@@ -279,6 +279,7 @@ def _screenshot(page: Page, name: str) -> None:
     ("path", "name"),
     [
         ("/admin/now/", "now"),
+        ("/admin/inventory/device/merge-suggestions/", "merge-suggestions"),
         ("/admin/core/jurisdiction/", "jurisdictions"),
         ("/admin/core/school/", "schools"),
         ("/admin/core/school/add/", "add-school"),

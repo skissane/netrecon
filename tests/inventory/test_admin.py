@@ -26,6 +26,7 @@ from netrecon.inventory.models import (
     Device,
     Event,
     Interface,
+    MergeDismissal,
     Owner,
     ScanRequest,
     ScanRun,
@@ -373,7 +374,10 @@ def test_merge_suggestions_page_and_changelist_button(admin_client: Client) -> N
     # Create two devices sharing an mDNS hostname.
     iface_a = make_interface("02:00:5e:00:00:01", first_seen=T0)
     iface_b = make_interface("02:00:5e:00:00:02", first_seen=T0 + timedelta(hours=1))
-    make_fact(iface_a, "mdns", "hostname", "tablet.local")
+    for iface in (iface_a, iface_b):
+        make_fact(iface, "ssh", "hassh", "example")
+    assert "No suggestions." in admin_client.get(suggestions_url).content.decode()
+    make_fact(iface_a, "netbios", "hostname", "tablet")
     make_fact(iface_b, "mdns", "hostname", "TABLET.LOCAL.")
 
     changelist_html = admin_client.get(changelist_url).content.decode()
@@ -385,6 +389,40 @@ def test_merge_suggestions_page_and_changelist_button(admin_client: Client) -> N
     expected_merge_link = f"{reverse('admin:inventory_device_merge')}?ids={iface_a.device.pk},{iface_b.device.pk}"
     assert expected_merge_link in suggestions_html
     assert admin_client.get(expected_merge_link).status_code == 200
+    assert "hostname from mdns" in suggestions_html
+    assert "hostname from netbios" in suggestions_html
+    assert "hassh from ssh (supporting only): example" in suggestions_html
+    assert "hostname from mdns: TABLET.LOCAL." in suggestions_html
+    [digest] = re.findall('name="dismiss" value="([a-f0-9]+)"', suggestions_html)
+    dismissed_html = admin_client.post(suggestions_url, {"dismiss": digest}, follow=True).content.decode()
+    assert "Dismissed tablet." in dismissed_html
+    assert "No suggestions." in dismissed_html
+    assert "Dismissed (1)" in dismissed_html
+    assert f'name="restore" value="{digest}"' in dismissed_html
+    assert "Merge suggestions (0)" in admin_client.get(changelist_url).content.decode()
+    restored_html = admin_client.post(suggestions_url, {"restore": digest}, follow=True).content.decode()
+    assert "Restored tablet." in restored_html
+    assert f'name="dismiss" value="{digest}"' in restored_html
+    assert not MergeDismissal.objects.exists()
+    admin_client.post(suggestions_url, {"dismiss": digest})
+    for iface in (iface_a, iface_b):
+        make_fact(iface, "tuya", "device_id", "example-id")
+    assert "device_id from tuya" in admin_client.get(suggestions_url).content.decode()
+    make_fact(make_interface("02:00:5e:00:00:03", first_seen=T0), "mdns", "hostname", "tablet.local")
+    assert "Merge suggestions (2)" in admin_client.get(changelist_url).content.decode()
+
+
+def test_stale_and_invalid_dismissals_leave_current_suggestions_intact(admin_client: Client) -> None:
+    url = reverse("admin:inventory_device_merge_suggestions")
+    for mac in ("02:00:5e:00:00:01", "02:00:5e:00:00:02"):
+        make_fact(make_interface(mac, first_seen=T0), "mdns", "hostname", "tablet.local")
+    [digest] = re.findall('name="dismiss" value="([a-f0-9]+)"', admin_client.get(url).content.decode())
+
+    make_fact(make_interface("02:00:5e:00:00:03", first_seen=T0), "mdns", "hostname", "tablet.local")
+    for token in (digest, "invalid"):
+        assert admin_client.post(url, {"dismiss": token}).status_code == 302
+    assert not MergeDismissal.objects.exists()
+    assert "<h2>tablet</h2>" in admin_client.get(url).content.decode()
 
 
 def test_merge_and_split_permissions(client: Client) -> None:
@@ -425,6 +463,7 @@ def test_merge_and_split_permissions(client: Client) -> None:
         == 403
     )
 
+    assert client.post(suggestions_url, {"dismiss": "fake"}).status_code == 403
     suggestions_resp = client.get(suggestions_url)
     assert suggestions_resp.status_code == 200
     assert "Review and merge" not in suggestions_resp.content.decode()

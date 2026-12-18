@@ -1,0 +1,43 @@
+<section class="module">
+  <h2>{{ suggestion.hostname }}</h2>
+  {% if suggestion.dismissed_at %}<p>Dismissed {{ suggestion.dismissed_at }}</p>{% endif %}
+  <table>
+    <thead>
+      <tr>
+        <th scope="col">Device</th>
+        <th scope="col">Evidence</th>
+        <th scope="col">Owner</th>
+        <th scope="col">Category</th>
+        <th scope="col">MACs</th>
+        <th scope="col">Vendors</th>
+        <th scope="col">Last seen</th>
+      </tr>
+    </thead>
+    <tbody>
+      {% for row in suggestion.device_rows %}
+        <tr>
+          <td>
+            <a href="{{ row.device.get_absolute_url }}">{{ row.device }}</a>
+          </td>
+          <td>{{ row.evidence|join:" · " }}</td>
+          <td>{{ row.device.owner|default:"" }}</td>
+          <td>{{ row.device.category }}</td>
+          <td>{{ row.macs|join:", " }}</td>
+          <td>{{ row.vendors|join:", " }}</td>
+          <td>{{ row.last_seen }}</td>
+        </tr>
+      {% endfor %}
+    </tbody>
+  </table>
+  {% if can_merge %}
+    <form method="post" class="submit-row">
+      {% csrf_token %}
+      {% if suggestion.dismissed_at %}
+        <button type="submit" name="restore" value="{{ suggestion.digest }}">Restore</button>
+      {% else %}
+        <button type="submit" name="dismiss" value="{{ suggestion.digest }}">Dismiss</button>
+        <a href="{{ suggestion.merge_url }}" class="button default">Review and merge</a>
+      {% endif %}
+    </form>
+  {% endif %}
+</section>
