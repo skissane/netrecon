@@ -92,8 +92,12 @@ environments.uv-bump = ["UV_BUMP_TOKEN"]
 # master can deploy to the dependabot-merge environment.
 environments.dependabot-merge = ["DEPENDABOT_MERGE_TOKEN"]
 
+# The Actions variables the workflows use, names only, which `just
+# variables-workflows-check` checks. SECRETS_EXPORT_KEY is the GitHub SSH key
+# export-secrets.yml encrypts to (and ci.yml's secrets-export job checks), as
+# USER/SHA256:FINGERPRINT.
 [tool.repoutils.variables]
-actions = []
+actions = ["SECRETS_EXPORT_KEY"]
 
 [[tool.repoutils.labels]]
 name = "accessibility"
@@ -345,8 +349,8 @@ omit = [
     "pyright",
     # No mechanical reformat to ignore.
     "blame-ignore-revs-check",
-    # No build hooks or secret export in local checks.
-    "check-build-hooks", "secrets-export-test", "export-secrets",
+    # No build hooks.
+    "check-build-hooks",
 ]
 
 [tool.ruff]
@@ -504,11 +508,7 @@ name = "if TYPE_CHECKING:"
 message = "Import at runtime unless that causes an import cycle or a measurable cost."
 
 [tool.repoutils.workflows]
-# Not ported yet: secret export (#179).
-omit = ["export-secrets.yml"]
 # CI combines build and coverage in test, runs reports as a matrix and
 # invokes posting commands directly.
-omit-jobs."ci.yml" = ["build", "coverage", "long-files", "added-strings", "secrets-export"]
-omit-actions."ci.yml" = [
-    "export-secrets-test", "post-patch-coverage", "post-coverage-status", "long-files", "added-strings",
-]
+omit-jobs."ci.yml" = ["build", "coverage", "long-files", "added-strings"]
+omit-actions."ci.yml" = ["post-patch-coverage", "post-coverage-status", "long-files", "added-strings"]

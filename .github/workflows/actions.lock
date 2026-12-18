@@ -28,6 +28,8 @@ workflows:
         - 'sjktools/repoutils@v0.6.3'
     '.github/workflows/dependabot-merge.yml':
         - 'sjktools/repoutils@v0.6.3'
+    '.github/workflows/export-secrets.yml':
+        - 'sjktools/repoutils@v0.6.3'
     '.github/workflows/fix-push.yml':
         - 'actions/checkout@v7.0.1'
         - 'sjktools/repoutils@v0.6.3'

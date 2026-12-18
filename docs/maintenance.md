@@ -140,6 +140,22 @@ Dependabot secrets such as `DEPENDABOT_FIX_TOKEN` can't be inspected, as only De
 It needs a token with Actions write access, such as `gh auth login`'s.
 Started from the Actions page instead, it can't tell an environment's own secrets from inherited ones.
 
+## Export Secrets
+
+**Export Secrets** (`export-secrets.yml`) runs only by manual dispatch on master.
+It backs up the secrets `[tool.repoutils.secrets]` lists, once for the repository and once for each environment, as TOML encrypted with [age](https://age-encryption.org) to the SSH key the Actions variable `SECRETS_EXPORT_KEY` names.
+The variable is `USER/SHA256:FINGERPRINT`: the key of that GitHub user's with that fingerprint, as `ssh-keygen -l` prints it.
+Each job uploads its file as an artifact kept for one day.
+Dependabot secrets such as `DEPENDABOT_FIX_TOKEN` can't be exported, as only Dependabot's runs get them.
+
+Anyone signed in to GitHub can download this public repository's artifacts, so delete each export once downloaded.
+`just export-secrets` dispatches the workflow, decrypts the export with your SSH key, prints it and deletes the artifacts.
+It needs a token with Actions write access, such as `gh auth login`'s.
+
+CI's `secrets-export` job round-trips made-up secrets through the pinned age and the `SECRETS_EXPORT_KEY` key, so a broken pin or a wrong key shows up before a backup is needed.
+It requires the variable on master and same-repository PRs, and fails there until it is set.
+`just secrets-export-test` runs the same check locally with `age` on the PATH; `just ci` leaves it out, as it needs `age`.
+
 ## Policy and trial
 
 The taxtracker and exolot workflows separate generation from token-backed pushes, as `dependabot-fix` with `dependabot-push` and **Bump uv**'s `bump` with `push` do here.
@@ -154,7 +170,7 @@ CI runs `just check-workflows`, `just check-checkout-credentials` and `just chec
 See pyproject.toml for the exact omissions.
 Existing matrix reports and combined test/build steps replace separate standard jobs.
 Publishing and screenshots are outside scope.
-No secret export or automated settings enforcement is required.
+No automated settings enforcement is required.
 
 The December 2026 read-only GitHub audit found master unprotected, squash merging and branch deletion enabled and zero deployment environments.
 Workflow files reference only the built-in GitHub token and no configured variables.

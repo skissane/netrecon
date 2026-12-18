@@ -261,3 +261,12 @@ github-settings-ensure *args:
 [positional-arguments]
 inspect-secrets *args:
     {{ repoutils }} secrets inspect-remote "$@"
+
+# Run the Export Secrets workflow on the default branch, decrypt its export with your SSH key, print it and delete the artifacts; needs a token with Actions write access
+[positional-arguments]
+export-secrets *args:
+    {{ repoutils }} secrets export-remote "$@"
+
+# Check `secrets export` round-trips made-up secrets through age (on the PATH), also encrypting to the GitHub key given as USER/SHA256:FINGERPRINT
+secrets-export-test $SECRETS_EXPORT_KEY='':
+    {{ repoutils }} secrets export --self-test ${SECRETS_EXPORT_KEY:+--github-key "$SECRETS_EXPORT_KEY"}
