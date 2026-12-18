@@ -274,9 +274,11 @@ NETRECON_FINGERBANK_API_KEY_FILE = (
 )
 NETRECON_FINGERBANK_MAX_PER_HOUR = _env_positive_int("NETRECON_FINGERBANK_MAX_PER_HOUR", 500)
 
+# Automatically merge devices on a unique first SSH host key match.
+NETRECON_AUTO_MERGE_HOSTKEY = _env_bool("NETRECON_AUTO_MERGE_HOSTKEY", True)
+
 # Passive LAN sniffer: enabled by default; batches observations every flush
 # interval and writes a summary ScanRun every report interval.
-NETRECON_AUTO_MERGE_HOSTKEY = _env_bool("NETRECON_AUTO_MERGE_HOSTKEY", True)
 NETRECON_PASSIVE_ENABLED = _env_bool("NETRECON_PASSIVE_ENABLED", True)
 NETRECON_PASSIVE_FLUSH_INTERVAL = timedelta(seconds=_env_positive_int("NETRECON_PASSIVE_FLUSH_INTERVAL_SECONDS", 10))
 NETRECON_PASSIVE_REPORT_INTERVAL = timedelta(seconds=_env_positive_int("NETRECON_PASSIVE_REPORT_INTERVAL_SECONDS", 300))

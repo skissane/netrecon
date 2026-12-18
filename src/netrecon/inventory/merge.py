@@ -12,7 +12,7 @@ import ipaddress
 import json
 import re
 from collections import defaultdict
-from collections.abc import Sequence
+from collections.abc import Iterator, Sequence
 from datetime import UTC, datetime
 
 from django.db import transaction
@@ -292,8 +292,11 @@ def _announced_names() -> tuple[dict[str, set[int]], _HostnameSources]:
     return by_hostname, sources
 
 
-def auto_merge_hostkeys(first_keys: dict[int, set[str]]) -> None:
-    """Consider the whole ingest batch before merging any pair, within its transaction."""
+def is_hostkey_fingerprint(value: str) -> bool:
+    return value.startswith("SHA256:") and len(value) > len("SHA256:")
+
+
+def _hostkey_pairs(first_keys: dict[int, set[str]]) -> Iterator[tuple[frozenset[int], str]]:
     candidates: dict[frozenset[int], str] = {}
     peers: dict[int, set[int]] = defaultdict(set)
     ambiguous: set[int] = set()
@@ -310,6 +313,12 @@ def auto_merge_hostkeys(first_keys: dict[int, set[str]]) -> None:
         # Different algorithms may point to different peers. Leave those for review.
         if pair & ambiguous or any(peers[owner] != pair for owner in pair):
             continue
+        yield pair, fingerprint
+
+
+def auto_merge_hostkeys(first_keys: dict[int, set[str]]) -> None:
+    """Consider the whole ingest batch before merging any pair, within its transaction."""
+    for pair, fingerprint in _hostkey_pairs(first_keys):
         target, source = Device.objects.filter(pk__in=pair).order_by("first_seen", "pk").prefetch_related("interfaces")
         if target.is_host() or source.is_host() or any(i.is_self for d in (target, source) for i in d.interfaces.all()):
             continue
@@ -336,7 +345,7 @@ def _ssh_host_keys() -> dict[str, set[int]]:
     hostkey_priority: dict[str, int] = {}
     for key, raw_value, device_id in hostkey_rows:
         fingerprint = raw_value.strip()
-        if not fingerprint.startswith("SHA256:") or len(fingerprint) <= len("SHA256:"):
+        if not is_hostkey_fingerprint(fingerprint):
             continue
         by_hostkey[fingerprint].add(device_id)
         priority = _HOSTKEY_PRIORITY.get(key, 9)

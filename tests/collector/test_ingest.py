@@ -458,11 +458,14 @@ def test_ambiguous_hostkey_batch_stays_separate() -> None:
 
 
 @pytest.mark.parametrize("protected", [MAC, OTHER_MAC])
-@pytest.mark.parametrize("reason", ["host", "ignored", "disabled"])
+@pytest.mark.parametrize("reason", ["host", "ignored", "disabled", "self"])
 def test_hostkey_exclusions(settings: Settings, protected: str, reason: str) -> None:
     ingest([obs(T0), obs(T0 + GAP, mac=OTHER_MAC)], gap=GAP)
     if reason == "host":
         settings.NETRECON_HOST_MACS = (protected,)
+    elif reason == "self":
+        settings.NETRECON_HOST_MACS = ()
+        Interface.objects.filter(mac=protected).update(is_self=True)
     elif reason == "ignored":
         Device.objects.filter(interfaces__mac=protected).update(ignored=True)
     else:
@@ -487,4 +490,16 @@ def test_ignored_device_does_not_block_unique_match() -> None:
     ingest([ssh_key(MAC), ssh_key(OTHER_MAC)], gap=GAP)
     assert Device.objects.count() == 2
     assert Interface.objects.get(mac=ignored).device.ignored
+    assert Event.objects.filter(kind=Event.Kind.AUTO_MERGED).count() == 1
+
+
+def test_first_key_on_another_interface_respects_split() -> None:
+    ingest([ssh_key(MAC), ssh_key(OTHER_MAC)], gap=GAP)
+    extra = "02:00:5e:00:00:16"
+    make_interface(extra, device=Device.objects.get())
+    split_interface(Interface.objects.get(mac=OTHER_MAC))
+
+    ingest([ssh_key(extra)], gap=GAP)
+
+    assert Device.objects.count() == 2
     assert Event.objects.filter(kind=Event.Kind.AUTO_MERGED).count() == 1

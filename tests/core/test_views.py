@@ -49,6 +49,7 @@ def test_settings_rows(settings: Settings) -> None:
     settings.NETRECON_LAN_IP_RANGE = ip_network("192.0.2.250/32")
     settings.NETRECON_FINGERBANK_API_KEY_FILE = Path("/data/fingerbank_api_key")
     settings.NETRECON_FINGERBANK_MAX_PER_HOUR = 500
+    settings.NETRECON_AUTO_MERGE_HOSTKEY = False
     settings.NETRECON_PASSIVE_ENABLED = True
     settings.NETRECON_PASSIVE_FLUSH_INTERVAL = timedelta(seconds=10)
     settings.NETRECON_PASSIVE_REPORT_INTERVAL = timedelta(seconds=300)
@@ -88,6 +89,7 @@ def test_settings_rows(settings: Settings) -> None:
     assert rows["NETRECON_LAN_IP_RANGE"] == "192.0.2.250/32"
     assert rows["NETRECON_FINGERBANK_API_KEY_FILE"] == "/data/fingerbank_api_key"
     assert rows["NETRECON_FINGERBANK_MAX_PER_HOUR"] == "500"
+    assert rows["NETRECON_AUTO_MERGE_HOSTKEY"] == "0"
     assert rows["NETRECON_PASSIVE_ENABLED"] == "1"
     assert rows["NETRECON_PASSIVE_FLUSH_INTERVAL_SECONDS"] == "10"
     assert rows["NETRECON_PASSIVE_REPORT_INTERVAL_SECONDS"] == "300"
