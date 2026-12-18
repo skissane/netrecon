@@ -14,11 +14,11 @@
   <link rel="stylesheet" href="{% static 'core/upgrade.css' %}">
 {% endblock extrastyle %}
 {% block breadcrumbs %}
-  <div class="breadcrumbs">
-    <a href="{% url 'admin:index' %}">Home</a>
-    › <a href="{% url 'health' %}">Health</a>
-    › Upgrade
-  </div>
+  <ol class="breadcrumbs">
+    <li><a href="{% url 'admin:index' %}">Home</a></li>
+    <li><a href="{% url 'health' %}">Health</a></li>
+    <li aria-current="page">Upgrade</li>
+  </ol>
 {% endblock breadcrumbs %}
 {% block content %}
   <div id="content-main">

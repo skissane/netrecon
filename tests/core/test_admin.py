@@ -1,8 +1,12 @@
+import re
+from pathlib import Path
+
 import pytest
 from django.contrib.auth.models import User
 from django.test import Client
 from pytest_django.fixtures import Settings
 
+import netrecon
 from netrecon.admin_site import build_site_header
 
 
@@ -36,3 +40,15 @@ def test_index_links_commit_when_logged_in(client: Client, settings: Settings) -
 
 def test_header_without_commit() -> None:
     assert build_site_header(commit_id="", commit_url_base="", link_commit=True) == "netrecon"
+
+
+def test_breadcrumbs_use_admin_markup() -> None:
+    # Django's admin styles <ol class="breadcrumbs"> inside its <nav>; a <div> renders unstyled.
+    templates = Path(netrecon.__file__).parent / "templates"
+    block = re.compile(r"\{% block breadcrumbs %\}(.*?)\{% endblock", re.S)
+    found = 0
+    for path in templates.rglob("*.html"):
+        for body in block.findall(path.read_text()):
+            found += 1
+            assert body.strip().startswith('<ol class="breadcrumbs">'), path
+    assert found

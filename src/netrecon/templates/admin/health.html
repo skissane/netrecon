@@ -16,10 +16,10 @@
   <link rel="stylesheet" href="{% static 'inventory/now.css' %}">
 {% endblock extrastyle %}
 {% block breadcrumbs %}
-  <div class="breadcrumbs">
-    <a href="{% url 'admin:index' %}">Home</a>
-    › Health
-  </div>
+  <ol class="breadcrumbs">
+    <li><a href="{% url 'admin:index' %}">Home</a></li>
+    <li aria-current="page">Health</li>
+  </ol>
 {% endblock breadcrumbs %}
 {% block content %}
   <div id="content-main">
