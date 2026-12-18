@@ -28,8 +28,9 @@ def test_fetch_account_by_name() -> None:
 def test_fetch_error() -> None:
     responses = load_responses()
     del responses[f"{ACCOUNT}/access/organizations"]
+    client = Client(TOKEN, FakeAPI(responses))
     with pytest.raises(CloudflareError, match="^GET .*/access/organizations: 7003 Not found$"):
-        dump.fetch(Client(TOKEN, FakeAPI(responses)))
+        dump.fetch(client)
 
 
 @pytest.mark.parametrize(

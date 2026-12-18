@@ -190,14 +190,15 @@ def test_keyring_tool_missing(tmp_path: Path) -> None:
 
 
 def test_decrypt_wrong_key() -> None:
+    envelope = encrypt(CREDENTIALS)
     with pytest.raises(CredentialsError, match="^cannot decrypt cf credentials$"):
-        credentials.decrypt_envelope(encrypt(CREDENTIALS), bytes(32))
+        credentials.decrypt_envelope(envelope, bytes(32))
 
 
 def test_decrypt_unsupported_version() -> None:
-    envelope = json.loads(encrypt(CREDENTIALS)) | {"v": 2}
+    envelope = json.dumps(json.loads(encrypt(CREDENTIALS)) | {"v": 2})
     with pytest.raises(CredentialsError, match="^unsupported cf credentials: v=2 alg=AES-256-GCM$"):
-        credentials.decrypt_envelope(json.dumps(envelope), KEY)
+        credentials.decrypt_envelope(envelope, KEY)
 
 
 @pytest.mark.parametrize(
@@ -218,5 +219,6 @@ def test_default_system_runs_commands() -> None:
 
 def test_run_timeout(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(credentials, "WHOAMI_TIMEOUT", 0.01)
+    system = credentials.default_system()
     with pytest.raises(OSError, match="timed out$"):
-        credentials.default_system().run([sys.executable, "-c", "import time; time.sleep(5)"])
+        system.run([sys.executable, "-c", "import time; time.sleep(5)"])

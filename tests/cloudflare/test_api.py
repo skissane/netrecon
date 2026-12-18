@@ -60,8 +60,9 @@ def test_get_all_stops_on_short_page() -> None:
 
 
 def test_get_all_rejects_non_list() -> None:
+    client = Client("t", Pages([envelope({"id": 1})]))
     with pytest.raises(CloudflareError, match="^GET /x: expected a list$"):
-        Client("t", Pages([envelope({"id": 1})])).get_all("/x")
+        client.get_all("/x")
 
 
 @pytest.mark.parametrize(
@@ -83,8 +84,9 @@ def test_get_all_rejects_non_list() -> None:
     ],
 )
 def test_errors(response: tuple[int, bytes], message: str) -> None:
+    client = Client("t", Pages([response]))
     with pytest.raises(CloudflareError, match=f"^GET /x: {message}$"):
-        Client("t", Pages([response])).get("/x")
+        client.get("/x")
 
 
 class Handler(BaseHTTPRequestHandler):
