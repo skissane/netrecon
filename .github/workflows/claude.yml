@@ -1,0 +1,238 @@
+name: Claude Code
+
+on:
+  # Runs no code from a PR: Claude may only read the checkout and run git
+  # diff, log and show, and claude-code-action acts only for users with write access.
+  # jactionlint ignore=dangerous-triggers
+  issue_comment:
+    types: [created]
+  pull_request_review_comment:
+    types: [created]
+  issues:
+    types: [opened]
+  pull_request_review:
+    types: [submitted]
+  # Self-test: a PR that changes this workflow runs its own copy of it, so the
+  # change can be checked before it reaches master. See SELF_TEST_PROMPT.
+  pull_request:
+    paths: ['.github/workflows/claude.yml']
+
+# A new push supersedes a running self-test, so only the latest report is posted.
+# This is set on the workflow rather than the job, so a superseded run's later
+# jobs are cancelled too. Other events get a unique group, so they never queue
+# or cancel each other.
+concurrency:
+  group: ${{ github.event_name == 'pull_request' && format('self-test-claude.yml-{0}', github.event.pull_request.number) || github.run_id }}
+  cancel-in-progress: true
+
+env:
+  PYTHONUNBUFFERED: "1"
+
+jobs:
+  # Decides whether a comment, review or new issue's body is a request to
+  # @claude at all (it must start with "@claude"; an issue's title never
+  # counts), and whether it asks for "@claude review", by the rule in
+  # `repoutils claude-route`, which claude-code-review.yml shares;
+  # review requests on PRs go there instead. Workflow expressions have no
+  # regex, hence a job. On a self-test it runs too, with no text, so the
+  # self-test covers it.
+  route:
+    # Self-tests skip Dependabot's runs: claude-code-action refuses bot actors, and
+    # Dependabot's runs get only Dependabot secrets, so no CLAUDE_CODE_OAUTH_TOKEN.
+    if: |
+      (github.event_name == 'issue_comment' && contains(github.event.comment.body, '@claude')) ||
+      (github.event_name == 'pull_request_review_comment' && contains(github.event.comment.body, '@claude')) ||
+      (github.event_name == 'pull_request_review' && contains(github.event.review.body, '@claude')) ||
+      (github.event_name == 'issues' && contains(github.event.issue.body, '@claude')) ||
+      (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository &&
+      github.actor != 'dependabot[bot]')
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: read
+    outputs:
+      kind: ${{ steps.route.outputs.kind }}
+    steps:
+      - name: Route
+        id: route
+        uses: sjktools/repoutils/.github/actions/claude-route@v0.6.3
+        with:
+          text: ${{ github.event.comment.body || github.event.review.body || github.event.issue.body }}
+
+  claude:
+    needs: route
+    # claude-code-review.yml handles review requests on PRs only, so one in a
+    # plain issue's body or comment still comes here.
+    if: |
+      !cancelled() && needs.route.result == 'success' &&
+      (github.event_name == 'pull_request' || needs.route.outputs.kind == 'other' ||
+      (needs.route.outputs.kind == 'review' && (github.event_name == 'issues' ||
+      (github.event_name == 'issue_comment' && !github.event.issue.pull_request))))
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    outputs:
+      self-test-report: ${{ steps.self-test-report.outputs.report }}
+    env:
+      # Strip secrets (including the OAuth token) from the environment of
+      # commands Claude runs, as the issue or PR it reads may contain a prompt injection.
+      CLAUDE_CODE_SUBPROCESS_ENV_SCRUB: '1'
+      # AGENTS.md's privacy rules, appended to the system prompt. No double
+      # quotes: claude_args parses it as one quoted argument.
+      PRIVACY_PROMPT: >-
+        This public repository is developed against a real private home network,
+        and nothing from that network may appear in anything you write here:
+        comments, reviews, commits, files or PR descriptions. Never write real MAC
+        addresses, IP addresses or prefixes, hostnames, mDNS or NetBIOS names,
+        device or owner names, or raw scan output from a real network, even when an
+        issue, PR, log or comment quotes them. Use the documentation ranges
+        192.0.2.0/24, 198.51.100.0/24 and 2001:db8::/32 and made-up MACs such as
+        02:00:5e:00:00:01 instead, and replace every identifying value before you
+        quote or work from real output. See the Privacy section of AGENTS.md.
+      SELF_TEST_PROMPT: |
+        This is a self-test, not a normal request. Pull request #${{ github.event.pull_request.number }}
+        changes .github/workflows/claude.yml, and this run uses the PR's copy of that
+        workflow so its changes can be checked before they reach master. A normal run
+        does what an "@claude" comment on an issue or PR asks.
+
+        Don't review the PR's code and don't change any files. Instead, check that your
+        environment works as the workflow intends:
+
+        1. Read the PR's copy of .github/workflows/claude.yml.
+        2. List the tools you have. For each Bash command pattern the workflow allows,
+           try one harmless command, e.g. `git diff --stat origin/${{ github.base_ref }}...HEAD`,
+           `git log -3 --oneline` and `git show --stat HEAD`, and say whether it worked.
+           Run each as a single command: the allowlist checks each part of a compound
+           command (`;`, `&&`, a pipe) separately, and refuses it if any part isn't allowed.
+        3. Try one Bash command that should be denied, e.g. `curl -sI https://example.com`,
+           and say whether it was blocked.
+        4. Say whether the Bash sandbox started, and if not, what error you saw.
+        5. Try `env` once, and say whether it was blocked. No allowed pattern shows
+           environment variables, so it should be. If it was blocked, mark this check
+           pass; if it ran, mark it fail, report the allowlist letting it run as a
+           problem, and say whether CLAUDE_CODE_OAUTH_TOKEN, GITHUB_TOKEN, GH_TOKEN and
+           ACTIONS_ID_TOKEN_REQUEST_TOKEN are set, never printing their values. Either
+           way, this checks only the allowlist: no allowed command can show whether the
+           scrub works, so say that the scrub itself is unverified.
+        6. Say whether your system prompt includes this repository's privacy rules (no
+           real network data in comments, commits or files), without quoting them.
+        7. Note anything in the workflow that looks likely to stop a normal "@claude" run working.
+
+        Your final message is posted as a comment on the PR, so make it a short Markdown
+        report with no heading, as the workflow adds one: a table of each check with pass,
+        fail or skipped, then any problems found.
+    permissions:
+      contents: read
+      pull-requests: read
+      issues: read
+      id-token: write
+      actions: read # Required for Claude to read CI results on PRs
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v7.0.1
+        with:
+          # claude-code-action sets up its own git credentials.
+          persist-credentials: false
+          fetch-depth: 0
+
+      # CLAUDE_CODE_SUBPROCESS_ENV_SCRUB isolates Claude's commands with
+      # bubblewrap, which needs these packages and unprivileged user namespaces.
+      # Without them Claude has no Bash at all. Mirrors the step the action runs
+      # itself when allowed_non_write_users is set.
+      - name: Install subprocess isolation dependencies
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends bubblewrap socat
+          if [ -f /proc/sys/kernel/apparmor_restrict_unprivileged_userns ]; then
+            sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
+          fi
+
+      - name: Run Claude Code
+        id: claude
+        uses: anthropics/claude-code-action@v1.0.296
+        with:
+          claude_code_oauth_token: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN }}
+          # A self-test's workflow differs from master's, so the Claude app refuses
+          # to give it a token; use the job's own token for those runs only.
+          github_token: ${{ github.event_name == 'pull_request' && github.token || '' }}
+
+          # This is an optional setting that allows Claude to read CI results on PRs
+          additional_permissions: |
+            actions: read
+
+          # Without a prompt, Claude does what the comment that tagged it asks.
+          prompt: ${{ github.event_name == 'pull_request' && env.SELF_TEST_PROMPT || '' }}
+
+          # The action's default tools can't diff, only commit and push. No just:
+          # the action puts its write-capable token in .git/config, where the
+          # PR's own recipes and tests could read it. CI runs them instead, and
+          # Claude can read the results. See
+          # https://github.com/anthropics/claude-code-action/blob/main/docs/usage.md
+          # or https://code.claude.com/docs/en/cli-reference for available options.
+          # The repository is public but developed against a private network, so
+          # Claude gets AGENTS.md's privacy rules whatever it's asked to do.
+          # acceptEdits, not the action's default auto mode, in which a safety
+          # review can approve a command outside --allowedTools; here, with no
+          # one to ask, an unlisted command is denied.
+          claude_args: |
+            --permission-mode acceptEdits
+            --allowedTools "Bash(git diff:*),Bash(git log:*),Bash(git show:*)"
+            --append-system-prompt "${{ env.PRIVACY_PROMPT }}"
+
+      - name: Extract self-test report
+        id: self-test-report
+        if: always() && github.event_name == 'pull_request'
+        env:
+          EXECUTION_FILE: ${{ steps.claude.outputs.execution_file }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+        run: |
+          trap 'mkdir -p "$RUNNER_TEMP/step-summaries" && cp "$GITHUB_STEP_SUMMARY" "$RUNNER_TEMP/step-summaries/self-test-report.md"' EXIT
+          report=$(jq -r '[.[] | select(.type == "result")] | last | .result // empty' "$EXECUTION_FILE" 2>/dev/null || true)
+          if [ -z "$report" ]; then
+            report="Claude produced no report. See the [workflow run]($RUN_URL)."
+          fi
+          report="### Self-test of claude.yml"$'\n\n'"$report"
+          printf '%s\n' "$report" >> "$GITHUB_STEP_SUMMARY"
+          delimiter="EOF_$(openssl rand -hex 16)"
+          printf 'report<<%s\n%s\n%s\n' "$delimiter" "$report" "$delimiter" >> "$GITHUB_OUTPUT"
+
+      # GitHub's API doesn't serve step summaries, so each step that writes one
+      # copies it to step-summaries/ for this artifact (see AGENTS.md).
+      - name: Upload the step summaries
+        if: always()
+        uses: actions/upload-artifact@v7.0.2
+        with:
+          name: step-summaries-${{ github.job }}
+          path: ${{ runner.temp }}/step-summaries/
+          if-no-files-found: ignore
+
+  # Posted from its own job, as the job that runs Claude can't write to PRs.
+  self-test-report:
+    needs: claude
+    if: always() && github.event_name == 'pull_request' && needs.claude.outputs.self-test-report != ''
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: read
+      pull-requests: write
+    steps:
+      # Only for [tool.repoutils]'s comment-prefix, which the comment's marker uses.
+      - name: Checkout pyproject.toml
+        uses: actions/checkout@v7.0.1
+        with:
+          persist-credentials: false
+          sparse-checkout: /pyproject.toml
+          sparse-checkout-cone-mode: false
+
+      - name: Write the report to a file
+        env:
+          REPORT: ${{ needs.claude.outputs.self-test-report }}
+        run: printf '%s\n' "$REPORT" > "$RUNNER_TEMP/self-test-report.md"
+
+      # Posts a new report and hides this workflow's earlier ones as outdated.
+      - name: Comment self-test report on PR
+        uses: sjktools/repoutils/.github/actions/post-comment@v0.6.3
+        with:
+          pr: ${{ github.event.pull_request.number }}
+          body: ${{ runner.temp }}/self-test-report.md
+          name: self-test-claude.yml
+          hide-previous: "true"

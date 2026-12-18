@@ -73,12 +73,14 @@ supported = ["any", "linux:x86_64", "linux:aarch64", "macosx"]
 # uv retains these wheels even with the environment markers below.
 tolerated = ["ios", "pyemscripten"]
 
-# GitHub supplies GITHUB_TOKEN automatically. SCREENSHOTS_TOKEN is a user token
-# that can upload PR comment attachments, which GITHUB_TOKEN can't.
+# GitHub supplies GITHUB_TOKEN automatically. CLAUDE_CODE_OAUTH_TOKEN is the
+# Claude workflows' subscription token, from `claude setup-token`.
+# SCREENSHOTS_TOKEN is a user token that can upload PR comment attachments,
+# which GITHUB_TOKEN can't.
 # DEPENDABOT_FIX_TOKEN pushes ci.yml's dependabot-fix commit (contents write
 # only); Dependabot's runs get only Dependabot secrets.
 [tool.repoutils.secrets]
-actions = ["SCREENSHOTS_TOKEN"]
+actions = ["CLAUDE_CODE_OAUTH_TOKEN", "SCREENSHOTS_TOKEN"]
 dependabot = ["DEPENDABOT_FIX_TOKEN"]
 # fix-push.yml pushes /autofix's commits to a PR's branch with this; only
 # master can deploy to the autofix environment.
@@ -503,11 +505,8 @@ name = "if TYPE_CHECKING:"
 message = "Import at runtime unless that causes an import cycle or a measurable cost."
 
 [tool.repoutils.workflows]
-# Not ported yet: the Claude workflows (#177) and secret inspection and
-# export (#178, #179).
-omit = [
-    "claude.yml", "claude-code-review.yml", "inspect-secrets.yml", "export-secrets.yml",
-]
+# Not ported yet: secret inspection and export (#178, #179).
+omit = ["inspect-secrets.yml", "export-secrets.yml"]
 # CI combines build and coverage in test, runs reports as a matrix and
 # invokes posting commands directly.
 omit-jobs."ci.yml" = ["build", "coverage", "long-files", "added-strings", "secrets-export"]
