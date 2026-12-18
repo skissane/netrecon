@@ -173,7 +173,7 @@ Publishing and screenshots are outside scope.
 No automated settings enforcement is required.
 
 The December 2026 read-only GitHub audit found master unprotected, squash merging and branch deletion enabled and zero deployment environments.
-Workflow files reference only the built-in GitHub token and no configured variables.
+At that time, workflow files referenced only the built-in GitHub token and no configured variables.
 The integration returned 403 for default workflow permissions and Actions secret and variable inventories.
 An administrator can complete the inventory with `gh secret list`, `gh variable list --json name` and `gh api repos/skissane/netrecon/actions/permissions/workflow`.
 
