@@ -12,6 +12,7 @@ from django.test import Client
 from django.utils import timezone
 from pytest_django.fixtures import Settings
 
+from netrecon.cloudflare import api
 from netrecon.collector import health, runner, sshkey
 from netrecon.collector.health import Check, Source, Status
 from netrecon.collector.sources import activitywatch, fingerbank
@@ -29,6 +30,7 @@ from netrecon.inventory.models import (
     SourceSchedule,
     UpdateCheckState,
 )
+from tests.cloudflare.fake_api import TOKEN, FakeAPI
 from tests.collector.test_runner import SUBNETS
 from tests.fixtures import FIXTURES
 from tests.inventory.factories import T0, make_interface, make_sighting
@@ -249,6 +251,7 @@ def test_run_checks() -> None:
         "Database",
         "Database files",
         "Admin user",
+        "Cloudflare Access",
         "OUI database",
         "Collector",
         "This machine",
@@ -933,3 +936,49 @@ def test_health_page_upgrade_button(client: Client, settings: Settings, tmp_path
     html = client.get("/admin/health/").content.decode()
     assert "/admin/upgrade/start/" not in html
     assert 'href="/admin/upgrade/"' in html
+
+
+@pytest.mark.django_db
+def test_cloudflare_health(settings: Settings, monkeypatch: pytest.MonkeyPatch) -> None:
+    fake = FakeAPI()
+
+    def fetch(url: str, token: str, *, timeout: float) -> tuple[int, bytes]:
+        assert 0 < timeout <= 5
+        return fake(url, token)
+
+    monkeypatch.setattr(api, "urllib_fetch", fetch)
+    settings.NETRECON_CF_API_TOKEN = ""
+    assert health.check_cloudflare().status == Status.OK
+    settings.NETRECON_CF_API_TOKEN = TOKEN
+    settings.NETRECON_PUBLIC_HOSTS = ["netrecon.example.com"]
+    settings.NETRECON_CF_ACCESS_AUD = "aaaa"
+    settings.NETRECON_WEB_PORT = 8000
+    assert "skipped" in health.check_cloudflare().detail
+    assert not fake.requests
+    user = User.objects.create(username="netadmin", email="Owner@example.com")
+    policies = next(v for k, v in fake.responses.items() if k.endswith("/app-1/policies"))
+    policies[0]["include"].append({"email": {"email": "partner@example.com"}})
+    result = health.check_cloudflare()
+    assert result.status == Status.OK and "match" in result.detail
+    assert not any("/zones" in path or "/organizations" in path for path in fake.requests)
+
+    settings.NETRECON_CF_ACCESS_AUD = "changed"
+    settings.NETRECON_WEB_PORT = 8080
+    user.email = "missing@example.com"
+    user.save()
+    result = health.check_cloudflare()
+    assert result.status == Status.FAILED
+    assert "AUD mismatch" in result.detail
+    assert "do not allow netadmin" in result.detail
+    assert "tunnel" in result.detail
+
+    policies[0]["include"] = [{"group": {"id": "example"}}]
+    assert health.check_cloudflare().status == Status.FAILED
+    settings.NETRECON_CF_ACCESS_AUD = "aaaa"
+    settings.NETRECON_WEB_PORT = 8000
+    assert "unsupported rules" in health.check_cloudflare().detail
+
+    fake.responses.clear()
+    result = health.check_cloudflare()
+    assert result.status == Status.OK and "skipped" in result.detail
+    assert TOKEN not in result.detail

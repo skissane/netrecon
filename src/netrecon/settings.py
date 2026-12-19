@@ -145,6 +145,8 @@ def _env_cf_access_aud(name: str) -> str:
 
 # Optional Cloudflare Access automatic login: both must be set to enable.
 NETRECON_CF_ACCESS_TEAM_DOMAIN = _env_cf_access_team_domain("NETRECON_CF_ACCESS_TEAM_DOMAIN")
+NETRECON_CF_API_TOKEN = os.environ.get("NETRECON_CF_API_TOKEN", "").strip()
+NETRECON_WEB_PORT = _env_positive_int("NETRECON_WEB_PORT", 8000)
 NETRECON_CF_ACCESS_AUD = _env_cf_access_aud("NETRECON_CF_ACCESS_AUD")
 
 # The UI is published on the host's loopback address only, so it's reached

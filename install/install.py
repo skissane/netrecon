@@ -113,6 +113,7 @@ PASSWORD_KEY = "NETRECON_INITIAL_ADMIN_PASSWORD"
 # Optional: set only by their flags, then kept.
 PUBLIC_HOSTS_KEY = "NETRECON_PUBLIC_HOSTS"
 CF_ACCESS_TEAM_KEY = "NETRECON_CF_ACCESS_TEAM_DOMAIN"
+CF_TOKEN_KEY = "NETRECON_CF_API_TOKEN"
 CF_ACCESS_AUD_KEY = "NETRECON_CF_ACCESS_AUD"
 
 # One hostname, as settings.py accepts it.
@@ -447,7 +448,7 @@ def render_env_file(values: Mapping[str, str]) -> str:
         "# netrecon's settings for this host, written by install.py.",
         "# Kept on later runs unless install.py is given --reconfigure; see compose/example.env.",
     ]
-    ordered = (*ENV_KEYS, PUBLIC_HOSTS_KEY, CF_ACCESS_TEAM_KEY, CF_ACCESS_AUD_KEY, PASSWORD_KEY)
+    ordered = (*ENV_KEYS, PUBLIC_HOSTS_KEY, CF_ACCESS_TEAM_KEY, CF_ACCESS_AUD_KEY, CF_TOKEN_KEY, PASSWORD_KEY)
     known = [key for key in ordered if key in values]
     extra = sorted(key for key in values if key not in ordered)
     lines.extend(f"{key}={values[key]}" for key in [*known, *extra])
@@ -842,6 +843,13 @@ def parse_cf_access_aud(text: str) -> str:
     return value
 
 
+def parse_cf_token(text: str) -> str:
+    token = text.strip()
+    if token and not re.fullmatch(r"[A-Za-z0-9_-]+", token):
+        raise InstallError("--cf-api-token: invalid token format")
+    return token
+
+
 def generate_password() -> str:
     """The netadmin user's initial password."""
     return secrets.token_urlsafe(16)
@@ -857,6 +865,7 @@ def build_env(
     public_hosts: str | None,
     cf_access_team: str | None,
     cf_access_aud: str | None,
+    cf_api_token: str | None = None,
     yes: bool,
     dry_run: bool,
     image: str,
@@ -916,6 +925,7 @@ def build_env(
     for key, given, parser in (
         (PUBLIC_HOSTS_KEY, public_hosts, parse_public_hosts),
         (CF_ACCESS_TEAM_KEY, cf_access_team, parse_cf_access_team),
+        (CF_TOKEN_KEY, cf_api_token, parse_cf_token),
         (CF_ACCESS_AUD_KEY, cf_access_aud, parse_cf_access_aud),
     ):
         setting = previous.get(key, "") if given is None else parser(given)
@@ -962,6 +972,7 @@ def parse_args(argv: Sequence[str]) -> argparse.Namespace:
         metavar="AUD",
         help="Cloudflare Access application AUD tag, kept until given again ('' for none)",
     )
+    parser.add_argument("--cf-api-token", help="read-only Cloudflare token for Health, kept on upgrade ('' to clear)")
     image = parser.add_mutually_exclusive_group()
     image.add_argument(
         "--image",
@@ -1042,6 +1053,7 @@ def settle(args: argparse.Namespace, system: System, paths: Paths, env_file: Pat
         ip_range=args.ip_range,
         public_hosts=args.public_hosts,
         cf_access_team=args.cf_access_team,
+        cf_api_token=args.cf_api_token,
         cf_access_aud=args.cf_access_aud,
         yes=args.yes,
         dry_run=args.dry_run,
@@ -1474,7 +1486,10 @@ def run(args: argparse.Namespace, system: System, paths: Paths) -> None:
     settings = settle(args, system, paths, env_file)
     if args.dry_run:
         system.say(f"# Would write {env_file}:")
-        system.say(render_env_file(settings.values).removesuffix("\n"))
+        values = dict(settings.values)
+        if CF_TOKEN_KEY in values:
+            values[CF_TOKEN_KEY] = "<redacted>"
+        system.say(render_env_file(values).removesuffix("\n"))
         return
     install(args, system, paths, env_file, settings)
 
