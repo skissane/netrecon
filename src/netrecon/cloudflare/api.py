@@ -1,4 +1,4 @@
-"""Minimal Cloudflare REST API v4 client: GET requests and pagination."""
+"""Minimal Cloudflare REST API v4 client: JSON requests and pagination."""
 
 import json
 import urllib.error
@@ -16,12 +16,29 @@ type Fetch = Callable[[str, str], tuple[int, bytes]]
 """Fetches a URL with a bearer token, returning the status and body."""
 
 
+type Send = Callable[[str, str, str, JSONObject], tuple[int, bytes]]
+
+
 class CloudflareError(Exception):
     pass
 
 
 def urllib_fetch(url: str, token: str) -> tuple[int, bytes]:
     request = urllib.request.Request(url, headers={"Authorization": f"Bearer {token}", "Accept": "application/json"})
+    return _open(request)
+
+
+def urllib_send(url: str, token: str, method: str, payload: JSONObject) -> tuple[int, bytes]:
+    request = urllib.request.Request(
+        url,
+        data=json.dumps(payload).encode(),
+        method=method,
+        headers={"Authorization": f"Bearer {token}", "Content-Type": "application/json"},
+    )
+    return _open(request)
+
+
+def _open(request: urllib.request.Request) -> tuple[int, bytes]:
     try:
         with urllib.request.urlopen(request, timeout=TIMEOUT) as response:
             return int(response.status), response.read()
@@ -29,7 +46,7 @@ def urllib_fetch(url: str, token: str) -> tuple[int, bytes]:
         with e:
             return e.code, e.read()
     except OSError as e:
-        raise CloudflareError(f"{urllib.parse.urlsplit(url).path}: {e}") from e
+        raise CloudflareError(f"{urllib.parse.urlsplit(request.full_url).path}: {e}") from e
 
 
 def _error_message(status: int, body: bytes) -> str:
@@ -45,8 +62,11 @@ def _error_message(status: int, body: bytes) -> str:
 
 
 class Client:
-    def __init__(self, token: str, fetch: Fetch = urllib_fetch, base_url: str = BASE_URL) -> None:
+    def __init__(
+        self, token: str, fetch: Fetch = urllib_fetch, base_url: str = BASE_URL, *, send: Send = urllib_send
+    ) -> None:
         self._token = token
+        self._send = send
         self._fetch = fetch
         self._base_url = base_url
 
@@ -54,14 +74,25 @@ class Client:
         query = urllib.parse.urlencode(params)
         url = f"{self._base_url}{path}" + (f"?{query}" if query else "")
         status, body = self._fetch(url, self._token)
+        return self._decode("GET", path, status, body)
+
+    def write(self, method: str, path: str, payload: JSONObject) -> JSONObject:
+        response = self._send(self._base_url + path, self._token, method, payload)
+        result = self._decode(method, path, *response).get("result")
+        if not isinstance(result, dict):
+            raise CloudflareError(f"{method} {path}: expected an object")
+        return result
+
+    @staticmethod
+    def _decode(method: str, path: str, status: int, body: bytes) -> JSONObject:
         if not 200 <= status < 300:
-            raise CloudflareError(f"GET {path}: {_error_message(status, body)}")
+            raise CloudflareError(f"{method} {path}: {_error_message(status, body)}")
         try:
             envelope = json.loads(body)
         except ValueError as e:
-            raise CloudflareError(f"GET {path}: invalid JSON") from e
+            raise CloudflareError(f"{method} {path}: invalid JSON") from e
         if not isinstance(envelope, dict) or not envelope.get("success", False):
-            raise CloudflareError(f"GET {path}: {_error_message(status, body)}")
+            raise CloudflareError(f"{method} {path}: {_error_message(status, body)}")
         return envelope
 
     def get(self, path: str, params: Mapping[str, str | int] | None = None) -> Any:

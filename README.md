@@ -161,6 +161,16 @@ Use `--account` if the token reaches more than one account, and `-o -` to print 
 It also prints the `install.py --cf-access-team=... --cf-access-aud=...` flags for the matched application and exits non-zero if any check fails.
 Policy rules other than email and everyone rules fail the check, since it can't tell whom they let in.
 
+`uv run netrecon-cf apply --hostname netrecon.example.com --email owner@example.com --dry-run` prints the changes needed to pass the check.
+Remove `--dry-run` to review and confirm the plan, or use `--yes` to skip confirmation.
+The token needs edit permissions for the resources being changed.
+For missing ingress, use `--tunnel` with a remotely managed tunnel name or ID if there is more than one.
+New routes default to HTTP on localhost from the tunnel connector's perspective, and port repairs keep the existing origin hostname unless you supply `--origin`.
+Review policy replacements carefully because they replace the granting rules, including any requirements and exclusions, with the exact email list.
+The command leaves deny policies in place and stops for manual review if it cannot safely select a single granting policy, application, tunnel or DNS record.
+It never deletes resources and runs the live check again after applying changes.
+If a write fails, earlier changes may remain in place, so review a fresh plan before retrying.
+
 ## Development
 
 You need [uv](https://docs.astral.sh/uv/) and [just](https://just.systems/); Docker for the image recipes.
