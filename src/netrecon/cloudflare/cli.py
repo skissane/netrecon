@@ -7,8 +7,8 @@ import tempfile
 from collections.abc import Sequence
 from pathlib import Path
 
-from netrecon.cloudflare import check, credentials, dump
-from netrecon.cloudflare.api import Client, CloudflareError, Fetch, urllib_fetch
+from netrecon.cloudflare import apply, check, credentials, dump
+from netrecon.cloudflare.api import Client, CloudflareError, Fetch, Send, urllib_fetch, urllib_send
 
 PROG = "netrecon-cf"
 # src/netrecon/cloudflare/cli.py -> the checkout's root.
@@ -28,24 +28,30 @@ def parse_args(argv: Sequence[str] | None) -> argparse.Namespace:
         default=DEFAULT_OUTPUT,
         help=f"output file, - for stdout (default: {DEFAULT_OUTPUT})",
     )
-    check_parser = commands.add_parser("check", help="check the configuration against what netrecon needs")
-    check_parser.add_argument("--account", help="account id or name (default: the only account)")
-    check_parser.add_argument("--hostname", required=True, help="public hostname serving netrecon")
-    check_parser.add_argument(
+    common = argparse.ArgumentParser(add_help=False)
+    common.add_argument("--account", help="account id or name (default: the only account)")
+    common.add_argument("--hostname", required=True, help="public hostname serving netrecon")
+    common.add_argument(
         "--email",
         required=True,
         action="append",
         dest="emails",
         help="allowed email address (repeatable)",
     )
-    check_parser.add_argument(
+    common.add_argument(
         "--port",
         type=int,
         default=check.DEFAULT_WEB_PORT,
         help=f"netrecon web port (default: {check.DEFAULT_WEB_PORT})",
     )
+    commands.add_parser("check", parents=[common], help="check the configuration against what netrecon needs")
+    action = commands.add_parser("apply", parents=[common], help="plan and repair Cloudflare configuration")
+    action.add_argument("--yes", action="store_true", help="skip confirmation")
+    action.add_argument("--dry-run", action="store_true", help="only print the plan")
+    action.add_argument("--tunnel", help="remote tunnel id or name for missing ingress")
+    action.add_argument("--origin", help="HTTP origin hostname (default for new rules: localhost)")
     args = parser.parse_args(argv)
-    if args.command == "check":
+    if args.command in ("check", "apply"):
         if not dump.norm_host(args.hostname):
             parser.error("--hostname must not be empty")
         if any(not email.strip() for email in args.emails):
@@ -87,11 +93,18 @@ def run_check(args: argparse.Namespace, system: credentials.System, fetch: Fetch
 
 
 def main(
-    argv: Sequence[str] | None = None, system: credentials.System | None = None, fetch: Fetch = urllib_fetch
+    argv: Sequence[str] | None = None,
+    system: credentials.System | None = None,
+    fetch: Fetch = urllib_fetch,
+    *,
+    send: Send = urllib_send,
 ) -> int:
     args = parse_args(argv)
     resolved_system = system or credentials.default_system()
     try:
+        if args.command == "apply":
+            client = Client(credentials.find_token(resolved_system), fetch, send=send)
+            return apply.run(client, args)
         if args.command == "check":
             return run_check(args, resolved_system, fetch)
         run_dump(args, resolved_system, fetch)
