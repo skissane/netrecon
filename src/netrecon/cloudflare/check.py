@@ -1,0 +1,471 @@
+"""Validates a normalized Cloudflare dump against what netrecon needs (#194).
+
+Pure functions over ``dump.normalize``'s output with no Django or I/O
+dependencies, so both ``netrecon-cf check`` and the Health page drift check
+(#196) can use them.
+"""
+
+import urllib.parse
+from collections.abc import Iterable, Mapping, Sequence
+from dataclasses import dataclass
+from typing import Any, Literal
+
+from netrecon.cloudflare import dump
+from netrecon.cloudflare.api import JSONObject
+
+OK: Literal["ok"] = "ok"
+FAILED: Literal["failed"] = "failed"
+type Status = Literal["ok", "failed"]
+
+DEFAULT_WEB_PORT = 8000
+SKIPPED_APP_TYPES = frozenset({"app_launcher", "bookmark"})
+CF_ACCESS_SUFFIX = ".cloudflareaccess.com"
+WHOLE_HOST_PATHS = frozenset({"", "/", "/*"})
+DEFAULT_PORTS = {"http": 80}
+
+ACCESS_APP = "Access app"
+ACCESS_POLICIES = "Access policies"
+TUNNEL_INGRESS = "Tunnel ingress"
+TUNNEL_ACCESS = "Tunnel Access"
+DNS = "DNS"
+
+# A rule's verdict for one email: True or False, or None when the rule isn't
+# an email or everyone rule, so the check can't tell.
+type Verdict = bool | None
+type Match = Literal["exact", "wildcard"]
+MATCH_ORDER: tuple[Match, ...] = ("exact", "wildcard")
+
+
+@dataclass(frozen=True)
+class CheckResult:
+    name: str
+    status: Status
+    detail: str
+
+
+@dataclass(frozen=True)
+class CheckReport:
+    results: tuple[CheckResult, ...]
+    team_domain: str | None
+    aud: str | None
+
+    @property
+    def ok(self) -> bool:
+        return all(result.status == OK for result in self.results)
+
+
+def _str(value: object) -> str:
+    return value if isinstance(value, str) else ""
+
+
+def _list(value: object) -> list[Any]:
+    return value if isinstance(value, list) else []
+
+
+def _team_host(team_domain: str) -> str:
+    return dump.host(team_domain.strip().rstrip("/"))
+
+
+def _normalize_team_domain(org: Mapping[str, Any]) -> str | None:
+    host = _team_host(_str(org.get("auth_domain")))
+    return f"https://{host}" if host else None
+
+
+def _label(obj: Mapping[str, Any]) -> str:
+    name = _str(obj.get("name")).strip()
+    obj_id = _str(obj.get("id")).strip()
+    if name and obj_id:
+        return f"{name} ({obj_id})"
+    return name or obj_id or "<unnamed>"
+
+
+def _match_host(pattern: str, hostname: str, *, multi_label: bool) -> Match | None:
+    """How ``pattern`` (a hostname, or ``*.`` and a suffix) matches ``hostname``."""
+    if not pattern:
+        return None
+    if pattern == hostname:
+        return "exact"
+    if pattern.startswith("*.") and hostname.endswith(pattern[1:]):
+        prefix = hostname[: -len(pattern) + 1]
+        if prefix and (multi_label or "." not in prefix):
+            return "wildcard"
+    return None
+
+
+def _match_entry(entry: str, hostname: str) -> Match | None:
+    try:
+        path = urllib.parse.urlsplit(entry if "://" in entry else f"//{entry}").path
+    except ValueError:
+        return None
+    if path not in WHOLE_HOST_PATHS:
+        return None
+    return _match_host(dump.host(entry), hostname, multi_label=False)
+
+
+def _best_match(matches: Iterable[Match | None]) -> Match | None:
+    found = set(matches)
+    for kind in MATCH_ORDER:
+        if kind in found:
+            return kind
+    return None
+
+
+def _check_access_app(config: Mapping[str, Any], hostname: str) -> tuple[CheckResult, Mapping[str, Any] | None]:
+    found: dict[Match, list[Mapping[str, Any]]] = {"exact": [], "wildcard": []}
+    for app in _list(config.get("access_apps")):
+        if not isinstance(app, Mapping) or _str(app.get("type")).strip().lower() in SKIPPED_APP_TYPES:
+            continue
+        best = _best_match(_match_entry(entry, hostname) for entry in dump.app_domains(app))
+        if best is not None:
+            found[best].append(app)
+
+    matches = found["exact"] or found["wildcard"]
+    if not matches:
+        return CheckResult(ACCESS_APP, FAILED, f"no Access application covers {hostname}"), None
+    if len(matches) > 1:
+        labels = ", ".join(_label(app) for app in matches)
+        return CheckResult(ACCESS_APP, FAILED, f"multiple Access applications cover {hostname}: {labels}"), None
+    return CheckResult(ACCESS_APP, OK, f"{_label(matches[0])} covers {hostname}"), matches[0]
+
+
+def _rule_email(rule: Mapping[str, Any]) -> str | None:
+    if list(rule.keys()) != ["email"]:
+        return None
+    inner = rule.get("email")
+    addr = _str(inner.get("email")).strip().lower() if isinstance(inner, Mapping) else ""
+    return addr or None
+
+
+def _rule_verdict(rule: object, email: str) -> Verdict:
+    if not isinstance(rule, Mapping):
+        return None
+    if list(rule.keys()) == ["everyone"]:
+        return True
+    addr = _rule_email(rule)
+    return None if addr is None else addr == email
+
+
+def _first_of(found: set[Verdict], order: tuple[Verdict, Verdict], *, default: bool) -> Verdict:
+    for verdict in order:
+        if verdict in found:
+            return verdict
+    return default
+
+
+def _any(verdicts: Iterable[Verdict]) -> Verdict:
+    return _first_of(set(verdicts), (True, None), default=False)
+
+
+def _all(verdicts: Iterable[Verdict]) -> Verdict:
+    return _first_of(set(verdicts), (False, None), default=True)
+
+
+def _policy_verdict(policy: Mapping[str, Any], email: str) -> Verdict:
+    """Whether ``policy`` matches ``email``: any include, every require and no exclude rule."""
+    include = _any(_rule_verdict(rule, email) for rule in _list(policy.get("include")))
+    require = _all(_rule_verdict(rule, email) for rule in _list(policy.get("require")))
+    exclude = _any(_rule_verdict(rule, email) for rule in _list(policy.get("exclude")))
+    return _all([include, require, None if exclude is None else not exclude])
+
+
+def _unknown_rules(policy: Mapping[str, Any]) -> str:
+    keys: set[str] = set()
+    for part in ("include", "require", "exclude"):
+        for rule in _list(policy.get(part)):
+            if not isinstance(rule, Mapping) or not rule:
+                keys.add("<invalid>")
+            elif list(rule.keys()) != ["everyone"] and _rule_email(rule) is None:
+                keys.update(str(key) for key in rule)
+    return ", ".join(sorted(keys))
+
+
+def _policy_name(policy: Mapping[str, Any]) -> str:
+    return _str(policy.get("name")).strip() or _str(policy.get("id")).strip() or "<unnamed>"
+
+
+def _policy_sort_key(policy: Mapping[str, Any]) -> tuple[int, str, str]:
+    prec = policy.get("precedence")
+    precedence = prec if isinstance(prec, int) and not isinstance(prec, bool) else 0
+    return (precedence, _str(policy.get("name")), _str(policy.get("id")))
+
+
+def _allow_include_problems(policy: Mapping[str, Any]) -> list[str]:
+    """Problems with an allow policy's include rules, which must name only email addresses."""
+    name = _policy_name(policy)
+    include = _list(policy.get("include"))
+    if not include:
+        return [f'allow policy "{name}" has no include rules']
+    problems: list[str] = []
+    for rule in include:
+        if not isinstance(rule, Mapping) or not rule:
+            problems.append(f'allow policy "{name}" has invalid include rule')
+        elif "everyone" in rule:
+            problems.append(f'allow policy "{name}" includes everyone')
+        elif _rule_email(rule) is None:
+            problems.append(f'allow policy "{name}" has non-email rule: {", ".join(sorted(str(k) for k in rule))}')
+    return problems
+
+
+def _include_emails(policy: Mapping[str, Any]) -> set[str]:
+    return {addr for rule in _list(policy.get("include")) if isinstance(rule, Mapping) if (addr := _rule_email(rule))}
+
+
+def _decide(policies: Sequence[Mapping[str, Any]], email: str) -> tuple[Mapping[str, Any] | None, bool]:
+    """The first policy that matches ``email`` or can't be evaluated for it, and whether it could be."""
+    for policy in policies:
+        verdict = _policy_verdict(policy, email)
+        if verdict is None:
+            return policy, False
+        if verdict:
+            return policy, True
+    return None, True
+
+
+def _screen_policies(
+    policies: Sequence[Mapping[str, Any]],
+) -> tuple[list[str], list[Mapping[str, Any]], set[str]]:
+    """Problems with the policies themselves, the allow and deny policies, and the emails allow policies list."""
+    problems: list[str] = []
+    evaluated: list[Mapping[str, Any]] = []
+    listed: set[str] = set()
+    for policy in policies:
+        decision = _str(policy.get("decision")).strip().lower()
+        if decision == "bypass":
+            problems.append(f'bypass policy "{_policy_name(policy)}"')
+            continue
+        if decision not in ("allow", "deny"):
+            problems.append(f'unsupported policy decision "{decision or "missing"}" in "{_policy_name(policy)}"')
+            continue
+        if decision == "allow":
+            problems += _allow_include_problems(policy)
+            listed |= _include_emails(policy)
+        evaluated.append(policy)
+    return problems, evaluated, listed
+
+
+def _check_policies(app: Mapping[str, Any], expected_emails: set[str]) -> CheckResult:
+    """Access applies the first allow or deny policy, by precedence, that matches; none denies."""
+    policies = sorted((p for p in _list(app.get("policies")) if isinstance(p, Mapping)), key=_policy_sort_key)
+    if not policies:
+        return CheckResult(ACCESS_POLICIES, FAILED, "no policies configured")
+
+    problems, evaluated, listed = _screen_policies(policies)
+    allowed: set[str] = set()
+    missing: list[str] = []
+    unknown: dict[str, str] = {}
+    for email in sorted(expected_emails | listed):
+        decider, known = _decide(evaluated, email)
+        if decider is not None and not known:
+            unknown[_policy_name(decider)] = _unknown_rules(decider)
+        elif decider is not None and _str(decider.get("decision")).strip().lower() == "allow":
+            allowed.add(email)
+        elif decider is not None and email in expected_emails & listed:
+            problems.append(f'deny policy "{_policy_name(decider)}" blocks {email}')
+        elif email in expected_emails:
+            missing.append(email)
+    problems += [f'cannot evaluate "{name}": {keys}' for name, keys in unknown.items()]
+    if unexpected := sorted(allowed - expected_emails):
+        problems.append(f"unexpected allowed emails: {', '.join(unexpected)}")
+    if missing:
+        problems.append(f"missing allowed emails: {', '.join(missing)}")
+
+    if problems:
+        return CheckResult(ACCESS_POLICIES, FAILED, "; ".join(problems))
+    return CheckResult(ACCESS_POLICIES, OK, f"allows only {', '.join(sorted(allowed))}")
+
+
+def _ingress_rules(tunnel: Mapping[str, Any]) -> list[Mapping[str, Any]]:
+    configuration = tunnel.get("configuration")
+    cfg = configuration.get("config") if isinstance(configuration, Mapping) else None
+    ingress = cfg.get("ingress") if isinstance(cfg, Mapping) else None
+    return [rule for rule in _list(ingress) if isinstance(rule, Mapping)]
+
+
+def _deciding_rule(rules: Sequence[Mapping[str, Any]], hostname: str) -> tuple[Match | None, Mapping[str, Any] | None]:
+    """How the tunnel names ``hostname``, and the rule cloudflared uses for its root path.
+
+    cloudflared takes the first rule whose hostname matches (a rule without one
+    matches every hostname) and whose ``path`` is empty; a rule with a path
+    serves only some paths.
+    """
+    named = _best_match(
+        _match_host(dump.norm_host(_str(rule.get("hostname"))), hostname, multi_label=True) for rule in rules
+    )
+    if named is None:
+        return None, None
+    for rule in rules:
+        rule_host = dump.norm_host(_str(rule.get("hostname")))
+        if _str(rule.get("path")).strip():
+            continue
+        if not rule_host or _match_host(rule_host, hostname, multi_label=True):
+            return named, rule
+    return named, None
+
+
+def _service_port(service: str) -> int | None:
+    """The port of an ``http://host[:port]`` service, or None for any other service."""
+    try:
+        parsed = urllib.parse.urlsplit(service)
+        port = parsed.port
+    except ValueError:
+        return None
+    scheme = parsed.scheme.lower()
+    if scheme != "http" or not parsed.hostname:
+        return None
+    return port or DEFAULT_PORTS[scheme]
+
+
+def _check_tunnel_ingress(
+    config: Mapping[str, Any], hostname: str, port: int
+) -> tuple[CheckResult, Mapping[str, Any] | None, Mapping[str, Any] | None]:
+    found: dict[Match, list[tuple[Mapping[str, Any], Mapping[str, Any] | None]]] = {"exact": [], "wildcard": []}
+    for tunnel in _list(config.get("tunnels")):
+        if not isinstance(tunnel, Mapping):
+            continue
+        named, rule = _deciding_rule(_ingress_rules(tunnel), hostname)
+        if named is not None:
+            found[named].append((tunnel, rule))
+
+    matches = found["exact"] or found["wildcard"]
+    if not matches:
+        return CheckResult(TUNNEL_INGRESS, FAILED, f"no tunnel ingress rule for {hostname}"), None, None
+    if len(matches) > 1:
+        labels = ", ".join(_label(tunnel) for tunnel, _ in matches)
+        return CheckResult(TUNNEL_INGRESS, FAILED, f"multiple tunnels route {hostname}: {labels}"), None, None
+
+    tunnel, rule = matches[0]
+    if rule is None:
+        detail = f"tunnel {_label(tunnel)} routes only some paths of {hostname}"
+        return CheckResult(TUNNEL_INGRESS, FAILED, detail), tunnel, None
+    service = _str(rule.get("service")).strip()
+    if _service_port(service) != port:
+        detail = f"tunnel {_label(tunnel)} routes {hostname} to {service or '<missing>'}, expected port {port}"
+        return CheckResult(TUNNEL_INGRESS, FAILED, detail), tunnel, rule
+    return CheckResult(TUNNEL_INGRESS, OK, f"{_label(tunnel)} -> {service}"), tunnel, rule
+
+
+def _check_tunnel_access(rule: Mapping[str, Any], app_aud: str | None, team_domain: str | None) -> CheckResult:
+    origin_request = rule.get("originRequest")
+    access = origin_request.get("access") if isinstance(origin_request, Mapping) else None
+    if not isinstance(access, Mapping):
+        return CheckResult(TUNNEL_ACCESS, OK, "not enabled on ingress rule")
+
+    required = access.get("required")
+    aud_tag = access.get("audTag")
+    team_name = _str(access.get("teamName")).strip()
+    if not required and not aud_tag and not team_name:
+        return CheckResult(TUNNEL_ACCESS, OK, "not enabled on ingress rule")
+
+    problems: list[str] = []
+    if not required:
+        problems.append("originRequest.access.required is false")
+
+    if not isinstance(aud_tag, list) or not aud_tag or not all(isinstance(a, str) for a in aud_tag):
+        problems.append("originRequest.access.audTag is missing or invalid")
+    elif app_aud is None:
+        problems.append("cannot verify originRequest.access.audTag without a matched Access application")
+    elif aud_tag != [app_aud]:
+        problems.append(f"stale originRequest.access.audTag {aud_tag!r} != [{app_aud!r}]")
+
+    if not team_name:
+        problems.append("originRequest.access.teamName is missing")
+    elif team_domain is None:
+        problems.append("cannot verify originRequest.access.teamName without organization auth_domain")
+    else:
+        expected_host = _team_host(team_domain)
+        if _team_host(team_name) not in (expected_host, expected_host.removesuffix(CF_ACCESS_SUFFIX)):
+            problems.append(f"originRequest.access.teamName {team_name!r} does not match {expected_host}")
+
+    if problems:
+        return CheckResult(TUNNEL_ACCESS, FAILED, "; ".join(problems))
+    return CheckResult(TUNNEL_ACCESS, OK, f"audTag and teamName ({team_name}) match Access application")
+
+
+def _check_dns(config: Mapping[str, Any], hostname: str, tunnel: Mapping[str, Any]) -> CheckResult:
+    records = [
+        r
+        for r in _list(config.get("dns_records"))
+        if isinstance(r, Mapping) and dump.norm_host(_str(r.get("name"))) == hostname
+    ]
+    if not records:
+        return CheckResult(DNS, FAILED, f"no DNS record for {hostname}")
+    if len(records) > 1:
+        summary = ", ".join(f"{_str(r.get('type'))} -> {_str(r.get('content'))}" for r in records)
+        return CheckResult(DNS, FAILED, f"multiple DNS records for {hostname}: {summary}")
+
+    record = records[0]
+    rtype = _str(record.get("type")).strip().upper()
+    content = dump.norm_host(_str(record.get("content")))
+    expected_target = f"{_str(tunnel.get('id')).strip()}{dump.TUNNEL_SUFFIX}".lower()
+
+    problems: list[str] = []
+    if rtype != "CNAME":
+        problems.append(f"expected CNAME, found {rtype or 'unknown'} -> {content}")
+    elif content != expected_target:
+        problems.append(f"CNAME points to {content}, expected {expected_target}")
+    if record.get("proxied") is not True:
+        problems.append("record is not proxied")
+
+    if problems:
+        return CheckResult(DNS, FAILED, "; ".join(problems))
+    return CheckResult(DNS, OK, f"{hostname} CNAME -> {expected_target} (proxied)")
+
+
+def check_config(
+    config: JSONObject | Mapping[str, Any],
+    *,
+    hostname: str,
+    emails: Sequence[str],
+    port: int = DEFAULT_WEB_PORT,
+) -> CheckReport:
+    """Validate a normalized Cloudflare configuration dump against netrecon's expectations.
+
+    A check that depends on an earlier one that found nothing to check is left out.
+    """
+    norm_hostname = dump.norm_host(hostname)
+    expected_emails = {e.strip().lower() for e in emails if e.strip()}
+    if not norm_hostname:
+        raise ValueError("empty hostname")
+    if not expected_emails:
+        raise ValueError("no email addresses")
+
+    raw_org = config.get("organization")
+    team_domain = _normalize_team_domain(raw_org) if isinstance(raw_org, Mapping) else None
+
+    app_result, app = _check_access_app(config, norm_hostname)
+    results = [app_result]
+    aud = None
+    if app is not None:
+        aud = _str(app.get("aud")).strip() or None
+        results.append(_check_policies(app, expected_emails))
+
+    ingress_result, tunnel, rule = _check_tunnel_ingress(config, norm_hostname, port)
+    results.append(ingress_result)
+    if rule is not None:
+        results.append(_check_tunnel_access(rule, aud, team_domain))
+    if tunnel is not None and _str(tunnel.get("id")).strip():
+        results.append(_check_dns(config, norm_hostname, tunnel))
+
+    return CheckReport(
+        results=tuple(results),
+        team_domain=team_domain if app is not None else None,
+        aud=aud,
+    )
+
+
+def format_report(report: CheckReport) -> str:
+    """Format a ``CheckReport`` in terse ``install.py --check`` style."""
+    lines = [f"{result.status.upper():8} {result.name}: {result.detail}" for result in report.results]
+    if report.team_domain and report.aud:
+        lines.append(f"install.py --cf-access-team={report.team_domain} --cf-access-aud={report.aud}")
+    elif report.aud:
+        lines.append(f"install.py --cf-access-aud={report.aud} (team domain missing)")
+    elif report.team_domain:
+        lines.append(f"install.py --cf-access-team={report.team_domain} (AUD missing)")
+
+    failed = sum(1 for result in report.results if result.status != OK)
+    if failed:
+        lines.append(f"{failed} of {len(report.results)} checks failed")
+    else:
+        lines.append(f"All {len(report.results)} checks passed")
+    return "\n".join(lines) + "\n"

@@ -78,7 +78,7 @@ When a reformat warrants a blame exclusion, add `.git-blame-ignore-revs`, enable
 - `install/install.py` and `install/upgrade.py` are the host installer and `netrecon-upgrade` command: standard library only, run by the host's own Python (3.12 or later), and tested in `tests/install/` without Django.
   `install/aw_setup.py` is the same kind of script, run on a desktop to set it up for the ActivityWatch source.
   `install/ai_usage_setup.py` sets a machine up for the AI usage source, installing `install/ai_usage.py` as the forced command netrecon's key runs there.
-- `src/netrecon/cloudflare/` is `netrecon-cf`, a workstation command for the Cloudflare configuration netrecon runs behind (#192): `api.py` is the REST client, `credentials.py` finds the token (`CLOUDFLARE_API_TOKEN` or `cf`'s stored OAuth token), and `dump.py` fetches and normalizes.
+- `src/netrecon/cloudflare/` is `netrecon-cf`, a workstation command for the Cloudflare configuration netrecon runs behind (#192): `api.py` is the REST client, `credentials.py` finds the token (`CLOUDFLARE_API_TOKEN` or `cf`'s stored OAuth token), `dump.py` fetches and normalizes, and `check.py` validates the normalized dump against what netrecon needs.
   It doesn't use Django, so the Health page's drift check (#196) can reuse it.
 - `tests/fixtures/` holds synthetic tool output for the parser tests.
 - `screenshot_tests/` holds the screenshot tests and their made-up network; `screenshots/` is where they write.
