@@ -626,8 +626,9 @@ def test_dns_skipped_without_tunnel_id() -> None:
 
 @pytest.mark.parametrize(("hostname", "emails"), [(" . ", [OWNER]), (HOST, []), (HOST, [" "])])
 def test_check_config_rejects_empty_input(hostname: str, emails: list[str]) -> None:
+    config = base_config()
     with pytest.raises(ValueError, match="empty hostname|no email addresses"):
-        check.check_config(base_config(), hostname=hostname, emails=emails)
+        check.check_config(config, hostname=hostname, emails=emails)
 
 
 def owner_policy(**extra: Any) -> dict[str, Any]:

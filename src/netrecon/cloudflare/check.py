@@ -33,6 +33,7 @@ DNS = "DNS"
 # an email or everyone rule, so the check can't tell.
 type Verdict = bool | None
 type Match = Literal["exact", "wildcard"]
+MATCH_ORDER: tuple[Match, ...] = ("exact", "wildcard")
 
 
 @dataclass(frozen=True)
@@ -103,7 +104,10 @@ def _match_entry(entry: str, hostname: str) -> Match | None:
 
 def _best_match(matches: Iterable[Match | None]) -> Match | None:
     found = set(matches)
-    return "exact" if "exact" in found else "wildcard" if "wildcard" in found else None
+    for kind in MATCH_ORDER:
+        if kind in found:
+            return kind
+    return None
 
 
 def _check_access_app(config: Mapping[str, Any], hostname: str) -> tuple[CheckResult, Mapping[str, Any] | None]:
@@ -141,14 +145,19 @@ def _rule_verdict(rule: object, email: str) -> Verdict:
     return None if addr is None else addr == email
 
 
+def _first_of(found: set[Verdict], order: tuple[Verdict, Verdict], *, default: bool) -> Verdict:
+    for verdict in order:
+        if verdict in found:
+            return verdict
+    return default
+
+
 def _any(verdicts: Iterable[Verdict]) -> Verdict:
-    found = set(verdicts)
-    return True if True in found else None if None in found else False
+    return _first_of(set(verdicts), (True, None), default=False)
 
 
 def _all(verdicts: Iterable[Verdict]) -> Verdict:
-    found = set(verdicts)
-    return False if False in found else None if None in found else True
+    return _first_of(set(verdicts), (False, None), default=True)
 
 
 def _policy_verdict(policy: Mapping[str, Any], email: str) -> Verdict:
@@ -212,12 +221,10 @@ def _decide(policies: Sequence[Mapping[str, Any]], email: str) -> tuple[Mapping[
     return None, True
 
 
-def _check_policies(app: Mapping[str, Any], expected_emails: set[str]) -> CheckResult:
-    """Access applies the first allow or deny policy, by precedence, that matches; none denies."""
-    policies = sorted((p for p in _list(app.get("policies")) if isinstance(p, Mapping)), key=_policy_sort_key)
-    if not policies:
-        return CheckResult(ACCESS_POLICIES, FAILED, "no policies configured")
-
+def _screen_policies(
+    policies: Sequence[Mapping[str, Any]],
+) -> tuple[list[str], list[Mapping[str, Any]], set[str]]:
+    """Problems with the policies themselves, the allow and deny policies, and the emails allow policies list."""
     problems: list[str] = []
     evaluated: list[Mapping[str, Any]] = []
     listed: set[str] = set()
@@ -225,27 +232,34 @@ def _check_policies(app: Mapping[str, Any], expected_emails: set[str]) -> CheckR
         decision = _str(policy.get("decision")).strip().lower()
         if decision == "bypass":
             problems.append(f'bypass policy "{_policy_name(policy)}"')
-        elif decision not in ("allow", "deny"):
+            continue
+        if decision not in ("allow", "deny"):
             problems.append(f'unsupported policy decision "{decision or "missing"}" in "{_policy_name(policy)}"')
-        else:
-            if decision == "allow":
-                problems += _allow_include_problems(policy)
-                listed |= _include_emails(policy)
-            evaluated.append(policy)
+            continue
+        if decision == "allow":
+            problems += _allow_include_problems(policy)
+            listed |= _include_emails(policy)
+        evaluated.append(policy)
+    return problems, evaluated, listed
 
+
+def _check_policies(app: Mapping[str, Any], expected_emails: set[str]) -> CheckResult:
+    """Access applies the first allow or deny policy, by precedence, that matches; none denies."""
+    policies = sorted((p for p in _list(app.get("policies")) if isinstance(p, Mapping)), key=_policy_sort_key)
+    if not policies:
+        return CheckResult(ACCESS_POLICIES, FAILED, "no policies configured")
+
+    problems, evaluated, listed = _screen_policies(policies)
     allowed: set[str] = set()
     missing: list[str] = []
     unknown: dict[str, str] = {}
     for email in sorted(expected_emails | listed):
         decider, known = _decide(evaluated, email)
-        if decider is None:
-            if email in expected_emails:
-                missing.append(email)
-        elif not known:
+        if decider is not None and not known:
             unknown[_policy_name(decider)] = _unknown_rules(decider)
-        elif _str(decider.get("decision")).strip().lower() == "allow":
+        elif decider is not None and _str(decider.get("decision")).strip().lower() == "allow":
             allowed.add(email)
-        elif email in expected_emails & listed:
+        elif decider is not None and email in expected_emails & listed:
             problems.append(f'deny policy "{_policy_name(decider)}" blocks {email}')
         elif email in expected_emails:
             missing.append(email)
