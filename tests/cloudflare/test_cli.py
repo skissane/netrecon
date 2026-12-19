@@ -143,6 +143,7 @@ def test_check_api_error(capsys: pytest.CaptureFixture[str]) -> None:
     "argv",
     [
         ["check", "--hostname", "  ", "--email", "owner@example.com"],
+        ["check", "--hostname", ".", "--email", "owner@example.com"],
         ["check", "--hostname", "netrecon.example.com", "--email", "  "],
         ["check", "--hostname", "netrecon.example.com", "--email", "owner@example.com", "--port", "0"],
         ["check", "--hostname", "netrecon.example.com", "--email", "owner@example.com", "--port", "70000"],

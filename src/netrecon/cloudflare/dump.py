@@ -115,20 +115,31 @@ def _str(value: object) -> str:
     return value if isinstance(value, str) else ""
 
 
+def app_domains(app: Mapping[str, Any]) -> list[str]:
+    """An Access application's domain entries: ``domain``, ``destinations[].uri`` and ``self_hosted_domains``."""
+    domains = [app.get("domain")] + [d.get("uri") for d in app.get("destinations") or [] if isinstance(d, Mapping)]
+    self_hosted = app.get("self_hosted_domains")
+    domains += self_hosted if isinstance(self_hosted, list) else []
+    return [d.strip() for d in domains if isinstance(d, str) and d.strip()]
+
+
 def _app_hosts(app: Mapping[str, Any]) -> set[str]:
-    domains = [app.get("domain")] + [d.get("uri") for d in app.get("destinations") or [] if isinstance(d, dict)]
-    domains += app.get("self_hosted_domains") or []
-    return {_host(_str(d)) for d in domains if _str(d)}
+    return {host(d) for d in app_domains(app)}
 
 
-def _host(domain: str) -> str:
+def norm_host(name: str) -> str:
+    """A hostname lowercased, without surrounding space or a trailing dot."""
+    return name.strip().lower().rstrip(".")
+
+
+def host(domain: str) -> str:
     """The hostname in an Access domain, which may have a scheme, port or path."""
     try:
         parts = urllib.parse.urlsplit(domain if "://" in domain else f"//{domain}")
         hostname = parts.hostname or parts.netloc
     except ValueError:
         hostname = domain
-    return hostname.lower()
+    return norm_host(hostname)
 
 
 def _ingress_hosts(tunnel: Mapping[str, Any]) -> set[str]:

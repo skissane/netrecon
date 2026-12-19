@@ -46,7 +46,7 @@ def parse_args(argv: Sequence[str] | None) -> argparse.Namespace:
     )
     args = parser.parse_args(argv)
     if args.command == "check":
-        if not args.hostname.strip():
+        if not dump.norm_host(args.hostname):
             parser.error("--hostname must not be empty")
         if any(not email.strip() for email in args.emails):
             parser.error("--email must not be empty")

@@ -159,6 +159,7 @@ Use `--account` if the token reaches more than one account, and `-o -` to print 
 
 `uv run netrecon-cf check --hostname netrecon.example.com --email owner@example.com` checks the live configuration against what netrecon needs: an Access application covering the hostname whose policies allow only the given `--email` addresses (repeatable), a tunnel ingress rule routing to netrecon's web port (`--port`, default `8000`) with matching `originRequest.access` settings if enabled, and a proxied CNAME DNS record pointing at that tunnel.
 It also prints the `install.py --cf-access-team=... --cf-access-aud=...` flags for the matched application and exits non-zero if any check fails.
+Policy rules other than email and everyone rules fail the check, since it can't tell whom they let in.
 
 ## Development
 

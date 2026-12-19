@@ -190,7 +190,7 @@ def test_access_app_skips_app_launcher_and_bookmark_and_path_scoped() -> None:
     assert report.aud is None
     assert report.team_domain is None
     assert "no Access application covers" in result_by_name(report, "Access app").detail
-    assert result_by_name(report, "Access policies").status == check.FAILED
+    assert [r.name for r in report.results] == ["Access app", "Tunnel ingress", "Tunnel Access", "DNS"]
 
 
 def test_access_app_multiple_matches_fails() -> None:
@@ -273,6 +273,7 @@ def test_policies_allow_everyone_or_non_email_rule_fails() -> None:
     assert 'allow policy "Too wide" has non-email rule: email_domain' in detail
     assert 'allow policy "Empty" has no include rules' in detail
     assert 'allow policy "Bad" has invalid include rule' in detail
+    assert 'cannot evaluate "Too wide": email_domain' not in detail
 
 
 def test_policies_earlier_deny_and_exclude_block_expected_email() -> None:
@@ -283,8 +284,7 @@ def test_policies_earlier_deny_and_exclude_block_expected_email() -> None:
     ]
     report = check.check_config(base_config(access_apps=[app]), hostname=HOST, emails=[OWNER])
     detail = result_by_name(report, "Access policies").detail
-    assert f'earlier deny blocks {OWNER} before allow policy "Owner"' in detail
-    assert f"missing allowed emails: {OWNER}" in detail
+    assert detail == f'deny policy "Block all" blocks {OWNER}'
 
     # Exclude removes expected email from allow policy.
     app["policies"] = [
@@ -342,20 +342,30 @@ def test_tunnel_ingress_handles_null_configs_missing_multiple_and_path_scoped() 
     ]
     report = check.check_config(base_config(tunnels=tunnels), hostname=HOST, emails=[OWNER])
     assert "no tunnel ingress rule" in result_by_name(report, "Tunnel ingress").detail
-    assert result_by_name(report, "Tunnel Access").status == check.FAILED
-    assert result_by_name(report, "DNS").status == check.FAILED
+    assert [r.name for r in report.results] == ["Access app", "Access policies", "Tunnel ingress"]
+    assert check.format_report(report).endswith("1 of 3 checks failed\n")
 
-    # Multiple matching ingress rules.
-    dup_tunnels = base_config()["tunnels"]
-    dup_tunnels[0]["configuration"]["config"]["ingress"].append({"hostname": HOST, "service": "http://127.0.0.1:8000"})
+    # Two tunnels naming the hostname.
+    dup_tunnels = base_config()["tunnels"] + [{**base_config()["tunnels"][0], "id": "t-2", "name": "spare"}]
     report_dup = check.check_config(base_config(tunnels=dup_tunnels), hostname=HOST, emails=[OWNER])
-    assert "multiple tunnel ingress rules" in result_by_name(report_dup, "Tunnel ingress").detail
+    assert result_by_name(report_dup, "Tunnel ingress").detail == (
+        f"multiple tunnels route {HOST}: home ({TUNNEL_ID}), spare (t-2)"
+    )
 
-    # Path-scoped ingress rule.
+    # Only a path-scoped rule names the hostname: the catch-all serves its root.
     path_tunnels = base_config()["tunnels"]
     path_tunnels[0]["configuration"]["config"]["ingress"][0]["path"] = "/api"
     report_path = check.check_config(base_config(tunnels=path_tunnels), hostname=HOST, emails=[OWNER])
-    assert "path-scoped (/api)" in result_by_name(report_path, "Tunnel ingress").detail
+    assert "routes netrecon.example.com to http_status:404" in result_by_name(report_path, "Tunnel ingress").detail
+
+    # Path-scoped rules and no catch-all.
+    del path_tunnels[0]["configuration"]["config"]["ingress"][1]
+    report_paths = check.check_config(base_config(tunnels=path_tunnels), hostname=HOST, emails=[OWNER])
+    assert (
+        result_by_name(report_paths, "Tunnel ingress").detail
+        == f"tunnel home ({TUNNEL_ID}) routes only some paths of {HOST}"
+    )
+    assert [r.name for r in report_paths.results][-1] == "DNS"
 
 
 @pytest.mark.parametrize(
@@ -495,7 +505,7 @@ def test_defensive_edge_cases() -> None:
             "not-a-dict",
             {
                 "domain": "",
-                "self_hosted_domains": ["/", "*.other.com"],
+                "self_hosted_domains": ["/", "*.example.net"],
                 "destinations": [{"uri": ""}, {"uri": HOST}],
                 "type": "self_hosted",
                 "aud": AUD,
@@ -504,7 +514,6 @@ def test_defensive_edge_cases() -> None:
                         "decision": "allow",
                         "precedence": 1,
                         "include": [{"email": {"email": OWNER}}],
-                        "exclude": ["not-a-dict"],
                     }
                 ],
             },
@@ -551,3 +560,133 @@ def test_defensive_edge_cases() -> None:
     ta_detail = result_by_name(report_tunnels, "Tunnel Access").detail
     assert "audTag is missing or invalid" in ta_detail
     assert "does not match example.cloudflareaccess.com" in ta_detail
+
+
+def test_tunnel_ingress_first_match_and_wildcards() -> None:
+    # An earlier path-scoped rule for the hostname doesn't hide the whole-host rule.
+    cfg = base_config()
+    ingress = cfg["tunnels"][0]["configuration"]["config"]["ingress"]
+    ingress.insert(0, {"hostname": HOST, "path": "/other", "service": "http://localhost:9"})
+    ingress.insert(0, {"hostname": "other.example.com", "service": "http://localhost:9"})
+    assert check.check_config(cfg, hostname=HOST, emails=[OWNER]).ok
+
+    # The first whole-host rule wins.
+    ingress.insert(2, {"hostname": HOST, "service": "http://localhost:9"})
+    report = check.check_config(cfg, hostname=HOST, emails=[OWNER])
+    assert "to http://localhost:9, expected port 8000" in result_by_name(report, "Tunnel ingress").detail
+
+    # A wildcard ingress hostname covers any depth of subdomain, as in cloudflared.
+    for name in ("*.example.com", "*.EXAMPLE.com."):
+        wild = base_config()
+        wild["tunnels"][0]["configuration"]["config"]["ingress"][0]["hostname"] = name
+        assert check.check_config(wild, hostname=HOST, emails=[OWNER]).ok
+    deep = base_config(
+        access_apps=[{**base_config()["access_apps"][0], "domain": "a.b.example.com"}],
+        dns_records=[{**base_config()["dns_records"][0], "name": "a.b.example.com"}],
+    )
+    deep["tunnels"][0]["configuration"]["config"]["ingress"][0]["hostname"] = "*.example.com"
+    assert check.check_config(deep, hostname="a.b.example.com", emails=[OWNER]).ok
+
+    # An exact rule in one tunnel wins over a wildcard in another.
+    other = {
+        "id": "t-w",
+        "name": "wild",
+        "configuration": {"config": {"ingress": [{"hostname": "*.example.com", "service": "http://localhost:9"}]}},
+    }
+    unrelated = {
+        "id": "t-u",
+        "name": "unrelated",
+        "configuration": {"config": {"ingress": [{"hostname": "other.example.com", "service": "http://localhost:9"}]}},
+    }
+    both = base_config(tunnels=[*base_config()["tunnels"], other, unrelated])
+    assert check.check_config(both, hostname=HOST, emails=[OWNER]).ok
+
+    # A wildcard needs a label before its suffix.
+    bare = base_config()
+    bare["tunnels"][0]["configuration"]["config"]["ingress"][0]["hostname"] = "*.netrecon.example.com"
+    assert (
+        "no tunnel ingress rule"
+        in result_by_name(check.check_config(bare, hostname=HOST, emails=[OWNER]), "Tunnel ingress").detail
+    )
+
+
+def test_tunnel_ingress_default_http_port() -> None:
+    cfg = base_config()
+    cfg["tunnels"][0]["configuration"]["config"]["ingress"][0]["service"] = "http://localhost"
+    assert check.check_config(cfg, hostname=HOST, emails=[OWNER], port=80).ok
+    assert not check.check_config(cfg, hostname=HOST, emails=[OWNER]).ok
+
+
+def test_dns_skipped_without_tunnel_id() -> None:
+    cfg = base_config()
+    del cfg["tunnels"][0]["id"]
+    report = check.check_config(cfg, hostname=HOST, emails=[OWNER])
+    assert "DNS" not in [r.name for r in report.results]
+
+
+@pytest.mark.parametrize(("hostname", "emails"), [(" . ", [OWNER]), (HOST, []), (HOST, [" "])])
+def test_check_config_rejects_empty_input(hostname: str, emails: list[str]) -> None:
+    with pytest.raises(ValueError, match="empty hostname|no email addresses"):
+        check.check_config(base_config(), hostname=hostname, emails=emails)
+
+
+def owner_policy(**extra: Any) -> dict[str, Any]:
+    return {
+        "id": "p",
+        "name": "Owner",
+        "decision": "allow",
+        "precedence": 2,
+        "include": [{"email": {"email": OWNER}}],
+        **extra,
+    }
+
+
+def policies_detail(*policies: dict[str, Any]) -> str:
+    app = base_config()["access_apps"][0]
+    app["policies"] = list(policies)
+    return result_by_name(
+        check.check_config(base_config(access_apps=[app]), hostname=HOST, emails=[OWNER]), "Access policies"
+    ).detail
+
+
+def test_policies_require_rules() -> None:
+    assert policies_detail(owner_policy(require=[{"email": {"email": OWNER}}])) == f"allows only {OWNER}"
+    assert policies_detail(owner_policy(require=[{"email": {"email": PARTNER}}])) == f"missing allowed emails: {OWNER}"
+    assert policies_detail(owner_policy(require=[{"geo": {"country_code": "ZZ"}}])) == 'cannot evaluate "Owner": geo'
+
+
+def test_policies_rules_that_cannot_be_evaluated() -> None:
+    assert policies_detail(owner_policy(exclude=[{"email_domain": {"domain": "example.com"}}])) == (
+        'cannot evaluate "Owner": email_domain'
+    )
+    deny_domain = {"id": "d", "name": "Block", "decision": "deny", "precedence": 1, "include": [{"email_domain": {}}]}
+    assert policies_detail(deny_domain, owner_policy()) == 'cannot evaluate "Block": email_domain'
+    deny_geo = {
+        "id": "d",
+        "name": "Geo",
+        "decision": "deny",
+        "precedence": 1,
+        "include": [{"everyone": {}}],
+        "require": [{"geo": {"country_code": "ZZ"}}, {}],
+    }
+    assert policies_detail(deny_geo, owner_policy()) == 'cannot evaluate "Geo": <invalid>, geo'
+
+
+def test_policies_deny_for_someone_else_and_no_match() -> None:
+    deny_partner = {
+        "id": "d",
+        "name": "Block",
+        "decision": "deny",
+        "precedence": 1,
+        "include": [{"email": {"email": PARTNER}}],
+    }
+    assert policies_detail(deny_partner, owner_policy()) == f"allows only {OWNER}"
+    excluded = owner_policy(exclude=[{"email": {"email": OWNER}}])
+    assert policies_detail(excluded) == f"missing allowed emails: {OWNER}"
+    assert policies_detail(owner_policy(exclude=["not-a-dict"])) == 'cannot evaluate "Owner": <invalid>'
+
+    # Someone else an allow policy lists but a deny or require rule keeps out.
+    both = owner_policy(include=[{"email": {"email": OWNER}}, {"email": {"email": PARTNER}}])
+    assert policies_detail(deny_partner, both) == f"allows only {OWNER}"
+    required = {**both, "require": [{"email": {"email": OWNER}}]}
+    assert policies_detail(required) == f"allows only {OWNER}"
