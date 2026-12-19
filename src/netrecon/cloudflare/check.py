@@ -411,6 +411,27 @@ def _check_dns(config: Mapping[str, Any], hostname: str, tunnel: Mapping[str, An
     return CheckResult(DNS, OK, f"{hostname} CNAME -> {expected_target} (proxied)")
 
 
+def access_drift(config: JSONObject, hostname: str, aud: str, email: str, port: int) -> tuple[list[str], bool]:
+    """Check the installed audience and one user's access, without assuming an exhaustive allowlist."""
+    hostname = dump.norm_host(hostname)
+    problems = []
+    known = True
+    _, app = _check_access_app(config, hostname)
+    if app is None:
+        problems.append("expected one matching Access application")
+    else:
+        if app.get("aud") != aud:
+            problems.append("Access AUD mismatch")
+        policies = sorted(app["policies"], key=_policy_sort_key)
+        policy, known = _decide(policies, email.strip().lower())
+        if known and (policy is None or policy.get("decision") != "allow"):
+            problems.append("Access policies do not allow netadmin")
+    ingress, _, _ = _check_tunnel_ingress(config, hostname, port)
+    if ingress.status == FAILED:
+        problems.append(f"expected one tunnel routing to HTTP port {port}")
+    return problems, known
+
+
 def check_config(
     config: JSONObject | Mapping[str, Any],
     *,

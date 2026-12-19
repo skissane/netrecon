@@ -20,10 +20,10 @@ class CloudflareError(Exception):
     pass
 
 
-def urllib_fetch(url: str, token: str) -> tuple[int, bytes]:
+def urllib_fetch(url: str, token: str, *, timeout: float = TIMEOUT) -> tuple[int, bytes]:
     request = urllib.request.Request(url, headers={"Authorization": f"Bearer {token}", "Accept": "application/json"})
     try:
-        with urllib.request.urlopen(request, timeout=TIMEOUT) as response:
+        with urllib.request.urlopen(request, timeout=timeout) as response:
             return int(response.status), response.read()
     except urllib.error.HTTPError as e:
         with e:
