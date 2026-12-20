@@ -1014,3 +1014,21 @@ def test_cloudflare_health(settings: Settings, monkeypatch: pytest.MonkeyPatch) 
     result = health.check_cloudflare()
     assert result.status == Status.OK and "skipped" in result.detail
     assert TOKEN not in result.detail
+
+
+@pytest.mark.django_db
+def test_cloudflare_health_deadline(settings: Settings, monkeypatch: pytest.MonkeyPatch) -> None:
+    times = iter([0.0, 6.0])
+    monkeypatch.setattr(health, "monotonic", lambda: next(times))
+
+    def fetch(url: str, token: str, *, timeout: float) -> tuple[int, bytes]:
+        raise AssertionError("fetched after the deadline")
+
+    monkeypatch.setattr(api, "urllib_fetch", fetch)
+    settings.NETRECON_CF_API_TOKEN = TOKEN
+    settings.NETRECON_PUBLIC_HOSTS = ["netrecon.example.com"]
+    settings.NETRECON_CF_ACCESS_AUD = "aaaa"
+    User.objects.create(username="netadmin", email="owner@example.com")
+    result = health.check_cloudflare()
+    assert result.status == Status.OK
+    assert result.detail == "skipped: could not verify Cloudflare configuration"

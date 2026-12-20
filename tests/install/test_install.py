@@ -1378,3 +1378,10 @@ def test_cf_api_token(tmp_path: Path) -> None:
     status, stdout, stderr = dry_run(FakeSystem(env_file=existing_env()), "--cf-api-token=test-token")
     assert status == 0
     assert "test-token" not in stdout + stderr
+
+
+def test_parse_cf_token() -> None:
+    assert install.parse_cf_token(" abc_DEF-123 ") == "abc_DEF-123"
+    assert not install.parse_cf_token("")
+    with pytest.raises(install.InstallError, match="invalid token format"):
+        install.parse_cf_token("bad token")
