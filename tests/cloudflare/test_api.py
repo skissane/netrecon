@@ -168,5 +168,6 @@ def test_write_requires_object() -> None:
     def send(url: str, token: str, method: str, payload: JSONObject) -> tuple[int, bytes]:
         return 200, b'{"success": true, "result": []}'
 
+    client = Client("t", send=send)
     with pytest.raises(CloudflareError, match="^POST /x: expected an object$"):
-        Client("t", send=send).write("POST", "/x", {})
+        client.write("POST", "/x", {})

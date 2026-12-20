@@ -187,22 +187,31 @@ def _dns(raw: JSONObject, host: str, tunnel: JSONObject) -> list[Change]:
     return [Change(f"create DNS: {host} CNAME {target} (proxied)", "POST", path, payload)]
 
 
+def _resolve(change: Change, app: JSONObject) -> str:
+    """The change's path, with a new Access application's id and AUD filled in."""
+    if change.pending_access is not None:
+        if not app.get("aud"):
+            raise CloudflareError("new Access application has no AUD")
+        change.pending_access["audTag"] = [app["aud"]]
+    if APP_ID not in change.path:
+        return change.path
+    if not app.get("id"):
+        raise CloudflareError("new Access application has no id")
+    return change.path.replace(APP_ID, app["id"])
+
+
+def _ensure_unchanged(client: Client, path: str, tunnel: JSONObject) -> None:
+    current = client.get(path)
+    if not current or current.get("config") != tunnel["configuration"].get("config"):
+        raise CloudflareError("tunnel configuration changed; run apply again")
+
+
 def _execute(client: Client, changes: list[Change], tunnel: JSONObject) -> None:
     app: JSONObject = {}
     for change in changes:
-        path = change.path
-        if APP_ID in path:
-            if not app.get("id"):
-                raise CloudflareError("new Access application has no id")
-            path = path.replace(APP_ID, app["id"])
+        path = _resolve(change, app)
         if path.endswith("/configurations"):
-            current = client.get(path)
-            if not current or current.get("config") != tunnel["configuration"].get("config"):
-                raise CloudflareError("tunnel configuration changed; run apply again")
-        if change.pending_access is not None:
-            if not app.get("aud"):
-                raise CloudflareError("new Access application has no AUD")
-            change.pending_access["audTag"] = [app["aud"]]
+            _ensure_unchanged(client, path, tunnel)
         result = client.write(change.method, path, change.payload)
         if path.endswith("/apps"):
             app = result
