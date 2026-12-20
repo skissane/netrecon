@@ -1,13 +1,18 @@
 """Management command: healthcheck, which prints the app's health checks (see
 collector/health.py). ``install.py --check`` runs it with ``--json`` in the web
-container."""
+container, with ``NETRECON_HEALTHCHECK_SKIP_CLOUDFLARE=1`` so that Cloudflare drift
+doesn't fail installs and upgrades (an environment variable, which older images ignore,
+rather than a flag they'd reject)."""
 
 import json
+import os
 from typing import Any, override
 
 from django.core.management.base import BaseCommand, CommandError, CommandParser
 
 from netrecon.collector import health
+
+SKIP_CLOUDFLARE = "NETRECON_HEALTHCHECK_SKIP_CLOUDFLARE"
 
 
 class Command(BaseCommand):
@@ -21,7 +26,7 @@ class Command(BaseCommand):
 
     @override
     def handle(self, *args: Any, **options: Any) -> None:
-        checks = health.run_checks()
+        checks = health.run_checks(cloudflare=os.environ.get(SKIP_CLOUDFLARE) != "1")
         if options["json"]:
             self.stdout.write(json.dumps([check.as_dict() for check in checks]))
             return

@@ -161,6 +161,13 @@ Use `--account` if the token reaches more than one account, and `-o -` to print 
 It also prints the `install.py --cf-access-team=... --cf-access-aud=...` flags for the matched application and exits non-zero if any check fails.
 Policy rules other than email and everyone rules fail the check, since it can't tell whom they let in.
 
+For a read-only drift check on the Health page, pass `--cf-api-token=TOKEN` to the installer.
+Scope the token to one account with read permissions for Account Settings, Access Apps and Policies, and Cloudflare Tunnel.
+Health checks each public hostname against the configured AUD, the email on `netadmin`, and the web port and AUD tag in remotely managed tunnel ingress.
+Other allowed emails are fine.
+Missing setup or an API error skips the check.
+The installer keeps the token on upgrade, hides it in dry runs and clears it with `--cf-api-token=''`.
+
 ## Development
 
 You need [uv](https://docs.astral.sh/uv/) and [just](https://just.systems/); Docker for the image recipes.
