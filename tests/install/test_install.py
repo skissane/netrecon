@@ -805,6 +805,7 @@ def test_build_env_knows_every_key() -> None:
             public_hosts=None,
             cf_access_team=None,
             cf_access_aud=None,
+            cf_api_token=None,
             yes=True,
             dry_run=True,
             image="netrecon:test",

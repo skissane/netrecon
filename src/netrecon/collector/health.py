@@ -235,7 +235,7 @@ def check_cloudflare() -> Check:
             problems.extend(f"{host}: {problem}" for problem in drift)
             if not known:
                 unknown.append(host)
-    except api.CloudflareError, OSError, ValueError, KeyError, TypeError, AttributeError:
+    except api.CloudflareError, OSError:
         # Never expose API error bodies or credentials in Health.
         return Check(name, Status.OK, "skipped: could not verify Cloudflare configuration")
     if problems:
@@ -523,8 +523,8 @@ def check_cf_access_user() -> Check:
     return Check(name, Status.OK, f"{admin.email}: user {DEFAULT_USERNAME}")
 
 
-def run_checks(now: datetime | None = None) -> list[Check]:
-    """Every check, in the order to show them."""
+def run_checks(now: datetime | None = None, *, cloudflare: bool = True) -> list[Check]:
+    """Every check, in the order to show them; ``cloudflare=False`` leaves out the Cloudflare drift check."""
     now = now or timezone.now()
     checks = [check_migrations()]
     if checks[0].status != Status.OK:
@@ -534,7 +534,7 @@ def run_checks(now: datetime | None = None) -> list[Check]:
     checks += [
         check_files(Path(settings.NETRECON_DATA_DIR), database),
         check_admin_user(),
-        check_cloudflare(),
+        *([check_cloudflare()] if cloudflare else []),
         check_oui(settings.NETRECON_OUI_FILE),
         check_heartbeat(heartbeat, now),
         check_host(heartbeat),

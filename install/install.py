@@ -113,8 +113,8 @@ PASSWORD_KEY = "NETRECON_INITIAL_ADMIN_PASSWORD"
 # Optional: set only by their flags, then kept.
 PUBLIC_HOSTS_KEY = "NETRECON_PUBLIC_HOSTS"
 CF_ACCESS_TEAM_KEY = "NETRECON_CF_ACCESS_TEAM_DOMAIN"
-CF_TOKEN_KEY = "NETRECON_CF_API_TOKEN"
 CF_ACCESS_AUD_KEY = "NETRECON_CF_ACCESS_AUD"
+CF_TOKEN_KEY = "NETRECON_CF_API_TOKEN"
 
 # One hostname, as settings.py accepts it.
 HOSTNAME = re.compile(r"[A-Za-z0-9]([A-Za-z0-9-]*[A-Za-z0-9])?(\.[A-Za-z0-9]([A-Za-z0-9-]*[A-Za-z0-9])?)*")
@@ -865,7 +865,7 @@ def build_env(
     public_hosts: str | None,
     cf_access_team: str | None,
     cf_access_aud: str | None,
-    cf_api_token: str | None = None,
+    cf_api_token: str | None,
     yes: bool,
     dry_run: bool,
     image: str,
@@ -925,8 +925,8 @@ def build_env(
     for key, given, parser in (
         (PUBLIC_HOSTS_KEY, public_hosts, parse_public_hosts),
         (CF_ACCESS_TEAM_KEY, cf_access_team, parse_cf_access_team),
-        (CF_TOKEN_KEY, cf_api_token, parse_cf_token),
         (CF_ACCESS_AUD_KEY, cf_access_aud, parse_cf_access_aud),
+        (CF_TOKEN_KEY, cf_api_token, parse_cf_token),
     ):
         setting = previous.get(key, "") if given is None else parser(given)
         values.pop(key, None)
@@ -1053,8 +1053,8 @@ def settle(args: argparse.Namespace, system: System, paths: Paths, env_file: Pat
         ip_range=args.ip_range,
         public_hosts=args.public_hosts,
         cf_access_team=args.cf_access_team,
-        cf_api_token=args.cf_api_token,
         cf_access_aud=args.cf_access_aud,
+        cf_api_token=args.cf_api_token,
         yes=args.yes,
         dry_run=args.dry_run,
         image=image,
@@ -1425,7 +1425,21 @@ def health_checks(system: System, paths: Paths, env_file: Path, values: Mapping[
 
     if "web" in running:
         try:
-            output = system.run([*compose, "exec", "-T", "web", "python", "manage.py", "healthcheck", "--json"])
+            output = system.run(
+                [
+                    *compose,
+                    "exec",
+                    "-T",
+                    # Cloudflare drift is for the Health page: it mustn't fail an install or upgrade.
+                    "-e",
+                    "NETRECON_HEALTHCHECK_SKIP_CLOUDFLARE=1",
+                    "web",
+                    "python",
+                    "manage.py",
+                    "healthcheck",
+                    "--json",
+                ]
+            )
             results += parse_app_checks(output)
         except (InstallError, ValueError, KeyError) as error:
             results.append(CheckResult("App checks", FAILED, f"manage.py healthcheck failed: {error}"))

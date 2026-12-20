@@ -422,14 +422,27 @@ def access_drift(config: JSONObject, hostname: str, aud: str, email: str, port: 
     else:
         if app.get("aud") != aud:
             problems.append("Access AUD mismatch")
-        policies = sorted(app["policies"], key=_policy_sort_key)
+        policies = sorted((p for p in _list(app.get("policies")) if isinstance(p, Mapping)), key=_policy_sort_key)
         policy, known = _decide(policies, email.strip().lower())
         if known and (policy is None or policy.get("decision") != "allow"):
             problems.append("Access policies do not allow netadmin")
-    ingress, _, _ = _check_tunnel_ingress(config, hostname, port)
+    ingress, _, rule = _check_tunnel_ingress(config, hostname, port)
     if ingress.status == FAILED:
         problems.append(f"expected one tunnel routing to HTTP port {port}")
+    if rule is not None and (stale := _stale_aud_tag(rule, aud)):
+        problems.append(stale)
     return problems, known
+
+
+def _stale_aud_tag(rule: Mapping[str, Any], aud: str) -> str | None:
+    """A problem with the ingress rule's cloudflared Access check, if it's on and doesn't expect ``aud``."""
+    origin_request = rule.get("originRequest")
+    access = origin_request.get("access") if isinstance(origin_request, Mapping) else None
+    if not isinstance(access, Mapping) or not (access.get("required") or access.get("audTag")):
+        return None
+    if access.get("audTag") != [aud]:
+        return "tunnel audTag mismatch"
+    return None
 
 
 def check_config(

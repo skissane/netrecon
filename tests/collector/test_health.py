@@ -276,6 +276,7 @@ def test_run_checks() -> None:
     ]
     # Nothing has run, so the sources and devices are waiting.
     assert checks[-1].status == Status.PENDING
+    assert "Cloudflare Access" not in [check.name for check in health.run_checks(T0, cloudflare=False)]
 
 
 @pytest.mark.django_db
@@ -383,7 +384,7 @@ def test_run_checks_stops_at_the_database(monkeypatch: pytest.MonkeyPatch) -> No
 @pytest.mark.django_db
 def test_command(monkeypatch: pytest.MonkeyPatch) -> None:
     checks = [Check("Database", Status.OK, "Fine"), Check("Collector", Status.PENDING, "Hasn't started yet")]
-    monkeypatch.setattr(health, "run_checks", lambda: checks)
+    monkeypatch.setattr(health, "run_checks", lambda *, cloudflare: checks)
     out = StringIO()
     call_command("healthcheck", "--json", stdout=out)
     assert json.loads(out.getvalue()) == [
@@ -398,8 +399,23 @@ def test_command(monkeypatch: pytest.MonkeyPatch) -> None:
 
 @pytest.mark.django_db
 def test_command_passes(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setattr(health, "run_checks", lambda: [Check("Database", Status.OK, "Fine")])
+    monkeypatch.setattr(health, "run_checks", lambda *, cloudflare: [Check("Database", Status.OK, "Fine")])
     call_command("healthcheck", stdout=StringIO())
+
+
+@pytest.mark.django_db
+def test_command_skips_cloudflare(monkeypatch: pytest.MonkeyPatch) -> None:
+    seen = []
+
+    def run_checks(*, cloudflare: bool) -> list[Check]:
+        seen.append(cloudflare)
+        return [Check("Database", Status.OK, "Fine")]
+
+    monkeypatch.setattr(health, "run_checks", run_checks)
+    call_command("healthcheck", stdout=StringIO())
+    monkeypatch.setenv("NETRECON_HEALTHCHECK_SKIP_CLOUDFLARE", "1")
+    call_command("healthcheck", stdout=StringIO())
+    assert seen == [True, False]
 
 
 @pytest.mark.django_db
@@ -972,7 +988,23 @@ def test_cloudflare_health(settings: Settings, monkeypatch: pytest.MonkeyPatch) 
     assert "do not allow netadmin" in result.detail
     assert "tunnel" in result.detail
 
+    rule = next(v for k, v in fake.responses.items() if k.endswith("/configurations"))["config"]["ingress"][0]
+    rule["originRequest"] = {"access": {"required": True, "audTag": ["aaaa"], "teamName": "example"}}
+    settings.NETRECON_CF_ACCESS_AUD = "aaaa"
+    settings.NETRECON_WEB_PORT = 8000
+    user.email = "owner@example.com"
+    user.save()
+    assert health.check_cloudflare().status == Status.OK
+    rule["originRequest"]["access"]["audTag"] = ["stale"]
+    result = health.check_cloudflare()
+    assert result.status == Status.FAILED
+    assert result.detail == "netrecon.example.com: tunnel audTag mismatch"
+    rule["originRequest"] = {}
+    user.email = "missing@example.com"
+    user.save()
+
     policies[0]["include"] = [{"group": {"id": "example"}}]
+    settings.NETRECON_CF_ACCESS_AUD = "changed"
     assert health.check_cloudflare().status == Status.FAILED
     settings.NETRECON_CF_ACCESS_AUD = "aaaa"
     settings.NETRECON_WEB_PORT = 8000
