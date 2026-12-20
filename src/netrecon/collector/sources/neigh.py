@@ -40,6 +40,14 @@ def run(interface: str, *, timeout: float = 10) -> str:
     return run_tool(["ip", "-j", "neigh", "show", "dev", interface], timeout=timeout)
 
 
+def _skipped(entry: dict[str, Any], *, include_stale: bool) -> bool:
+    """Whether ``entry``'s state leaves it out."""
+    states = entry.get("state", [])
+    if isinstance(states, str):
+        states = [states]
+    return bool(_SKIP_STATES.intersection(states)) or (not include_stale and _STALE in states)
+
+
 def parse(text: str, seen: datetime, *, include_stale: bool = True) -> list[Observation]:
     """Observations for every neighbour entry with a unicast MAC. Entries in
     a skipped state, without a MAC, or with an unparseable value are left out,
@@ -49,12 +57,7 @@ def parse(text: str, seen: datetime, *, include_stale: bool = True) -> list[Obse
     entries: list[dict[str, Any]] = json.loads(text)
     observations = []
     for entry in entries:
-        states = entry.get("state", [])
-        if isinstance(states, str):
-            states = [states]
-        if _SKIP_STATES.intersection(states):
-            continue
-        if not include_stale and _STALE in states:
+        if _skipped(entry, include_stale=include_stale):
             continue
         lladdr = entry.get("lladdr")
         dst = entry.get("dst")
