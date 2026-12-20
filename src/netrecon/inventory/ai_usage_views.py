@@ -19,8 +19,15 @@ from django.urls import reverse
 from django.utils import timezone
 
 from netrecon.collector import health
+from netrecon.collector.sources import ai_usage as ai_usage_source
 from netrecon.core.durations import format_duration
-from netrecon.inventory.models import AiUsageLimit, AiUsageSample, AiUsageTarget, CollectorHeartbeat, Device
+from netrecon.inventory.models import (
+    AiUsageLimit,
+    AiUsageSample,
+    AiUsageTarget,
+    CollectorHeartbeat,
+    Device,
+)
 from netrecon.inventory.views import format_utc_iso
 
 RESET_JITTER_TOLERANCE = timedelta(minutes=5)
@@ -757,6 +764,10 @@ def ai_usage_page(request: HttpRequest) -> HttpResponse:
 
     heartbeat_row = CollectorHeartbeat.objects.filter(pk=1).first()
     heartbeat = health.check_heartbeat(heartbeat_row, now)
+    schedule_rows = health.source_schedule_rows(
+        now, collector_alive=heartbeat_row is not None and heartbeat_row.is_fresh(now), source=ai_usage_source.SOURCE
+    )
+    schedule_row = schedule_rows[0] if schedule_rows else None
 
     targets_qs = AiUsageTarget.objects.select_related("device").order_by(
         "-enabled", "device__friendly_name", "device_id", "tool", "os_user", "pk"
@@ -855,6 +866,8 @@ def ai_usage_page(request: HttpRequest) -> HttpResponse:
         **admin.site.each_context(request),
         "title": "AI usage",
         "heartbeat": heartbeat,
+        "source": ai_usage_source.SOURCE,
+        "schedule_row": schedule_row,
         "sections": sections,
         "target_count": len(sections),
         "summary_counts": summary_counts,

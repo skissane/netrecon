@@ -597,14 +597,21 @@ def _state(sched: SourceSchedule, queued: bool, collector_alive: bool) -> tuple[
     return "idle", "Idle"
 
 
-def source_schedule_rows(now: datetime | None = None, *, collector_alive: bool = True) -> list[SourceStatusRow]:
-    """Display rows for every scheduled source, from SourceSchedule.
+def source_schedule_rows(
+    now: datetime | None = None, *, collector_alive: bool = True, source: str | None = None
+) -> list[SourceStatusRow]:
+    """Display rows for every scheduled source (or just `source`), from SourceSchedule.
 
     While the collector is down the stored state is stale, so no source is shown
     as running, queued or due, and none can be run."""
     now = now or timezone.now()
-    schedules = list(SourceSchedule.objects.select_related("last_run").order_by("source"))
-    queued_sources = set(ScanRequest.objects.filter(handled__isnull=True, target="").values_list("source", flat=True))
+    schedules_qs = SourceSchedule.objects.select_related("last_run").order_by("source")
+    requests_qs = ScanRequest.objects.filter(handled__isnull=True, target="")
+    if source is not None:
+        schedules_qs = schedules_qs.filter(source=source)
+        requests_qs = requests_qs.filter(source=source)
+    schedules = list(schedules_qs)
+    queued_sources = set(requests_qs.values_list("source", flat=True))
     rows: list[SourceStatusRow] = []
     for sched in schedules:
         queued = sched.source in queued_sources
