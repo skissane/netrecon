@@ -1,5 +1,6 @@
 import json
 from collections.abc import Callable
+from copy import deepcopy
 
 import pytest
 
@@ -267,3 +268,62 @@ def test_tunnel_choice(capsys: pytest.CaptureFixture[str]) -> None:
     assert capsys.readouterr().err == "netrecon-cf: several remotely managed tunnels; use --tunnel\n"
     assert api.run("--dry-run", "--tunnel", "spare") == 0
     assert "  update tunnel spare (t2): netrecon.example.com -> http://localhost:8000\n" in capsys.readouterr().out
+
+
+TUNNELS = "/accounts/0123456789abcdef0123456789abcdef/cfd_tunnel?is_deleted=false"
+
+
+def edit_two_tunnels(api: WritableAPI) -> None:
+    api.responses[TUNNELS].append({"id": "t2", "name": "spare", "remote_config": True})
+    api.responses[api.config.replace(api.responses[TUNNELS][0]["id"], "t2")] = deepcopy(api.responses[api.config])
+
+
+def edit_no_aud(api: WritableAPI) -> None:
+    api.responses[api.apps][-1]["aud"] = ""
+    api.responses[api.config]["config"]["ingress"][0]["originRequest"]["access"] = {"required": True}
+
+
+@pytest.mark.parametrize(
+    ("edit", "message"),
+    [
+        (
+            edit_two_tunnels,
+            "multiple tunnels route netrecon.example.com: home (11111111-2222-3333-4444-555555555555), spare (t2)",
+        ),
+        (edit_no_aud, "Access application has no AUD"),
+    ],
+)
+def test_routing_refusals(
+    edit: Callable[[WritableAPI], None], message: str, capsys: pytest.CaptureFixture[str]
+) -> None:
+    api = WritableAPI()
+    edit(api)
+    assert api.run("--yes") == 1
+    assert not api.writes
+    assert capsys.readouterr().err == f"netrecon-cf: {message}\n"
+
+
+def test_new_app_without_aud(capsys: pytest.CaptureFixture[str]) -> None:
+    api = WritableAPI()
+    api.responses[api.apps].pop()
+    api.responses[api.config]["config"]["ingress"][0]["originRequest"]["access"] = {"required": True}
+
+    def no_aud(url: str, token: str, method: str, payload: JSONObject) -> tuple[int, bytes]:
+        return 200, json.dumps({"success": True, "result": {"id": "new"}}).encode()
+
+    assert cli.main([*ARGS, "--yes"], system(), api, send=no_aud) == 1
+    assert capsys.readouterr().err == "netrecon-cf: new Access application has no AUD\n"
+
+
+def test_no_fix(capsys: pytest.CaptureFixture[str]) -> None:
+    # A stray record in the parent zone fails the check, but apply only edits the delegated zone's record.
+    api = WritableAPI()
+    zones = "/zones?account.id=0123456789abcdef0123456789abcdef"
+    api.responses[zones].append({"id": "zone-2", "name": "netrecon.example.com"})
+    api.responses["/zones/zone-2/dns_records"] = [api.responses[DNS].pop(1)]
+    api.responses[DNS].append(
+        {"id": "rec-9", "name": "netrecon.example.com", "type": "CNAME", "content": "old.cfargotunnel.com"}
+    )
+    assert api.run("--yes") == 1
+    assert not api.writes
+    assert capsys.readouterr().err.startswith("netrecon-cf: no fix for:\n")
