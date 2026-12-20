@@ -242,7 +242,8 @@ def neigh_job() -> Job:
         observed_addresses: list[IPAddress] = []
 
         def parse(text: str, seen: datetime) -> list[ingest.Observation]:
-            observations = neigh.parse(text, seen)
+            # STALE entries can outlive a device's departure by days.
+            observations = neigh.parse(text, seen, include_stale=False)
             observed_addresses.extend(obs.address for obs in observations if obs.address is not None)
             return observations
 

@@ -3,6 +3,14 @@
 
 IPv6 entries are the main way IPv6 addresses get tied to MACs, since privacy
 addresses rotate and nothing else links them to a device.
+
+A STALE entry is not evidence that its neighbour is still there. The kernel
+only garbage-collects entries once the table outgrows ``gc_thresh1`` (128), so
+on a home LAN a STALE entry for a device that has left can stay for days. IPv4
+entries go on to FAILED when a unicast probe goes unanswered, but nothing
+sends to most IPv6 addresses, so theirs stay STALE. The neighbour table job
+therefore leaves STALE entries out of its own sightings; other sources still
+use them to look up the MAC for an address they have just heard from.
 """
 
 import ipaddress
@@ -23,15 +31,19 @@ SOURCE = "neigh"
 # all; NOARP entries are for links without neighbour discovery).
 _SKIP_STATES = frozenset({"FAILED", "INCOMPLETE", "NOARP"})
 
+# The state of an entry not confirmed reachable since its last update.
+_STALE = "STALE"
+
 
 def run(interface: str, *, timeout: float = 10) -> str:
     """The neighbour table for ``interface``, as ``ip -j`` JSON."""
     return run_tool(["ip", "-j", "neigh", "show", "dev", interface], timeout=timeout)
 
 
-def parse(text: str, seen: datetime) -> list[Observation]:
+def parse(text: str, seen: datetime, *, include_stale: bool = True) -> list[Observation]:
     """Observations for every neighbour entry with a unicast MAC. Entries in
-    a skipped state, without a MAC, or with an unparseable value are left out."""
+    a skipped state, without a MAC, or with an unparseable value are left out,
+    and so are STALE entries unless ``include_stale``."""
     if not text.strip():
         return []
     entries: list[dict[str, Any]] = json.loads(text)
@@ -41,6 +53,8 @@ def parse(text: str, seen: datetime) -> list[Observation]:
         if isinstance(states, str):
             states = [states]
         if _SKIP_STATES.intersection(states):
+            continue
+        if not include_stale and _STALE in states:
             continue
         lladdr = entry.get("lladdr")
         dst = entry.get("dst")
