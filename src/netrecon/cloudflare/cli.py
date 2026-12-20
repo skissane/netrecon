@@ -45,7 +45,7 @@ def parse_args(argv: Sequence[str] | None) -> argparse.Namespace:
         help=f"netrecon web port (default: {check.DEFAULT_WEB_PORT})",
     )
     commands.add_parser("check", parents=[common], help="check the configuration against what netrecon needs")
-    action = commands.add_parser("apply", parents=[common], help="plan and repair Cloudflare configuration")
+    action = commands.add_parser("apply", parents=[common], help="fix the configuration so check passes")
     action.add_argument("--yes", action="store_true", help="skip confirmation")
     action.add_argument("--dry-run", action="store_true", help="only print the plan")
     action.add_argument("--tunnel", help="remote tunnel id or name for missing ingress")

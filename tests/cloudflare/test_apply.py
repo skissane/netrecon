@@ -1,4 +1,5 @@
 import json
+from collections.abc import Callable
 
 import pytest
 
@@ -50,7 +51,7 @@ def test_create_and_repeat(capsys: pytest.CaptureFixture[str]) -> None:
     before = config["ingress"].copy()
     assert api.run("--dry-run", "--yes") == 0
     assert not api.writes
-    assert "Create Access application" in capsys.readouterr().out
+    assert "create Access application" in capsys.readouterr().out
     assert api.run("--yes") == 0
     assert api.writes == [("POST", api.apps), ("POST", api.apps + "/new/policies"), ("PUT", api.config), ("POST", DNS)]
     updated = api.responses[api.config]["config"]
@@ -150,3 +151,119 @@ def test_failed_write_stops_before_routing() -> None:
         return 403, b""
 
     assert cli.main([*ARGS, "--yes"], system(), api, send=denied) == 1
+
+
+def test_nothing_to_do(capsys: pytest.CaptureFixture[str]) -> None:
+    api = WritableAPI()
+    assert api.run("--yes") == 0
+    assert not api.writes
+    assert capsys.readouterr().out.startswith("nothing to do\n")
+
+
+def test_new_policy_after_deny_policies() -> None:
+    api = WritableAPI()
+    policies = api.responses[api.apps + "/app-1/policies"]
+    policies[0].update(include=[{"email": {"email": "blocked@example.com"}}], precedence=4)
+    policies.pop()
+    assert api.run("--yes") == 0
+    assert api.writes == [("POST", api.apps + "/app-1/policies")]
+    assert policies[-1]["precedence"] == 5
+
+
+def test_replacing_policy_drops_require(capsys: pytest.CaptureFixture[str]) -> None:
+    api = WritableAPI()
+    api.responses[api.apps + "/app-1/policies"][1]["require"] = [{"email": {"email": "owner@example.com"}}]
+    assert api.run("--dry-run", "--email", "other@example.com") == 0
+    assert "; drops its require and exclude rules" in capsys.readouterr().out
+
+
+def test_eof_cancels(monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]) -> None:
+    def eof(prompt: str) -> str:
+        raise EOFError
+
+    api = WritableAPI()
+    api.responses[DNS][1]["proxied"] = False
+    monkeypatch.setattr("builtins.input", eof)
+    assert api.run() == 1
+    assert not api.writes
+    assert capsys.readouterr().out.endswith("cancelled\n")
+
+
+@pytest.mark.parametrize(
+    ("flags", "message"),
+    [
+        (["--hostname", "*.example.com"], "bad hostname: *.example.com"),
+        (["--email", "*@example.com"], "bad email: *@example.com"),
+        (["--port", "9000", "--origin", "bad host"], "bad origin host: bad host; use --origin"),
+        (["--tunnel", "nope"], "no matching remotely managed tunnel"),
+    ],
+)
+def test_bad_arguments(flags: list[str], message: str, capsys: pytest.CaptureFixture[str]) -> None:
+    api = WritableAPI()
+    api.responses[DNS][1]["proxied"] = False
+    assert api.run("--yes", *flags) == 1
+    assert not api.writes
+    assert capsys.readouterr().err == f"netrecon-cf: {message}\n"
+
+
+def edit_decision(api: WritableAPI) -> None:
+    api.responses[api.apps + "/app-1/policies"][1]["decision"] = "non_identity"
+
+
+def edit_dns_type(api: WritableAPI) -> None:
+    api.responses[DNS][1]["type"] = "TXT"
+
+
+def edit_zones(api: WritableAPI) -> None:
+    api.responses["/zones?account.id=0123456789abcdef0123456789abcdef"] = []
+
+
+def edit_team(api: WritableAPI) -> None:
+    api.responses["/accounts/0123456789abcdef0123456789abcdef/access/organizations"]["auth_domain"] = ""
+    rule = api.responses[api.config]["config"]["ingress"][0]
+    rule["originRequest"]["access"] = {"required": True, "teamName": "example", "audTag": ["stale"]}
+
+
+def edit_deny_first(api: WritableAPI) -> None:
+    api.responses[api.apps + "/app-1/policies"][0]["precedence"] = 0
+
+
+@pytest.mark.parametrize(
+    ("edit", "message"),
+    [
+        (edit_deny_first, 'deny policy "Deny" blocks other@example.com; deny policy "Deny" blocks owner@example.com'),
+        (edit_decision, 'unsupported decision in policy "Owner"; edit by hand'),
+        (edit_dns_type, "conflicting DNS records for netrecon.example.com; edit by hand"),
+        (edit_zones, "no DNS zone for netrecon.example.com"),
+        (edit_team, "no Zero Trust team domain"),
+    ],
+)
+def test_refusals(edit: Callable[[WritableAPI], None], message: str, capsys: pytest.CaptureFixture[str]) -> None:
+    api = WritableAPI()
+    edit(api)
+    assert api.run("--yes", "--email", "other@example.com") == 1
+    assert not api.writes
+    assert capsys.readouterr().err == f"netrecon-cf: {message}\n"
+
+
+def test_new_app_without_id(capsys: pytest.CaptureFixture[str]) -> None:
+    api = WritableAPI()
+    api.responses[api.apps].pop()
+
+    def empty(url: str, token: str, method: str, payload: JSONObject) -> tuple[int, bytes]:
+        return 200, b'{"success":true,"result":{}}'
+
+    assert cli.main([*ARGS, "--yes"], system(), api, send=empty) == 1
+    assert capsys.readouterr().err == "netrecon-cf: new Access application has no id\n"
+
+
+def test_tunnel_choice(capsys: pytest.CaptureFixture[str]) -> None:
+    api = WritableAPI()
+    api.responses[api.config]["config"]["ingress"][0]["hostname"] = "other.example.com"
+    tunnels = api.responses["/accounts/0123456789abcdef0123456789abcdef/cfd_tunnel?is_deleted=false"]
+    tunnels.append({"id": "t2", "name": "spare", "remote_config": True})
+    api.responses[api.config.replace(tunnels[0]["id"], "t2")] = {"config": None}
+    assert api.run("--yes") == 1
+    assert capsys.readouterr().err == "netrecon-cf: several remotely managed tunnels; use --tunnel\n"
+    assert api.run("--dry-run", "--tunnel", "spare") == 0
+    assert "  update tunnel spare (t2): netrecon.example.com -> http://localhost:8000\n" in capsys.readouterr().out
