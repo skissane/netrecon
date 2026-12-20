@@ -52,6 +52,20 @@
         </span>
         · <a href="{% url 'admin:inventory_aiusagetarget_changelist' %}">Targets</a>
         · <a href="{% url 'admin:inventory_aiusagesample_changelist' %}">Samples</a>
+        {% if schedule_row %}
+          ·
+          {% if schedule_row.can_run_now %}
+            <form method="post"
+                  action="{% url 'health_run_source' source %}"
+                  class="events-inline-form">
+              {% csrf_token %}
+              <input type="hidden" name="next" value="{{ request.get_full_path }}">
+              <button type="submit" class="button">Run now</button>
+            </form>
+          {% else %}
+            {{ schedule_row.state_label }}
+          {% endif %}
+        {% endif %}
       </div>
     </div>
     {% if not sections %}
@@ -185,6 +199,9 @@
             {{ section.tool_label }} — {{ section.os_user }}@{{ section.device_label }}
             {% if not section.enabled %}(disabled){% endif %}
           </h2>
+          <p class="aiu-note">
+            <a href="{% url 'admin:inventory_aiusagetarget_change' section.target_id %}">Edit target</a>
+          </p>
           {% if section.history_truncated %}
             <p class="aiu-note">Latest {{ max_samples_per_target }} samples only.</p>
           {% endif %}
