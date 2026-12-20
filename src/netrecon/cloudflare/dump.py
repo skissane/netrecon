@@ -51,8 +51,8 @@ def select_account(accounts: Sequence[JSONObject], wanted: str | None) -> JSONOb
     raise CloudflareError(f"several accounts; use --account: {names}")
 
 
-def fetch(client: Client, account_wanted: str | None = None) -> JSONObject:
-    """Everything the dump covers, as the API returns it."""
+def fetch_routes(client: Client, account_wanted: str | None = None) -> JSONObject:
+    """Only the account, Access applications with policies and tunnels needed for Health."""
     account = select_account(client.get_all("/accounts"), account_wanted)
     base = f"/accounts/{account['id']}"
     apps = client.get_all(f"{base}/access/apps")
@@ -63,6 +63,14 @@ def fetch(client: Client, account_wanted: str | None = None) -> JSONObject:
         # Only remotely managed tunnels keep their ingress rules in Cloudflare.
         if tunnel.get("remote_config") or tunnel.get("config_src") == "cloudflare":
             tunnel["configuration"] = client.get(f"{base}/cfd_tunnel/{tunnel['id']}/configurations")
+    return {"account": account, "access_apps": apps, "tunnels": tunnels}
+
+
+def fetch(client: Client, account_wanted: str | None = None) -> JSONObject:
+    """Everything the dump covers, as the API returns it."""
+    routes = fetch_routes(client, account_wanted)
+    account = routes["account"]
+    base = f"/accounts/{account['id']}"
     zones = client.get_all("/zones", {"account.id": str(account["id"])})
     for zone in zones:
         zone["dns_records"] = client.get_all(f"/zones/{zone['id']}/dns_records")
@@ -70,8 +78,8 @@ def fetch(client: Client, account_wanted: str | None = None) -> JSONObject:
         "account": account,
         "organization": client.get(f"{base}/access/organizations"),
         "identity_providers": client.get_all(f"{base}/access/identity_providers"),
-        "apps": apps,
-        "tunnels": tunnels,
+        "apps": routes["access_apps"],
+        "tunnels": routes["tunnels"],
         "zones": zones,
     }
 

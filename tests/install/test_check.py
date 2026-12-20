@@ -114,7 +114,20 @@ class CheckSystem(install.System):
                 return self.log
             case ["ss", "-Hltn"]:
                 return self.ss
-            case ["docker", "compose", *_, "exec", "-T", "web", "python", "manage.py", "healthcheck", "--json"]:
+            case [
+                "docker",
+                "compose",
+                *_,
+                "exec",
+                "-T",
+                "-e",
+                "NETRECON_HEALTHCHECK_SKIP_CLOUDFLARE=1",
+                "web",
+                "python",
+                "manage.py",
+                "healthcheck",
+                "--json",
+            ]:
                 return str(self._next(self.app))
             case _:
                 raise AssertionError(command)

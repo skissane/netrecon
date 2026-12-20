@@ -805,6 +805,7 @@ def test_build_env_knows_every_key() -> None:
             public_hosts=None,
             cf_access_team=None,
             cf_access_aud=None,
+            cf_api_token=None,
             yes=True,
             dry_run=True,
             image="netrecon:test",
@@ -1363,3 +1364,24 @@ def test_head_commit_trusts_a_checkout_owned_by_another_user(tmp_path: Path, mon
     with pytest.raises(install.InstallError, match="dubious ownership"):
         install.System().run(["git", "-C", str(tmp_path), "rev-parse", "HEAD"])
     assert re.fullmatch("[0-9a-f]{40}", install.head_commit(install.System(), tmp_path))
+
+
+def test_cf_api_token(tmp_path: Path) -> None:
+    where = paths(tmp_path)
+    system = FakeSystem(files=True, answers=["192.0.2.200/29"], images=IMAGES)
+    for args in (["--cf-api-token=test-token"], [], ["--cf-api-token="]):
+        status, stdout, stderr = run_main(system, where, "--yes", *args)
+        assert status == 0, stderr
+        values = install.parse_env_file(where.env_file.read_text())
+        assert values.get("NETRECON_CF_API_TOKEN") == (None if args == ["--cf-api-token="] else "test-token")
+        assert "test-token" not in stdout + stderr
+    status, stdout, stderr = dry_run(FakeSystem(env_file=existing_env()), "--cf-api-token=test-token")
+    assert status == 0
+    assert "test-token" not in stdout + stderr
+
+
+def test_parse_cf_token() -> None:
+    assert install.parse_cf_token(" abc_DEF-123 ") == "abc_DEF-123"
+    assert not install.parse_cf_token("")
+    with pytest.raises(install.InstallError, match="invalid token format"):
+        install.parse_cf_token("bad token")

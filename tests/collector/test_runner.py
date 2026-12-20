@@ -191,7 +191,8 @@ def test_run_once_discovers_neighbours(monkeypatch: pytest.MonkeyPatch) -> None:
     assert CollectorHeartbeat.objects.get().last_alive is not None
     first, second = ScanRun.objects.filter(source="neigh").order_by("started", "pk")
     # 02:00:5e:00:00:01 is already created by beat() from NETRECON_HOST_MACS.
-    assert (first.status, first.observation_count, first.new_interface_count) == ("ok", 6, 1)
+    # The fixture's two STALE entries aren't sightings.
+    assert (first.status, first.observation_count, first.new_interface_count) == ("ok", 4, 1)
     assert (second.status, second.new_interface_count) == ("ok", 0)
     assert first.get_raw_output() == raw
     assert first.finished is not None
@@ -206,9 +207,9 @@ def test_run_once_discovers_neighbours(monkeypatch: pytest.MonkeyPatch) -> None:
     }
     host = Interface.objects.get(mac="02:00:5e:00:00:01").device
     assert Interface.objects.get(mac="02:00:5e:00:00:f8").device == host
-    assert AddressSighting.objects.filter(interface__mac="02:00:5e:00:00:14").count() == 4
+    assert AddressSighting.objects.filter(interface__mac="02:00:5e:00:00:14").count() == 2
     # The second pass extended the first pass's intervals.
-    assert AddressSighting.objects.count() == 6
+    assert AddressSighting.objects.count() == 4
 
 
 @pytest.mark.django_db
@@ -335,6 +336,18 @@ def test_neigh_job(monkeypatch: pytest.MonkeyPatch, settings: Settings) -> None:
     assert (job.name, job.interval, job.timeout) == ("neigh", 90, runner.NEIGH_TIMEOUT)
     assert job.run(7)
     assert timeouts == [7]
+
+
+@pytest.mark.django_db
+@pytest.mark.usefixtures("lan_found")
+def test_neigh_job_skips_stale_entries(monkeypatch: pytest.MonkeyPatch) -> None:
+    raw = (
+        '[{"dst": "2001:db8:0:1::20", "lladdr": "02:00:5e:00:00:14", "state": ["STALE"]},'
+        ' {"dst": "2001:db8:0:1::21", "lladdr": "02:00:5e:00:00:15", "state": ["REACHABLE"]}]'
+    )
+    monkeypatch.setattr(neigh, "run", lambda interface, timeout: raw)
+    assert runner.neigh_job().run(10)
+    assert list(AddressSighting.objects.values_list("address", flat=True)) == ["2001:db8:0:1::21"]
 
 
 @pytest.mark.django_db

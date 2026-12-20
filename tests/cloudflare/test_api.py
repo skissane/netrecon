@@ -6,7 +6,7 @@ from typing import Any, override
 
 import pytest
 
-from netrecon.cloudflare.api import PER_PAGE, Client, CloudflareError, urllib_fetch
+from netrecon.cloudflare.api import PER_PAGE, Client, CloudflareError, JSONObject, urllib_fetch
 
 
 def envelope(result: Any, **extra: Any) -> tuple[int, bytes]:
@@ -112,6 +112,16 @@ class Handler(BaseHTTPRequestHandler):
     def log_message(self, format: str, *args: Any) -> None:
         pass
 
+    def do_PATCH(self) -> None:
+        payload = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
+        status, body = envelope(
+            {"payload": payload, "type": self.headers["Content-Type"], "auth": self.headers["Authorization"]}
+        )
+        self.send_response(status)
+        self.send_header("Content-Length", str(len(body)))
+        self.end_headers()
+        self.wfile.write(body)
+
     def do_GET(self) -> None:
         status = 200 if self.headers["Authorization"] == "Bearer good" else 403
         body = json.dumps({"path": self.path}).encode()
@@ -143,3 +153,21 @@ def test_urllib_fetch_http_error(server: str) -> None:
 def test_urllib_fetch_connection_error(server: str) -> None:
     with pytest.raises(CloudflareError, match="^/a: "):
         urllib_fetch("http://127.0.0.1:1/a", "good")
+
+
+def test_write_json(server: str) -> None:
+    client = Client("good", base_url=server)
+    assert client.write("PATCH", "/a", {"proxied": True}) == {
+        "payload": {"proxied": True},
+        "type": "application/json",
+        "auth": "Bearer good",
+    }
+
+
+def test_write_requires_object() -> None:
+    def send(url: str, token: str, method: str, payload: JSONObject) -> tuple[int, bytes]:
+        return 200, b'{"success": true, "result": []}'
+
+    client = Client("t", send=send)
+    with pytest.raises(CloudflareError, match="^POST /x: expected an object$"):
+        client.write("POST", "/x", {})

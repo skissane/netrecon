@@ -96,6 +96,10 @@ services:
       # Optional Cloudflare Access automatic login (both must be set to enable).
       NETRECON_CF_ACCESS_TEAM_DOMAIN: ${NETRECON_CF_ACCESS_TEAM_DOMAIN:-}
       NETRECON_CF_ACCESS_AUD: ${NETRECON_CF_ACCESS_AUD:-}
+      # Optional read-only token for the Health page's Cloudflare drift check.
+      NETRECON_CF_API_TOKEN: ${NETRECON_CF_API_TOKEN:-}
+      # The host port, which the tunnel's ingress rule should name.
+      NETRECON_WEB_PORT: ${NETRECON_WEB_PORT:-8000}
     healthcheck:
       test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/healthz/')"]
       interval: 60s

@@ -691,3 +691,10 @@ def test_policies_deny_for_someone_else_and_no_match() -> None:
     assert policies_detail(deny_partner, both) == f"allows only {OWNER}"
     required = {**both, "require": [{"email": {"email": OWNER}}]}
     assert policies_detail(required) == f"allows only {OWNER}"
+
+
+def test_access_drift_without_app() -> None:
+    config: JSONObject = {"access_apps": [], "tunnels": []}
+    problems, known = check.access_drift(config, "netrecon.example.com", "aaaa", "owner@example.com", 8000)
+    assert problems == ["expected one matching Access application", "expected one tunnel routing to HTTP port 8000"]
+    assert known

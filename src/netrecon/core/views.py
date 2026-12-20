@@ -54,6 +54,8 @@ def settings_rows() -> list[tuple[str, str]]:
         ("NETRECON_PUBLIC_HOSTS", _show(settings.NETRECON_PUBLIC_HOSTS)),
         ("NETRECON_CF_ACCESS_TEAM_DOMAIN", _show(settings.NETRECON_CF_ACCESS_TEAM_DOMAIN)),
         ("NETRECON_CF_ACCESS_AUD", _show(settings.NETRECON_CF_ACCESS_AUD)),
+        ("NETRECON_CF_API_TOKEN", "set" if settings.NETRECON_CF_API_TOKEN else ""),
+        ("NETRECON_WEB_PORT", _show(settings.NETRECON_WEB_PORT)),
         ("ALLOWED_HOSTS", _show(settings.ALLOWED_HOSTS)),
         ("CSRF_TRUSTED_ORIGINS", _show(settings.CSRF_TRUSTED_ORIGINS)),
         ("SECURE_PROXY_SSL_HEADER", _show(settings.SECURE_PROXY_SSL_HEADER)),

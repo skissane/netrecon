@@ -20,7 +20,7 @@ from netrecon.inventory.ai_usage_views import (
     detect_resets,
     infer_window_duration,
 )
-from netrecon.inventory.models import AiUsageTarget, CollectorHeartbeat, Device
+from netrecon.inventory.models import AiUsageTarget, CollectorHeartbeat, Device, ScanRequest, SourceSchedule
 from tests.inventory.factories import T0, make_ai_usage_sample, make_ai_usage_target, make_interface
 
 pytestmark = pytest.mark.django_db
@@ -403,7 +403,7 @@ def test_ai_usage_page_full_rendering_claude_and_agy(
 
     # Session + user (2) + heartbeat + targets + ignored count
     # + latest samples + latest limits + history + history limits = 9.
-    with django_assert_num_queries(9):
+    with django_assert_num_queries(11):
         response = admin_client.get("/admin/ai-usage/")
 
     assert response.status_code == 200
@@ -430,6 +430,7 @@ def test_ai_usage_page_full_rendering_claude_and_agy(
     assert "Time remaining" in content
     assert "Projected exhaustion" in content
     assert reverse("device_detail", args=[dev.pk]) in content
+    assert reverse("admin:inventory_aiusagetarget_change", args=[claude.pk]) in content
 
 
 def test_ai_usage_page_range_and_device_filtering(admin_client: Client) -> None:
@@ -628,3 +629,46 @@ def test_codex_limits_labels_pacing_and_countdown(admin_client: Client) -> None:
     assert "alice</span>@<a" in page
     assert "Codex — alice@box" in page
     assert "1 AI usage target</strong>." in page
+
+
+def test_ai_usage_run_now_button_and_redirect(admin_client: Client) -> None:
+    now = timezone.now()
+    CollectorHeartbeat.objects.create(pk=1, last_alive=now)
+    run_url = reverse("health_run_source", args=["ai_usage"])
+
+    # No schedule yet (collector never ran the job): no button.
+    assert run_url not in admin_client.get("/admin/ai-usage/").content.decode()
+
+    schedule = SourceSchedule.objects.create(
+        source="ai_usage", interval=timedelta(minutes=15), running=False, next_due=now, updated_at=now
+    )
+    content = admin_client.get("/admin/ai-usage/?range=24h").content.decode()
+    assert run_url in content
+    assert 'name="next" value="/admin/ai-usage/?range=24h"' in content
+
+    resp = admin_client.post(run_url, {"next": "/admin/ai-usage/?range=24h"})
+    assert resp.status_code == 302
+    assert resp["Location"] == "/admin/ai-usage/?range=24h"
+    assert ScanRequest.objects.filter(source="ai_usage").count() == 1
+    content = admin_client.get(resp["Location"]).content.decode()
+    assert "Queued ai_usage" in content
+    assert "Queued" in content
+    assert run_url not in content
+
+    # Messages that aren't a successful queue also go back to the page.
+    resp = admin_client.post(run_url, {"next": "/admin/ai-usage/"}, follow=True)
+    assert resp.redirect_chain == [("/admin/ai-usage/", 302)]
+    assert "Already queued: ai_usage" in resp.content.decode()
+
+    ScanRequest.objects.all().delete()
+    schedule.running = True
+    schedule.save()
+    content = admin_client.get("/admin/ai-usage/").content.decode()
+    assert run_url not in content
+    assert "Running" in content
+
+
+@pytest.mark.parametrize("next_url", ["", "https://evil.example/", "//evil.example/"])
+def test_run_source_now_ignores_unsafe_next(admin_client: Client, next_url: str) -> None:
+    resp = admin_client.post(reverse("health_run_source", args=["ai_usage"]), {"next": next_url})
+    assert resp["Location"] == reverse("health")
