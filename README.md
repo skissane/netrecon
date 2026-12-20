@@ -161,15 +161,19 @@ Use `--account` if the token reaches more than one account, and `-o -` to print 
 It also prints the `install.py --cf-access-team=... --cf-access-aud=...` flags for the matched application and exits non-zero if any check fails.
 Policy rules other than email and everyone rules fail the check, since it can't tell whom they let in.
 
-`uv run netrecon-cf apply --hostname netrecon.example.com --email owner@example.com --dry-run` prints the changes needed to pass the check.
-Remove `--dry-run` to review and confirm the plan, or use `--yes` to skip confirmation.
-The token needs edit permissions for the resources being changed.
-For missing ingress, use `--tunnel` with a remotely managed tunnel name or ID if there is more than one.
-New routes default to HTTP on localhost from the tunnel connector's perspective, and port repairs keep the existing origin hostname unless you supply `--origin`.
-Review policy replacements carefully because they replace the granting rules, including any requirements and exclusions, with the exact email list.
-The command leaves deny policies in place and stops for manual review if it cannot safely select a single granting policy, application, tunnel or DNS record.
-It never deletes resources and runs the live check again after applying changes.
-If a write fails, earlier changes may remain in place, so review a fresh plan before retrying.
+`uv run netrecon-cf apply --hostname netrecon.example.com --email owner@example.com` prints the changes that would make the check pass and asks before making them; `--dry-run` only prints them and `--yes` skips the prompt.
+The token needs edit permissions for what it changes.
+Use `--tunnel` to pick the remotely managed tunnel for a new route, and `--origin` for its HTTP host (default: the existing rule's host, else `localhost`).
+A replaced allow policy gets exactly the given emails and loses its require and exclude rules; deny policies are kept.
+It never deletes anything, stops when the application, policy, tunnel or DNS record to change is ambiguous, and checks again afterwards.
+A failed write can leave earlier ones in place.
+
+For a read-only drift check on the Health page, pass `--cf-api-token=TOKEN` to the installer.
+Scope the token to one account with read permissions for Account Settings, Access Apps and Policies, and Cloudflare Tunnel.
+Health checks each public hostname against the configured AUD, the email on `netadmin`, and the web port and AUD tag in remotely managed tunnel ingress.
+Other allowed emails are fine.
+Missing setup or an API error skips the check.
+The installer keeps the token on upgrade, hides it in dry runs and clears it with `--cf-api-token=''`.
 
 ## Development
 

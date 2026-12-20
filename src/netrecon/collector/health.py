@@ -14,6 +14,7 @@ from dataclasses import asdict, dataclass
 from datetime import UTC, datetime, timedelta
 from enum import StrEnum
 from pathlib import Path
+from time import monotonic
 from typing import Any
 
 import jwt
@@ -23,6 +24,8 @@ from django.db import DatabaseError, connection
 from django.db.migrations.executor import MigrationExecutor
 from django.utils import timezone
 
+from netrecon.cloudflare import api, dump
+from netrecon.cloudflare import check as cf_check
 from netrecon.collector import oui, runner, sshkey
 from netrecon.collector.scheduler import OVERRUN_GRACE, Job
 from netrecon.collector.sources import (
@@ -201,6 +204,45 @@ def check_admin_user() -> Check:
     if not (user.is_active and user.is_staff and user.is_superuser):
         return Check(name, Status.FAILED, f"user {DEFAULT_USERNAME} is not an active superuser")
     return Check(name, Status.OK, f"user {DEFAULT_USERNAME} exists")
+
+
+def check_cloudflare() -> Check:
+    name = "Cloudflare Access"
+    token = settings.NETRECON_CF_API_TOKEN
+    if not token:
+        return Check(name, Status.OK, "skipped (no API token)")
+    hosts = settings.NETRECON_PUBLIC_HOSTS
+    aud = settings.NETRECON_CF_ACCESS_AUD
+    user = get_user_model().objects.filter(username=DEFAULT_USERNAME).first()
+    if not hosts or not aud or not user or not user.email.strip():
+        return Check(name, Status.OK, "skipped: requires public hosts, Access AUD and netadmin email")
+
+    # Share a short request budget across all pages and hosts.
+    deadline = monotonic() + 5
+
+    def fetch(url: str, token: str) -> tuple[int, bytes]:
+        remaining = deadline - monotonic()
+        if remaining <= 0:
+            raise TimeoutError
+        return api.urllib_fetch(url, token, timeout=remaining)
+
+    try:
+        routes = dump.fetch_routes(api.Client(token, fetch=fetch))
+        problems: list[str] = []
+        unknown = []
+        for host in hosts:
+            drift, known = cf_check.access_drift(routes, host, aud, user.email, settings.NETRECON_WEB_PORT)
+            problems.extend(f"{host}: {problem}" for problem in drift)
+            if not known:
+                unknown.append(host)
+    except api.CloudflareError, OSError:
+        # Never expose API error bodies or credentials in Health.
+        return Check(name, Status.OK, "skipped: could not verify Cloudflare configuration")
+    if problems:
+        return Check(name, Status.FAILED, "; ".join(problems))
+    if unknown:
+        return Check(name, Status.OK, f"skipped policy evaluation for {', '.join(unknown)}: unsupported rules")
+    return Check(name, Status.OK, "Access AUD, netadmin policy and tunnel routes match")
 
 
 def check_oui(path: Path | None) -> Check:
@@ -481,8 +523,8 @@ def check_cf_access_user() -> Check:
     return Check(name, Status.OK, f"{admin.email}: user {DEFAULT_USERNAME}")
 
 
-def run_checks(now: datetime | None = None) -> list[Check]:
-    """Every check, in the order to show them."""
+def run_checks(now: datetime | None = None, *, cloudflare: bool = True) -> list[Check]:
+    """Every check, in the order to show them; ``cloudflare=False`` leaves out the Cloudflare drift check."""
     now = now or timezone.now()
     checks = [check_migrations()]
     if checks[0].status != Status.OK:
@@ -492,6 +534,7 @@ def run_checks(now: datetime | None = None) -> list[Check]:
     checks += [
         check_files(Path(settings.NETRECON_DATA_DIR), database),
         check_admin_user(),
+        *([check_cloudflare()] if cloudflare else []),
         check_oui(settings.NETRECON_OUI_FILE),
         check_heartbeat(heartbeat, now),
         check_host(heartbeat),
@@ -554,14 +597,21 @@ def _state(sched: SourceSchedule, queued: bool, collector_alive: bool) -> tuple[
     return "idle", "Idle"
 
 
-def source_schedule_rows(now: datetime | None = None, *, collector_alive: bool = True) -> list[SourceStatusRow]:
-    """Display rows for every scheduled source, from SourceSchedule.
+def source_schedule_rows(
+    now: datetime | None = None, *, collector_alive: bool = True, source: str | None = None
+) -> list[SourceStatusRow]:
+    """Display rows for every scheduled source (or just `source`), from SourceSchedule.
 
     While the collector is down the stored state is stale, so no source is shown
     as running, queued or due, and none can be run."""
     now = now or timezone.now()
-    schedules = list(SourceSchedule.objects.select_related("last_run").order_by("source"))
-    queued_sources = set(ScanRequest.objects.filter(handled__isnull=True, target="").values_list("source", flat=True))
+    schedules_qs = SourceSchedule.objects.select_related("last_run").order_by("source")
+    requests_qs = ScanRequest.objects.filter(handled__isnull=True, target="")
+    if source is not None:
+        schedules_qs = schedules_qs.filter(source=source)
+        requests_qs = requests_qs.filter(source=source)
+    schedules = list(schedules_qs)
+    queued_sources = set(requests_qs.values_list("source", flat=True))
     rows: list[SourceStatusRow] = []
     for sched in schedules:
         queued = sched.source in queued_sources
