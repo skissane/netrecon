@@ -114,6 +114,7 @@ PASSWORD_KEY = "NETRECON_INITIAL_ADMIN_PASSWORD"
 PUBLIC_HOSTS_KEY = "NETRECON_PUBLIC_HOSTS"
 CF_ACCESS_TEAM_KEY = "NETRECON_CF_ACCESS_TEAM_DOMAIN"
 CF_ACCESS_AUD_KEY = "NETRECON_CF_ACCESS_AUD"
+CF_TOKEN_KEY = "NETRECON_CF_API_TOKEN"
 
 # One hostname, as settings.py accepts it.
 HOSTNAME = re.compile(r"[A-Za-z0-9]([A-Za-z0-9-]*[A-Za-z0-9])?(\.[A-Za-z0-9]([A-Za-z0-9-]*[A-Za-z0-9])?)*")
@@ -447,7 +448,7 @@ def render_env_file(values: Mapping[str, str]) -> str:
         "# netrecon's settings for this host, written by install.py.",
         "# Kept on later runs unless install.py is given --reconfigure; see compose/example.env.",
     ]
-    ordered = (*ENV_KEYS, PUBLIC_HOSTS_KEY, CF_ACCESS_TEAM_KEY, CF_ACCESS_AUD_KEY, PASSWORD_KEY)
+    ordered = (*ENV_KEYS, PUBLIC_HOSTS_KEY, CF_ACCESS_TEAM_KEY, CF_ACCESS_AUD_KEY, CF_TOKEN_KEY, PASSWORD_KEY)
     known = [key for key in ordered if key in values]
     extra = sorted(key for key in values if key not in ordered)
     lines.extend(f"{key}={values[key]}" for key in [*known, *extra])
@@ -842,6 +843,13 @@ def parse_cf_access_aud(text: str) -> str:
     return value
 
 
+def parse_cf_token(text: str) -> str:
+    token = text.strip()
+    if token and not re.fullmatch(r"[A-Za-z0-9_-]+", token):
+        raise InstallError("--cf-api-token: invalid token format")
+    return token
+
+
 def generate_password() -> str:
     """The netadmin user's initial password."""
     return secrets.token_urlsafe(16)
@@ -857,6 +865,7 @@ def build_env(
     public_hosts: str | None,
     cf_access_team: str | None,
     cf_access_aud: str | None,
+    cf_api_token: str | None,
     yes: bool,
     dry_run: bool,
     image: str,
@@ -917,6 +926,7 @@ def build_env(
         (PUBLIC_HOSTS_KEY, public_hosts, parse_public_hosts),
         (CF_ACCESS_TEAM_KEY, cf_access_team, parse_cf_access_team),
         (CF_ACCESS_AUD_KEY, cf_access_aud, parse_cf_access_aud),
+        (CF_TOKEN_KEY, cf_api_token, parse_cf_token),
     ):
         setting = previous.get(key, "") if given is None else parser(given)
         values.pop(key, None)
@@ -962,6 +972,7 @@ def parse_args(argv: Sequence[str]) -> argparse.Namespace:
         metavar="AUD",
         help="Cloudflare Access application AUD tag, kept until given again ('' for none)",
     )
+    parser.add_argument("--cf-api-token", help="read-only Cloudflare token for Health, kept on upgrade ('' to clear)")
     image = parser.add_mutually_exclusive_group()
     image.add_argument(
         "--image",
@@ -1043,6 +1054,7 @@ def settle(args: argparse.Namespace, system: System, paths: Paths, env_file: Pat
         public_hosts=args.public_hosts,
         cf_access_team=args.cf_access_team,
         cf_access_aud=args.cf_access_aud,
+        cf_api_token=args.cf_api_token,
         yes=args.yes,
         dry_run=args.dry_run,
         image=image,
@@ -1413,7 +1425,21 @@ def health_checks(system: System, paths: Paths, env_file: Path, values: Mapping[
 
     if "web" in running:
         try:
-            output = system.run([*compose, "exec", "-T", "web", "python", "manage.py", "healthcheck", "--json"])
+            output = system.run(
+                [
+                    *compose,
+                    "exec",
+                    "-T",
+                    # Cloudflare drift is for the Health page: it mustn't fail an install or upgrade.
+                    "-e",
+                    "NETRECON_HEALTHCHECK_SKIP_CLOUDFLARE=1",
+                    "web",
+                    "python",
+                    "manage.py",
+                    "healthcheck",
+                    "--json",
+                ]
+            )
             results += parse_app_checks(output)
         except (InstallError, ValueError, KeyError) as error:
             results.append(CheckResult("App checks", FAILED, f"manage.py healthcheck failed: {error}"))
@@ -1474,7 +1500,10 @@ def run(args: argparse.Namespace, system: System, paths: Paths) -> None:
     settings = settle(args, system, paths, env_file)
     if args.dry_run:
         system.say(f"# Would write {env_file}:")
-        system.say(render_env_file(settings.values).removesuffix("\n"))
+        values = dict(settings.values)
+        if CF_TOKEN_KEY in values:
+            values[CF_TOKEN_KEY] = "<redacted>"
+        system.say(render_env_file(values).removesuffix("\n"))
         return
     install(args, system, paths, env_file, settings)
 

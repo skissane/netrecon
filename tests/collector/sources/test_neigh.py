@@ -23,6 +23,21 @@ def test_parse_fixture() -> None:
     assert all(o.source == "neigh" and o.seen == SEEN for o in observations)
 
 
+def test_parse_fixture_without_stale() -> None:
+    observations = neigh.parse(read_fixture("ip_neigh.json"), SEEN, include_stale=False)
+    assert [(o.mac, str(o.address)) for o in observations] == [
+        ("02:00:5e:00:00:01", "192.0.2.1"),
+        ("02:00:5e:00:00:14", "2001:db8:0:1::20"),
+        ("02:00:5e:00:00:14", "fd00:db8::14"),
+        ("02:00:5e:00:00:01", "fe80::1"),
+    ]
+
+
+def test_parse_string_stale_state_without_stale() -> None:
+    text = '[{"dst": "192.0.2.5", "lladdr": "02:00:5e:00:00:05", "state": "STALE"}]'
+    assert neigh.parse(text, SEEN, include_stale=False) == []
+
+
 @pytest.mark.parametrize("text", ["", "  \n", "[]"])
 def test_parse_empty(text: str) -> None:
     assert neigh.parse(text, SEEN) == []
