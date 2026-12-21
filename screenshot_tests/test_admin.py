@@ -289,6 +289,7 @@ def _screenshot(page: Page, name: str) -> None:
         ("/admin/core/schoolterm/import/", "import-school-terms"),
         ("/admin/cast/", "cast"),
         ("/admin/ai-usage/", "ai-usage"),
+        ("/admin/ai-usage/?limits=all", "ai-usage-all-limits"),
         ("/admin/events/", "events"),
         ("/admin/health/", "health"),
         ("/admin/settings/", "settings"),
