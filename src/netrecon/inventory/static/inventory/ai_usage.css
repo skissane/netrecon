@@ -203,6 +203,18 @@
   gap: 8px;
 }
 
+/* Not opacity on the whole card, which would grey out the Unhide button too. */
+.aiu-limit-row.aiu-limit-hidden,
+.aiu-limit-hidden .aiu-chart-grid,
+.aiu-limit-hidden h3 {
+  opacity: 0.5;
+}
+
+.button.aiu-hide-button {
+  padding: 3px 8px;
+  font-size: 0.8em;
+}
+
 .aiu-chart-grid {
   display: grid;
   grid-template-columns: repeat(auto-fit, minmax(300px, 1fr));

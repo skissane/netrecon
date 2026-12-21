@@ -850,6 +850,23 @@ class AiUsageLimit(models.Model):
         return f"{self.key}: {self.used_fraction:.1%}"
 
 
+class AiUsageLimitPreference(models.Model):
+    """How the AI usage page shows one limit of a tool, for every target of that tool."""
+
+    tool = models.CharField(max_length=20, choices=AiUsageTarget.Tool)
+    key = models.CharField(max_length=100, help_text="The limit's key, such as gemini-weekly.")
+    hidden = models.BooleanField(default=False)
+
+    class Meta:
+        verbose_name = "AI usage limit preference"
+        ordering = ["tool", "key"]
+        constraints = [models.UniqueConstraint(fields=["tool", "key"], name="unique_ai_usage_limit_preference")]
+
+    @override
+    def __str__(self) -> str:
+        return f"{self.get_tool_display()} {self.key}"
+
+
 class MergeDismissal(models.Model):
     """Digest of sorted device IDs and their shared identifying values."""
 
