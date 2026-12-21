@@ -91,7 +91,7 @@ jobs:
       - name: Set up uv and just
         uses: sjktools/repoutils/.github/actions/setup-uv-just@v0.6.4
         with:
-          uv-version: "0.13.5"
+          uv-version: "0.13.7"
           just-version: "1.58.0"
 
       # Fails on conflicts, but for those in uv.lock and actions.lock, which it
