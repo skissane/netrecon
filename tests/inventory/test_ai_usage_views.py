@@ -1,5 +1,6 @@
 """Tests for the AI usage admin page, charts, burn-down/pacing math, and device detail link."""
 
+from collections.abc import Sequence
 from datetime import UTC, datetime, timedelta
 
 import pytest
@@ -14,6 +15,7 @@ from netrecon.inventory.ai_usage_views import (
     CHART_HEIGHT,
     CHART_WIDTH,
     LimitPoint,
+    TargetSection,
     build_burndown,
     build_burndown_chart,
     build_usage_history_chart,
@@ -404,7 +406,7 @@ def test_ai_usage_page_full_rendering_claude_and_agy(
     # Session + user (2) + heartbeat + targets + ignored count
     # + latest samples + latest limits + history + history limits = 9.
     with django_assert_num_queries(11):
-        response = admin_client.get("/admin/ai-usage/")
+        response = admin_client.get("/admin/ai-usage/?limits=all")
 
     assert response.status_code == 200
     content = response.content.decode()
@@ -620,7 +622,7 @@ def test_codex_limits_labels_pacing_and_countdown(admin_client: Client) -> None:
             ("codex:secondary", "codex", "7 days", 0.14, now + timedelta(minutes=13, seconds=59)),
         ],
     )
-    page = admin_client.get("/admin/ai-usage/").content.decode()
+    page = admin_client.get("/admin/ai-usage/?limits=all").content.decode()
     assert "codex —" not in page
     assert "Period length unknown" not in page
     assert "(5h window)" in page
@@ -672,3 +674,99 @@ def test_ai_usage_run_now_button_and_redirect(admin_client: Client) -> None:
 def test_run_source_now_ignores_unsafe_next(admin_client: Client, next_url: str) -> None:
     resp = admin_client.post(reverse("health_run_source", args=["ai_usage"]), {"next": next_url})
     assert resp["Location"] == reverse("health")
+
+
+def test_period_key_and_label() -> None:
+    assert ai_usage_views.period_key(timedelta(days=7)) == "7d"
+    assert ai_usage_views.period_key(timedelta(hours=5)) == "5h"
+    assert ai_usage_views.period_key(timedelta(days=2, hours=4)) == "2d4h"
+    assert ai_usage_views.period_label(timedelta(days=7)) == "7 days"
+    assert ai_usage_views.period_label(timedelta(days=1)) == "1 day"
+    assert ai_usage_views.period_label(timedelta(hours=5)) == "5 hours"
+    assert ai_usage_views.period_label(timedelta(minutes=90)) == "90 minutes"
+    assert ai_usage_views.period_label(timedelta(days=2, hours=4)) == "52 hours"
+    assert ai_usage_views.period_label(timedelta(seconds=90)) == "1m 30s"
+
+
+def _limit_keys(sections: Sequence[TargetSection], target: AiUsageTarget) -> tuple[list[str], list[str]]:
+    section = next(s for s in sections if s.target_id == target.pk)
+    return [row.key for row in section.overview_limits], [card.key for card in section.detail_limits]
+
+
+def test_limit_period_filter(admin_client: Client) -> None:
+    now = timezone.now()
+    dev = Device.objects.create(friendly_name="Desktop", first_seen=now, last_seen=now)
+    claude = make_ai_usage_target(dev, os_user="alice", tool=AiUsageTarget.Tool.CLAUDE, last_success_at=now)
+    codex = make_ai_usage_target(dev, os_user="alice", tool=AiUsageTarget.Tool.CODEX, last_success_at=now)
+    make_ai_usage_sample(
+        claude,
+        taken_at=now - timedelta(hours=1),
+        limits=[
+            ("five_hour", "", "5-hour", 0.2, now + timedelta(hours=2)),
+            ("seven_day", "", "7-day", 0.3, now + timedelta(days=3)),
+            ("mystery", "", "Mystery", 0.1, None),
+        ],
+    )
+    make_ai_usage_sample(
+        codex,
+        taken_at=now - timedelta(hours=1),
+        limits=[("codex:daily", "codex", "1 day", 0.4, now + timedelta(hours=9))],
+    )
+
+    # Weekly by default; a target with none of them says so.
+    default = admin_client.get("/admin/ai-usage/")
+    assert default.context["limits_key"] == "7d"
+    assert _limit_keys(default.context["sections"], claude) == (["seven_day"], ["seven_day"])
+    assert _limit_keys(default.context["sections"], codex) == ([], [])
+    content = default.content.decode()
+    assert "No limits for this period" in content
+    assert "History:" in content
+    assert "Window:" not in content
+    # Links come from the periods in the data, longest first; unknown periods only under All.
+    links = default.context["limits_links"]
+    assert [(link.key, link.label, link.active) for link in links] == [
+        ("7d", "7 days", True),
+        ("1d", "1 day", False),
+        ("5h", "5 hours", False),
+        ("all", "All", False),
+    ]
+    assert [link.url for link in links] == [
+        "/admin/ai-usage/",
+        "/admin/ai-usage/?limits=1d",
+        "/admin/ai-usage/?limits=5h",
+        "/admin/ai-usage/?limits=all",
+    ]
+
+    five_hour = admin_client.get("/admin/ai-usage/?limits=5h")
+    assert _limit_keys(five_hour.context["sections"], claude) == (["five_hour"], ["five_hour"])
+    daily = admin_client.get("/admin/ai-usage/?limits=1d")
+    assert _limit_keys(daily.context["sections"], codex) == (["codex:daily"], ["codex:daily"])
+    everything = admin_client.get("/admin/ai-usage/?limits=all")
+    assert _limit_keys(everything.context["sections"], claude) == (
+        ["five_hour", "mystery", "seven_day"],
+        ["five_hour", "mystery", "seven_day"],
+    )
+
+    # A period the data doesn't have shows everything.
+    assert admin_client.get("/admin/ai-usage/?limits=30d").context["limits_key"] == "all"
+    assert admin_client.get("/admin/ai-usage/?limits=").context["limits_key"] == "7d"
+
+    # Each row of links keeps the other's parameter, and the device filter.
+    both = admin_client.get(f"/admin/ai-usage/?range=24h&limits=5h&device={dev.pk}")
+    assert [link.url for link in both.context["range_links"]][1] == (f"/admin/ai-usage/?limits=5h&device={dev.pk}")
+    assert [link.url for link in both.context["limits_links"]][0] == f"/admin/ai-usage/?range=24h&device={dev.pk}"
+
+
+def test_limit_period_filter_without_weekly_limits_shows_all(admin_client: Client) -> None:
+    now = timezone.now()
+    dev = Device.objects.create(friendly_name="Desktop", first_seen=now, last_seen=now)
+    target = make_ai_usage_target(dev, os_user="alice", tool=AiUsageTarget.Tool.AGY, last_success_at=now)
+    make_ai_usage_sample(
+        target,
+        taken_at=now - timedelta(hours=1),
+        limits=[("gemini-5h", "Gemini Models", "Five Hour Limit Remaining", 0.1, now + timedelta(hours=3))],
+    )
+    response = admin_client.get("/admin/ai-usage/")
+    assert response.context["limits_key"] == "all"
+    assert _limit_keys(response.context["sections"], target) == (["gemini-5h"], ["gemini-5h"])
+    assert [link.key for link in response.context["limits_links"]] == ["5h", "all"]

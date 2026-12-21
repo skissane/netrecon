@@ -5,7 +5,7 @@ import re
 import statistics
 from collections import defaultdict
 from collections.abc import Mapping, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import datetime, timedelta
 from urllib.parse import urlencode
 
@@ -44,6 +44,11 @@ RANGE_OPTIONS: tuple[tuple[str, str, timedelta | None], ...] = (
     ("all", "All", None),
 )
 _RANGE_DELTAS: dict[str, timedelta | None] = {key: delta for key, _label, delta in RANGE_OPTIONS}
+
+# The limit-period filter's keys are compact durations ("7d", "5h") built from the
+# periods in the data; limits with an unknown period show only under "all".
+DEFAULT_LIMITS = "7d"
+ALL_LIMITS = "all"
 
 CHART_WIDTH = 600
 CHART_HEIGHT = 180
@@ -457,6 +462,7 @@ def build_burndown_chart(
 @dataclass(frozen=True)
 class LimitOverviewRow:
     key: str
+    period: timedelta | None
     group: str
     label: str
     used_pct: float
@@ -472,6 +478,7 @@ class LimitOverviewRow:
 @dataclass(frozen=True)
 class LimitDetailCard:
     key: str
+    period: timedelta | None
     group: str
     label: str
     used_pct: float
@@ -513,6 +520,8 @@ class TargetSection:
     overview_limits: tuple[LimitOverviewRow, ...]
     detail_limits: tuple[LimitDetailCard, ...]
     history_truncated: bool
+    # Detail cards left out by the limit-period filter.
+    filtered_limit_count: int = 0
 
     @property
     def device_label(self) -> str:
@@ -570,33 +579,106 @@ def _login_expiry_info(expires_at: datetime | None, now: datetime) -> tuple[str,
     return "", ""
 
 
-def _parse_params(data: Mapping[str, str]) -> tuple[str, int | None]:
+def _parse_params(data: Mapping[str, str]) -> tuple[str, str, int | None]:
     range_key = data.get("range", DEFAULT_RANGE)
     if range_key not in _RANGE_DELTAS:
         range_key = DEFAULT_RANGE
+    limits_key = data.get("limits", DEFAULT_LIMITS).strip() or DEFAULT_LIMITS
     raw_device = data.get("device", "").strip()
     device_id: int | None = None
     if raw_device.isdigit():
         parsed = int(raw_device)
         if parsed > 0:
             device_id = parsed
-    return range_key, device_id
+    return range_key, limits_key, device_id
 
 
-def _range_links(active_range: str, device_id: int | None) -> tuple[RangeLink, ...]:
+def period_key(period: timedelta) -> str:
+    """The limit filter's URL key for ``period``: ``5h``, ``7d``, ``2d4h``."""
+    return format_duration(period, whole_seconds=True).replace(" ", "")
+
+
+def period_label(period: timedelta) -> str:
+    """The limit filter's link text for ``period``: ``5 hours``, ``7 days``."""
+    for unit, name in ((timedelta(days=1), "day"), (timedelta(hours=1), "hour"), (timedelta(minutes=1), "minute")):
+        count, rest = divmod(period, unit)
+        if count and not rest:
+            return f"{count} {name}{pluralize(count)}"
+    return format_duration(period, whole_seconds=True)
+
+
+def _page_url(*, range_key: str, limits_key: str, device_id: int | None) -> str:
+    params: dict[str, str] = {}
+    if range_key != DEFAULT_RANGE:
+        params["range"] = range_key
+    if limits_key != DEFAULT_LIMITS:
+        params["limits"] = limits_key
+    if device_id is not None:
+        params["device"] = str(device_id)
     base = reverse("ai_usage")
-    links: list[RangeLink] = []
-    for key, label, _delta in RANGE_OPTIONS:
-        params: dict[str, str] = {}
-        if key != DEFAULT_RANGE:
-            params["range"] = key
-        if device_id is not None:
-            params["device"] = str(device_id)
-        query = urlencode(params)
-        links.append(
-            RangeLink(key=key, label=label, url=f"{base}?{query}" if query else base, active=key == active_range)
+    query = urlencode(params)
+    return f"{base}?{query}" if query else base
+
+
+def _range_links(active_range: str, limits_key: str, device_id: int | None) -> tuple[RangeLink, ...]:
+    return tuple(
+        RangeLink(
+            key=key,
+            label=label,
+            url=_page_url(range_key=key, limits_key=limits_key, device_id=device_id),
+            active=key == active_range,
         )
-    return tuple(links)
+        for key, label, _delta in RANGE_OPTIONS
+    )
+
+
+def _limit_periods(sections: Sequence[TargetSection]) -> list[timedelta]:
+    """The known limit periods in ``sections``, longest first."""
+    periods: set[timedelta] = set()
+    for section in sections:
+        periods.update(row.period for row in section.overview_limits if row.period is not None)
+        periods.update(card.period for card in section.detail_limits if card.period is not None)
+    return sorted(periods, reverse=True)
+
+
+def _active_limits_key(requested: str, periods: Sequence[timedelta]) -> str:
+    """``requested`` if the data has limits with that period, else ``all``."""
+    if requested in {period_key(period) for period in periods}:
+        return requested
+    return ALL_LIMITS
+
+
+def _limits_links(
+    active_limits: str, periods: Sequence[timedelta], range_key: str, device_id: int | None
+) -> tuple[RangeLink, ...]:
+    options = [(period_key(period), period_label(period)) for period in periods]
+    options.append((ALL_LIMITS, "All"))
+    return tuple(
+        RangeLink(
+            key=key,
+            label=label,
+            url=_page_url(range_key=range_key, limits_key=key, device_id=device_id),
+            active=key == active_limits,
+        )
+        for key, label in options
+    )
+
+
+def filter_section_limits(section: TargetSection, limits_key: str) -> TargetSection:
+    """``section`` with only the limits whose period has the key ``limits_key``."""
+    if limits_key == ALL_LIMITS:
+        return section
+
+    def keep(period: timedelta | None) -> bool:
+        return period is not None and period_key(period) == limits_key
+
+    detail_limits = tuple(limit for limit in section.detail_limits if keep(limit.period))
+    return replace(
+        section,
+        overview_limits=tuple(limit for limit in section.overview_limits if keep(limit.period)),
+        detail_limits=detail_limits,
+        filtered_limit_count=len(section.detail_limits) - len(detail_limits),
+    )
 
 
 def _build_target_section(
@@ -654,6 +736,7 @@ def _build_target_section(
             overview_limits.append(
                 LimitOverviewRow(
                     key=key,
+                    period=window,
                     group=group,
                     label=label,
                     used_pct=used_pct,
@@ -704,6 +787,7 @@ def _build_target_section(
             detail_limits.append(
                 LimitDetailCard(
                     key=key,
+                    period=window,
                     group=group,
                     label=label,
                     used_pct=max(0.0, last_point.used_fraction) * 100.0,
@@ -758,7 +842,7 @@ def _build_target_section(
 def ai_usage_page(request: HttpRequest) -> HttpResponse:
     """Render the AI tool usage overview, history charts, and burn-down/pacing view."""
     now = timezone.now()
-    range_key, device_id = _parse_params(request.GET)
+    range_key, requested_limits, device_id = _parse_params(request.GET)
     range_delta = _RANGE_DELTAS[range_key]
     range_cutoff = (now - range_delta) if range_delta is not None else None
 
@@ -840,7 +924,7 @@ def ai_usage_page(request: HttpRequest) -> HttpResponse:
             else:
                 samples.sort(key=lambda s: (s.taken_at, s.pk))
 
-    sections = tuple(
+    all_sections = tuple(
         _build_target_section(
             target,
             latest_sample=latest_by_target.get(target.pk),
@@ -851,6 +935,9 @@ def ai_usage_page(request: HttpRequest) -> HttpResponse:
         )
         for target in targets
     )
+    periods = _limit_periods(all_sections)
+    limits_key = _active_limits_key(requested_limits, periods)
+    sections = tuple(filter_section_limits(section, limits_key) for section in all_sections)
 
     error_count = sum(1 for section in sections if section.last_error)
     disabled_count = sum(1 for section in sections if not section.enabled)
@@ -872,7 +959,9 @@ def ai_usage_page(request: HttpRequest) -> HttpResponse:
         "target_count": len(sections),
         "summary_counts": summary_counts,
         "range_key": range_key,
-        "range_links": _range_links(range_key, device_id),
+        "range_links": _range_links(range_key, limits_key, device_id),
+        "limits_key": limits_key,
+        "limits_links": _limits_links(limits_key, periods, range_key, device_id),
         "device_filter_id": device_id,
         "device_filter_name": filtered_device_name,
         "rendered_at": now,

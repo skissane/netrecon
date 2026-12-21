@@ -40,7 +40,19 @@
       </div>
       <div class="now-controls aiu-controls">
         <span class="aiu-range-group">
-          Window:
+          Limits:
+          {% for link in limits_links %}
+            {% if link.active %}
+              <strong>{{ link.label }}</strong>
+            {% else %}
+              <a href="{{ link.url }}">{{ link.label }}</a>
+            {% endif %}
+            {% if not forloop.last %}·{% endif %}
+          {% endfor %}
+        </span>
+        ·
+        <span class="aiu-range-group">
+          History:
           {% for link in range_links %}
             {% if link.active %}
               <strong>{{ link.label }}</strong>
@@ -142,6 +154,8 @@
                         </div>
                       {% endfor %}
                     </div>
+                  {% elif section.filtered_limit_count %}
+                    <span class="now-meta">No limits for this period</span>
                   {% else %}
                     <span class="now-meta">No samples yet</span>
                   {% endif %}
@@ -205,7 +219,9 @@
           {% if section.history_truncated %}
             <p class="aiu-note">Latest {{ max_samples_per_target }} samples only.</p>
           {% endif %}
-          {% if not section.detail_limits %}
+          {% if section.filtered_limit_count and not section.detail_limits %}
+            <p class="aiu-note">No limits for this period.</p>
+          {% elif not section.detail_limits %}
             <p class="aiu-note">No samples yet.</p>
           {% else %}
             <div class="aiu-cards">
