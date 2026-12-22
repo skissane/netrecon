@@ -58,7 +58,7 @@ For same-repository PRs outside Dependabot, CI also updates one findings comment
 This PR-only report runs separately from `just ci` because the first run downloads the language server.
 Findings never block merging, but analysis errors fail the job.
 Fix findings when doing so improves the code and otherwise leave them visible without a `# NOSONAR` suppression.
-Use the default rules and document repeated false positives with concrete examples beside any future exclusion in `pyproject.toml`.
+Use the default rules, except those turned off in `pyproject.toml`'s `[tool.exolot.rules]` for repeated false positives, each with a concrete example beside it.
 
 `just long-files` flags Python files over 500 lines outside migrations and allows 1,000 lines under `tests/` so related cases can share fixtures.
 `just added-strings` reports new suppression comments relative to `origin/master` by default.
