@@ -249,6 +249,15 @@ def test_run_connects_then_keeps_the_connection() -> None:
 
 
 @pytest.mark.django_db
+def test_run_without_a_serial() -> None:
+    target = make_target()
+    assert check(FakeAdb({TCP: "1767225600\n[ro.serialno]: [unknown]\n"}))
+    target.refresh_from_db()
+    assert (target.serial, target.last_error) == ("", "")
+    assert target.last_success_at is not None
+
+
+@pytest.mark.django_db
 def test_run_device_failures_dont_fail_the_run() -> None:
     off = make_target()
     unseen = make_target("02:00:5e:00:00:31", None)

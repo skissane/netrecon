@@ -28,6 +28,7 @@ logger = logging.getLogger(__name__)
 
 _KEYGEN_TIMEOUT = 10.0
 _POLL = 0.05
+_STOP_TIMEOUT = 2.0
 
 
 def key_path(home: Path) -> Path:
@@ -84,9 +85,9 @@ class AdbServer:
         """Start the server, creating the key first if needed, unless it's running. Raises ToolError if it can't."""
         with self._lock:
             if self._process is not None and self._process.poll() is None:
-                if self._log is not None:
-                    # adb logs every connection; only a failed start needs the log.
-                    self._log.truncate(0)
+                assert self._log is not None
+                # adb logs every connection; only a failed start needs the log.
+                self._log.truncate(0)
                 return
             self._stop()
             try:
@@ -148,7 +149,7 @@ class AdbServer:
             atexit.unregister(self.stop)
             self._process.terminate()
             try:
-                self._process.wait(timeout=2)
+                self._process.wait(timeout=_STOP_TIMEOUT)
             except subprocess.TimeoutExpired:
                 self._process.kill()
                 self._process.wait()

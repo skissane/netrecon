@@ -1,5 +1,6 @@
 import json
 import os
+import signal
 import stat
 import sys
 from collections.abc import Iterator
@@ -13,7 +14,7 @@ from netrecon.collector.tools import ToolError
 
 # Stands in for adb: makes keys, listens as the server, and prints a client command's arguments and environment.
 FAKE_ADB = """#!{python} -I
-import json, os, pathlib, socket, sys
+import json, os, pathlib, signal, socket, sys
 args = sys.argv[1:]
 if args[0] == "keygen":
     pathlib.Path(args[1]).write_text("private")
@@ -25,6 +26,8 @@ elif args[2:] == ["nodaemon", "server"]:
     if (home / "deaf").exists():
         import time
         time.sleep(60)
+    if (home / "stubborn").exists():
+        signal.signal(signal.SIGTERM, signal.SIG_IGN)
     print("listening", flush=True)
     listener = socket.create_server(("127.0.0.1", int(args[1])))
     while True:
@@ -105,6 +108,17 @@ def test_server_not_listening(server: AdbServer) -> None:
     with pytest.raises(ToolError, match="^adb server not listening after 0.2s$"):
         server.start(timeout=0.2)
     assert server._process is None
+
+
+def test_stop_kills_a_server_that_ignores_sigterm(server: AdbServer, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(adb_server, "_STOP_TIMEOUT", 0.2)
+    server.home.mkdir()
+    (server.home / "stubborn").touch()
+    server.start(timeout=10)
+    process = server._process
+    assert process is not None
+    server.stop()
+    assert process.returncode == -signal.SIGKILL
 
 
 def test_adb_missing(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
