@@ -336,14 +336,14 @@ _RUNS: dict[str, tuple[int, timedelta, str]] = {
 def create_adb(network: FakeNetwork, now: datetime) -> None:
     """The living room TV answering over adb, and the bedroom TV switched off."""
     AdbTarget.objects.create(
-        device=network.devices["Living room TV"],
+        device=network.devices["00:00:5e:00:53:10"],
         transport=AdbTarget.Transport.TCP,
         serial="EXAMPLE0001",
         last_attempt_at=now - timedelta(seconds=25),
         last_success_at=now - timedelta(seconds=25),
     )
     AdbTarget.objects.create(
-        device=network.devices["Bedroom TV"],
+        device=network.devices["00:00:5e:00:53:11"],
         transport=AdbTarget.Transport.TLS,
         serial="EXAMPLE0002",
         last_attempt_at=now - timedelta(seconds=25),
