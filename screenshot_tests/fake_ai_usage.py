@@ -9,7 +9,7 @@ from dataclasses import dataclass
 from datetime import datetime, timedelta
 from zoneinfo import ZoneInfo
 
-from netrecon.inventory.models import AiUsageTarget, Device
+from netrecon.inventory.models import AiUsageLimitPreference, AiUsageTarget, Device
 from tests.inventory.factories import make_ai_usage_sample, make_ai_usage_target
 
 # The browser's time zone (see test_admin.py), so "daytime" means its daytime.
@@ -83,6 +83,22 @@ TARGETS: tuple[FakeTarget, ...] = (
             Window(
                 "gemini-weekly", "Gemini Models", "Weekly Limit Remaining", _WEEK, 0.016, timedelta(days=2, hours=3)
             ),
+            Window(
+                "3p-5h",
+                "Claude and GPT models",
+                "Five Hour Limit Remaining",
+                _FIVE_HOURS,
+                0.5,
+                timedelta(hours=3, minutes=25),
+            ),
+            Window(
+                "3p-weekly",
+                "Claude and GPT models",
+                "Weekly Limit Remaining",
+                _WEEK,
+                0.06,
+                timedelta(days=3, hours=9),
+            ),
         ),
         range(10, 23),
     ),
@@ -133,7 +149,8 @@ def _window_series(
 
 
 def create_ai_usage(devices: dict[str, Device], now: datetime) -> None:
-    """Hourly samples for the past ``_HISTORY``, then one a few minutes ago."""
+    """Hourly samples for the past ``_HISTORY``, then one a few minutes ago, and a hidden limit."""
+    AiUsageLimitPreference.objects.create(tool=AiUsageTarget.Tool.AGY, key="3p-weekly", hidden=True)
     last_poll = now - timedelta(minutes=3)
     times = [now - _HISTORY + _SAMPLE_EVERY * step for step in range(int(_HISTORY / _SAMPLE_EVERY))]
     times.append(last_poll)

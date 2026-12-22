@@ -290,6 +290,7 @@ def _screenshot(page: Page, name: str) -> None:
         ("/admin/cast/", "cast"),
         ("/admin/ai-usage/", "ai-usage"),
         ("/admin/ai-usage/?limits=all", "ai-usage-all-limits"),
+        ("/admin/ai-usage/?hidden=1", "ai-usage-hidden-limits"),
         ("/admin/events/", "events"),
         ("/admin/health/", "health"),
         ("/admin/settings/", "settings"),

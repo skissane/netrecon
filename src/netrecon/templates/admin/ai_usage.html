@@ -62,6 +62,13 @@
             {% if not forloop.last %}·{% endif %}
           {% endfor %}
         </span>
+        {% if hidden_limit_count %}
+          ·
+          <span class="aiu-range-group">
+            {{ hidden_limit_count }} hidden:
+            <a href="{{ toggle_hidden_url }}">{% if show_hidden %}Don't show{% else %}Show hidden{% endif %}</a>
+          </span>
+        {% endif %}
         · <a href="{% url 'admin:inventory_aiusagetarget_changelist' %}">Targets</a>
         · <a href="{% url 'admin:inventory_aiusagesample_changelist' %}">Samples</a>
         {% if schedule_row %}
@@ -126,7 +133,7 @@
                   {% if section.overview_limits %}
                     <div class="aiu-limit-list">
                       {% for limit in section.overview_limits %}
-                        <div class="aiu-limit-row">
+                        <div class="aiu-limit-row{% if limit.hidden %} aiu-limit-hidden{% endif %}">
                           <div class="aiu-limit-head">
                             <span class="aiu-limit-name">{{ limit.label }}</span>
                             <span class="aiu-limit-pct{% if limit.is_exceeded %} aiu-limit-exceeded{% endif %}">
@@ -154,6 +161,8 @@
                         </div>
                       {% endfor %}
                     </div>
+                  {% elif section.hidden_limit_count %}
+                    <span class="now-meta">{{ section.hidden_limit_count }} hidden</span>
                   {% elif section.filtered_limit_count %}
                     <span class="now-meta">No limits for this period</span>
                   {% else %}
@@ -219,14 +228,16 @@
           {% if section.history_truncated %}
             <p class="aiu-note">Latest {{ max_samples_per_target }} samples only.</p>
           {% endif %}
-          {% if section.filtered_limit_count and not section.detail_limits %}
-            <p class="aiu-note">No limits for this period.</p>
-          {% elif not section.detail_limits %}
-            <p class="aiu-note">No samples yet.</p>
-          {% else %}
+          {% if section.hidden_limit_count and not show_hidden %}
+            <p class="aiu-note">
+              {{ section.hidden_limit_count }} hidden:
+              <a href="{{ toggle_hidden_url }}#target-{{ section.target_id }}">Show hidden</a>
+            </p>
+          {% endif %}
+          {% if section.detail_limits %}
             <div class="aiu-cards">
               {% for limit in section.detail_limits %}
-                <article class="aiu-card">
+                <article class="aiu-card{% if limit.hidden %} aiu-limit-hidden{% endif %}">
                   <header class="aiu-card-header">
                     <div>
                       <h3>{{ limit.label }}</h3>
@@ -241,6 +252,25 @@
                       {% if limit.burndown %}
                         <span class="aiu-badge aiu-pace-{{ limit.burndown.status }}">{{ limit.burndown.status_label }}</span>
                       {% endif %}
+                      <form method="post"
+                            action="{% url 'ai_usage_limit_hidden' %}"
+                            class="events-inline-form">
+                        {% csrf_token %}
+                        <input type="hidden" name="tool" value="{{ section.tool }}">
+                        <input type="hidden" name="key" value="{{ limit.key }}">
+                        <input type="hidden"
+                               name="hidden"
+                               value="{% if limit.hidden %}0{% else %}1{% endif %}">
+                        <input type="hidden"
+                               name="next"
+                               value="{{ request.get_full_path }}#target-{{ section.target_id }}">
+                        <button type="submit"
+                                class="button aiu-hide-button"
+                                title="For all {{ section.tool_label }} targets"
+                                aria-label="{% if limit.hidden %}Unhide{% else %}Hide{% endif %} {{ limit.label }}">
+                          {% if limit.hidden %}Unhide{% else %}Hide{% endif %}
+                        </button>
+                      </form>
                     </div>
                   </header>
                   <div class="aiu-chart-grid">
@@ -353,6 +383,10 @@
                 </article>
               {% endfor %}
             </div>
+          {% elif section.filtered_limit_count and not section.hidden_limit_count %}
+            <p class="aiu-note">No limits for this period.</p>
+          {% elif not section.hidden_limit_count %}
+            <p class="aiu-note">No samples yet.</p>
           {% endif %}
         </section>
       {% endfor %}

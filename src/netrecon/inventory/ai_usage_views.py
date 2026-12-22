@@ -4,12 +4,12 @@ import contextlib
 import re
 import statistics
 from collections import defaultdict
-from collections.abc import Mapping, Sequence
+from collections.abc import Collection, Mapping, Sequence
 from dataclasses import dataclass, replace
 from datetime import datetime, timedelta
 from urllib.parse import urlencode
 
-from django.contrib import admin
+from django.contrib import admin, messages
 from django.db.models import F, Window
 from django.db.models.functions import RowNumber
 from django.http import HttpRequest, HttpResponse
@@ -17,12 +17,15 @@ from django.template.defaultfilters import pluralize
 from django.template.response import TemplateResponse
 from django.urls import reverse
 from django.utils import timezone
+from django.views.decorators.http import require_POST
 
 from netrecon.collector import health
 from netrecon.collector.sources import ai_usage as ai_usage_source
 from netrecon.core.durations import format_duration
+from netrecon.core.redirects import redirect_back
 from netrecon.inventory.models import (
     AiUsageLimit,
+    AiUsageLimitPreference,
     AiUsageSample,
     AiUsageTarget,
     CollectorHeartbeat,
@@ -462,6 +465,7 @@ def build_burndown_chart(
 @dataclass(frozen=True)
 class LimitOverviewRow:
     key: str
+    hidden: bool
     period: timedelta | None
     group: str
     label: str
@@ -478,6 +482,7 @@ class LimitOverviewRow:
 @dataclass(frozen=True)
 class LimitDetailCard:
     key: str
+    hidden: bool
     period: timedelta | None
     group: str
     label: str
@@ -522,10 +527,36 @@ class TargetSection:
     history_truncated: bool
     # Detail cards left out by the limit-period filter.
     filtered_limit_count: int = 0
+    # Detail cards for hidden limits within the period, whether shown or not.
+    hidden_limit_count: int = 0
 
     @property
     def device_label(self) -> str:
         return "(unnamed)" if self.device_is_unnamed else self.device_name
+
+
+@dataclass(frozen=True)
+class PageParams:
+    """The page's URL parameters; the default ones are left out of its links."""
+
+    range_key: str = DEFAULT_RANGE
+    limits_key: str = DEFAULT_LIMITS
+    device_id: int | None = None
+    show_hidden: bool = False
+
+    @property
+    def url(self) -> str:
+        params: dict[str, str] = {}
+        if self.range_key != DEFAULT_RANGE:
+            params["range"] = self.range_key
+        if self.limits_key != DEFAULT_LIMITS:
+            params["limits"] = self.limits_key
+        if self.device_id is not None:
+            params["device"] = str(self.device_id)
+        if self.show_hidden:
+            params["hidden"] = "1"
+        base = reverse("ai_usage")
+        return f"{base}?{urlencode(params)}" if params else base
 
 
 @dataclass(frozen=True)
@@ -579,7 +610,7 @@ def _login_expiry_info(expires_at: datetime | None, now: datetime) -> tuple[str,
     return "", ""
 
 
-def _parse_params(data: Mapping[str, str]) -> tuple[str, str, int | None]:
+def _parse_params(data: Mapping[str, str]) -> PageParams:
     range_key = data.get("range", DEFAULT_RANGE)
     if range_key not in _RANGE_DELTAS:
         range_key = DEFAULT_RANGE
@@ -590,7 +621,9 @@ def _parse_params(data: Mapping[str, str]) -> tuple[str, str, int | None]:
         parsed = int(raw_device)
         if parsed > 0:
             device_id = parsed
-    return range_key, limits_key, device_id
+    return PageParams(
+        range_key=range_key, limits_key=limits_key, device_id=device_id, show_hidden=data.get("hidden") == "1"
+    )
 
 
 def period_key(period: timedelta) -> str:
@@ -607,27 +640,9 @@ def period_label(period: timedelta) -> str:
     return format_duration(period, whole_seconds=True)
 
 
-def _page_url(*, range_key: str, limits_key: str, device_id: int | None) -> str:
-    params: dict[str, str] = {}
-    if range_key != DEFAULT_RANGE:
-        params["range"] = range_key
-    if limits_key != DEFAULT_LIMITS:
-        params["limits"] = limits_key
-    if device_id is not None:
-        params["device"] = str(device_id)
-    base = reverse("ai_usage")
-    query = urlencode(params)
-    return f"{base}?{query}" if query else base
-
-
-def _range_links(active_range: str, limits_key: str, device_id: int | None) -> tuple[RangeLink, ...]:
+def _range_links(params: PageParams) -> tuple[RangeLink, ...]:
     return tuple(
-        RangeLink(
-            key=key,
-            label=label,
-            url=_page_url(range_key=key, limits_key=limits_key, device_id=device_id),
-            active=key == active_range,
-        )
+        RangeLink(key=key, label=label, url=replace(params, range_key=key).url, active=key == params.range_key)
         for key, label, _delta in RANGE_OPTIONS
     )
 
@@ -648,36 +663,32 @@ def _active_limits_key(requested: str, periods: Sequence[timedelta]) -> str:
     return ALL_LIMITS
 
 
-def _limits_links(
-    active_limits: str, periods: Sequence[timedelta], range_key: str, device_id: int | None
-) -> tuple[RangeLink, ...]:
+def _limits_links(params: PageParams, periods: Sequence[timedelta]) -> tuple[RangeLink, ...]:
     options = [(period_key(period), period_label(period)) for period in periods]
     options.append((ALL_LIMITS, "All"))
     return tuple(
-        RangeLink(
-            key=key,
-            label=label,
-            url=_page_url(range_key=range_key, limits_key=key, device_id=device_id),
-            active=key == active_limits,
-        )
+        RangeLink(key=key, label=label, url=replace(params, limits_key=key).url, active=key == params.limits_key)
         for key, label in options
     )
 
 
-def filter_section_limits(section: TargetSection, limits_key: str) -> TargetSection:
-    """``section`` with only the limits whose period has the key ``limits_key``."""
-    if limits_key == ALL_LIMITS:
-        return section
+def filter_section_limits(section: TargetSection, limits_key: str, *, show_hidden: bool) -> TargetSection:
+    """``section`` with only the limits whose period has the key ``limits_key``, less hidden ones
+    unless ``show_hidden``."""
 
-    def keep(period: timedelta | None) -> bool:
-        return period is not None and period_key(period) == limits_key
+    def in_period(limit: LimitOverviewRow | LimitDetailCard) -> bool:
+        return limits_key == ALL_LIMITS or (limit.period is not None and period_key(limit.period) == limits_key)
 
-    detail_limits = tuple(limit for limit in section.detail_limits if keep(limit.period))
+    def keep(limit: LimitOverviewRow | LimitDetailCard) -> bool:
+        return in_period(limit) and (show_hidden or not limit.hidden)
+
+    period_limits = [limit for limit in section.detail_limits if in_period(limit)]
     return replace(
         section,
-        overview_limits=tuple(limit for limit in section.overview_limits if keep(limit.period)),
-        detail_limits=detail_limits,
-        filtered_limit_count=len(section.detail_limits) - len(detail_limits),
+        overview_limits=tuple(limit for limit in section.overview_limits if keep(limit)),
+        detail_limits=tuple(limit for limit in period_limits if keep(limit)),
+        filtered_limit_count=len(section.detail_limits) - len(period_limits),
+        hidden_limit_count=sum(limit.hidden for limit in period_limits),
     )
 
 
@@ -688,6 +699,7 @@ def _build_target_section(
     historical_samples: Sequence[AiUsageSample],
     history_truncated: bool,
     range_cutoff: datetime | None,
+    hidden_keys: Collection[str],
     now: datetime,
 ) -> TargetSection:
     device_name, device_is_unnamed = _device_display_name(target.device)
@@ -736,6 +748,7 @@ def _build_target_section(
             overview_limits.append(
                 LimitOverviewRow(
                     key=key,
+                    hidden=key in hidden_keys,
                     period=window,
                     group=group,
                     label=label,
@@ -787,6 +800,7 @@ def _build_target_section(
             detail_limits.append(
                 LimitDetailCard(
                     key=key,
+                    hidden=key in hidden_keys,
                     period=window,
                     group=group,
                     label=label,
@@ -842,8 +856,9 @@ def _build_target_section(
 def ai_usage_page(request: HttpRequest) -> HttpResponse:
     """Render the AI tool usage overview, history charts, and burn-down/pacing view."""
     now = timezone.now()
-    range_key, requested_limits, device_id = _parse_params(request.GET)
-    range_delta = _RANGE_DELTAS[range_key]
+    params = _parse_params(request.GET)
+    device_id = params.device_id
+    range_delta = _RANGE_DELTAS[params.range_key]
     range_cutoff = (now - range_delta) if range_delta is not None else None
 
     heartbeat_row = CollectorHeartbeat.objects.filter(pk=1).first()
@@ -924,6 +939,10 @@ def ai_usage_page(request: HttpRequest) -> HttpResponse:
             else:
                 samples.sort(key=lambda s: (s.taken_at, s.pk))
 
+    hidden_keys_by_tool: dict[str, set[str]] = defaultdict(set)
+    for tool, key in AiUsageLimitPreference.objects.filter(hidden=True).values_list("tool", "key"):
+        hidden_keys_by_tool[tool].add(key)
+
     all_sections = tuple(
         _build_target_section(
             target,
@@ -931,13 +950,17 @@ def ai_usage_page(request: HttpRequest) -> HttpResponse:
             historical_samples=history_by_target.get(target.pk, ()),
             history_truncated=target.pk in truncated_targets,
             range_cutoff=range_cutoff,
+            hidden_keys=hidden_keys_by_tool[target.tool],
             now=now,
         )
         for target in targets
     )
+    # Periods come from hidden limits too, so hiding a limit doesn't change the links or the period shown.
     periods = _limit_periods(all_sections)
-    limits_key = _active_limits_key(requested_limits, periods)
-    sections = tuple(filter_section_limits(section, limits_key) for section in all_sections)
+    params = replace(params, limits_key=_active_limits_key(params.limits_key, periods))
+    sections = tuple(
+        filter_section_limits(section, params.limits_key, show_hidden=params.show_hidden) for section in all_sections
+    )
 
     error_count = sum(1 for section in sections if section.last_error)
     disabled_count = sum(1 for section in sections if not section.enabled)
@@ -958,10 +981,13 @@ def ai_usage_page(request: HttpRequest) -> HttpResponse:
         "sections": sections,
         "target_count": len(sections),
         "summary_counts": summary_counts,
-        "range_key": range_key,
-        "range_links": _range_links(range_key, limits_key, device_id),
-        "limits_key": limits_key,
-        "limits_links": _limits_links(limits_key, periods, range_key, device_id),
+        "range_key": params.range_key,
+        "range_links": _range_links(params),
+        "limits_key": params.limits_key,
+        "limits_links": _limits_links(params, periods),
+        "show_hidden": params.show_hidden,
+        "hidden_limit_count": sum(section.hidden_limit_count for section in sections),
+        "toggle_hidden_url": replace(params, show_hidden=not params.show_hidden).url,
         "device_filter_id": device_id,
         "device_filter_name": filtered_device_name,
         "rendered_at": now,
@@ -969,3 +995,17 @@ def ai_usage_page(request: HttpRequest) -> HttpResponse:
         "max_samples_per_target": MAX_SAMPLES_PER_TARGET,
     }
     return TemplateResponse(request, "admin/ai_usage.html", context)
+
+
+@require_POST
+def set_limit_hidden(request: HttpRequest) -> HttpResponse:
+    """Hide or unhide a tool's limit, for every target of that tool."""
+    tool = request.POST.get("tool", "")
+    key = request.POST.get("key", "")
+    if AiUsageLimit.objects.filter(key=key, sample__target__tool=tool).exists():
+        AiUsageLimitPreference.objects.update_or_create(
+            tool=tool, key=key, defaults={"hidden": request.POST.get("hidden") == "1"}
+        )
+    else:
+        messages.warning(request, f"unknown limit: {tool} {key}")
+    return redirect_back(request, fallback="ai_usage")
