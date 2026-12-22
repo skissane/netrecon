@@ -121,6 +121,7 @@ def test_request_pair(admin_client: Client) -> None:
     request = AdbRequest.objects.get()
     assert (request.kind, request.address, request.port, request.code) == ("pair", "192.0.2.30", 37123, "123456")
     assert (request.status, request.requested_by) == ("pending", "admin")
+    assert str(request) == "pair: pending"
     content = admin_client.get(PAGE).content.decode()
     assert f'hx-get="{STATUS}"' in content
     assert "123456" not in content
