@@ -218,50 +218,73 @@ def tls_endpoint(device: Device, services: Sequence[TlsService]) -> tuple[IPAddr
     raise ProbeError("wireless debugging not advertised")
 
 
-def probe(adb: Adb, device: Device, services: Sequence[TlsService], deadline: float) -> Result:
-    """Check ``device`` over its existing connection, or a new one if that doesn't work."""
+@dataclasses.dataclass(frozen=True)
+class _Prober:
+    """One device's check, with every adb command bounded by ``deadline``. Methods raise ``ProbeError``."""
 
-    def command(*args: str, limit: float) -> str:
-        remaining = deadline - time.monotonic()
+    adb: Adb
+    device: Device
+    deadline: float
+
+    def command(self, *args: str, limit: float) -> str:
+        remaining = self.deadline - time.monotonic()
         if remaining <= 0:
             raise ProbeError("timed out")
         try:
-            return adb.run(*args, timeout=min(limit, remaining))
+            return self.adb.run(*args, timeout=min(limit, remaining))
         except ToolError as e:
             raise ProbeError(_first_line(str(e))) from None
 
-    def check(connection: str) -> Result:
-        properties = parse_shell(command("-s", connection, "shell", "-n", COMMAND, limit=_SHELL_TIMEOUT))
-        serial = device_serial(properties)
-        if device.serial and serial and serial != device.serial:
-            command("disconnect", connection, limit=_LIST_TIMEOUT)
-            raise ProbeError(f"serial {serial}, expected {device.serial}")
-        return Result(device, properties, connection_address(connection))
+    def disconnect(self, connection: str) -> None:
+        # It may already be gone.
+        with contextlib.suppress(ProbeError):
+            self.command("disconnect", connection, limit=_LIST_TIMEOUT)
 
-    try:
-        if device.state in _WAITING_STATES:
-            # Connecting again would show the prompt again.
-            raise ProbeError(UNAUTHORIZED)
-        failure: ProbeError | None = None
-        if device.connection is not None:
-            if device.state == "device":
-                try:
-                    return check(device.connection)
-                except ProbeError as e:
-                    failure = e
-            # It may already be gone.
-            with contextlib.suppress(ProbeError):
-                command("disconnect", device.connection, limit=_LIST_TIMEOUT)
-        if device.transport == AdbTarget.Transport.TLS:
-            if failure is not None:
+    def check(self, connection: str) -> Result:
+        output = self.command("-s", connection, "shell", "-n", COMMAND, limit=_SHELL_TIMEOUT)
+        properties = parse_shell(output)
+        serial = device_serial(properties)
+        expected = self.device.serial
+        if expected and serial and serial != expected:
+            self.disconnect(connection)
+            raise ProbeError(f"serial {serial}, expected {expected}")
+        return Result(self.device, properties, connection_address(connection))
+
+    def check_existing(self) -> Result | None:
+        """The result over adb's existing connection, or ``None`` if a new one is needed."""
+        connection = self.device.connection
+        if connection is None:
+            return None
+        if self.device.state != "device":
+            self.disconnect(connection)
+            return None
+        try:
+            return self.check(connection)
+        except ProbeError:
+            self.disconnect(connection)
+            if self.device.transport == AdbTarget.Transport.TLS:
                 # The port was only looked up for devices without a connection, so reconnect next time.
-                raise failure
-            address, port = tls_endpoint(device, services)
+                raise
+            return None
+
+    def connect(self, services: Sequence[TlsService]) -> str:
+        if self.device.transport == AdbTarget.Transport.TLS:
+            address, port = tls_endpoint(self.device, services)
         else:
-            address, port = device.address, TCP_PORT
+            address, port = self.device.address, TCP_PORT
         connection = connection_name(address, port)
-        parse_connect(command("connect", connection, limit=_CONNECT_TIMEOUT))
-        return check(connection)
+        parse_connect(self.command("connect", connection, limit=_CONNECT_TIMEOUT))
+        return connection
+
+
+def probe(adb: Adb, device: Device, services: Sequence[TlsService], deadline: float) -> Result:
+    """Check ``device`` over its existing connection, or a new one if that doesn't work."""
+    if device.state in _WAITING_STATES:
+        # Connecting again would show the prompt again.
+        return Result(device, error=UNAUTHORIZED)
+    prober = _Prober(adb, device, deadline)
+    try:
+        return prober.check_existing() or prober.check(prober.connect(services))
     except ProbeError as e:
         return Result(device, error=str(e)[:_MAX_ERROR])
 
@@ -346,6 +369,33 @@ def _check_targets(
     return results
 
 
+def _store(
+    targets: Sequence[AdbTarget], results: Mapping[int, Result | str]
+) -> tuple[list[str], list[ingest.Observation]]:
+    """Record each target's result, returning the output lines and what to ingest."""
+    now = timezone.now()
+    lines: list[str] = []
+    observations: list[ingest.Observation] = []
+    for target in targets:
+        outcome = results[target.pk]
+        result = outcome if isinstance(outcome, Result) else None
+        error = outcome.error if isinstance(outcome, Result) else outcome
+        _record(target, now, result, error)
+        lines.append(f"device {target.device_id} ({target.transport}): {error or 'ok'}")
+        if result is not None and not error:
+            device = result.device
+            observations.append(
+                ingest.Observation(
+                    mac=device.mac,
+                    source=SOURCE,
+                    seen=now,
+                    address=device.address if result.address == device.address else None,
+                    facts=device_facts(result.properties),
+                )
+            )
+    return lines, observations
+
+
 def run(adb: Adb, *, timeout: float, gap: timedelta, discover: Discover) -> bool:
     """Check every due target, recording a ``ScanRun`` if there are any."""
     targets = due_targets()
@@ -356,27 +406,9 @@ def run(adb: Adb, *, timeout: float, gap: timedelta, discover: Discover) -> bool
     scan = ScanRun.objects.create(source=SOURCE, started=started)
     deadline = time.monotonic() + timeout
     lines: list[str] = []
-    observations: list[ingest.Observation] = []
     try:
         results = _check_targets(adb, targets, discover, deadline)
-        now = timezone.now()
-        for target in targets:
-            outcome = results[target.pk]
-            result = outcome if isinstance(outcome, Result) else None
-            error = result.error if result is not None else str(outcome)
-            _record(target, now, result, error)
-            lines.append(f"device {target.device_id} ({target.transport}): {error or 'ok'}")
-            if result is not None and not error:
-                device = result.device
-                observations.append(
-                    ingest.Observation(
-                        mac=device.mac,
-                        source=SOURCE,
-                        seen=now,
-                        address=device.address if result.address == device.address else None,
-                        facts=device_facts(result.properties),
-                    )
-                )
+        lines, observations = _store(targets, results)
         ingested = ingest.ingest(observations, gap=gap)
     except Exception as exc:
         logger.exception("Source %s failed", SOURCE)
