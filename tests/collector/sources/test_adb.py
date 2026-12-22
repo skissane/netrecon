@@ -21,7 +21,8 @@ from tests.inventory.factories import make_interface, make_sighting
 MAC = "02:00:5e:00:00:30"
 ADDRESS = ipaddress.ip_address("192.0.2.30")
 TCP = "192.0.2.30:5555"
-SHELL = read_fixture("adb_shell.txt")
+# Older devices end lines with CRLF.
+SHELL = read_fixture("adb_shell.txt").replace("\n", "\r\n")
 GAP = timedelta(minutes=3)
 
 
