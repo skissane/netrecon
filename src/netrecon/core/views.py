@@ -14,7 +14,7 @@ from django.shortcuts import redirect
 from django.template.response import TemplateResponse
 from django.views.decorators.http import require_POST
 
-from netrecon.collector import sshkey
+from netrecon.collector import adb_server, sshkey
 from netrecon.collector.sources import fingerbank
 from netrecon.core import cf_access, version
 
@@ -151,6 +151,13 @@ def settings_page(request: HttpRequest) -> HttpResponse:
         ssh_public_key = None
         ssh_key_error = str(error)
 
+    adb_key_error = ""
+    try:
+        adb_key_fingerprint = adb_server.key_fingerprint(settings.NETRECON_ADB_HOME)
+    except (OSError, ValueError) as error:
+        adb_key_fingerprint = None
+        adb_key_error = str(error)
+
     raw_token = request.headers.get(cf_access.HEADER_NAME, "").strip()
     token_info = cf_access.inspect_token(raw_token) if raw_token else None
     cf_jwks_url = (
@@ -180,6 +187,8 @@ def settings_page(request: HttpRequest) -> HttpResponse:
         "can_edit_fingerbank_key": request.user.is_superuser,
         "ssh_public_key": ssh_public_key,
         "ssh_key_error": ssh_key_error,
+        "adb_key_fingerprint": adb_key_fingerprint,
+        "adb_key_error": adb_key_error,
         "aw_setup_command": aw_setup_command(ssh_public_key) if ssh_public_key else "",
         "ai_usage_setup_command": ai_usage_setup_command(ssh_public_key) if ssh_public_key else "",
     }

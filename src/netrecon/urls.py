@@ -7,6 +7,7 @@ from netrecon.core.health import healthz
 from netrecon.core.htmx import htmx_admin_view
 from netrecon.core.upgrade_views import start_upgrade, upgrade_page, upgrade_status_partial
 from netrecon.core.views import set_fingerbank_api_key, settings_page
+from netrecon.inventory.adb_views import adb_page, adb_request_partial, remove_adb_target, request_adb
 from netrecon.inventory.ai_usage_views import ai_usage_page, set_limit_hidden
 from netrecon.inventory.views import (
     acknowledge_all_events,
@@ -31,6 +32,10 @@ urlpatterns = [
         admin.site.admin_view(set_limit_hidden),
         name="ai_usage_limit_hidden",
     ),
+    path("admin/adb/", admin.site.admin_view(adb_page), name="adb"),
+    path("admin/adb/request/", admin.site.admin_view(request_adb), name="adb_request"),
+    path("admin/adb/status/", htmx_admin_view(adb_request_partial), name="adb_status"),
+    path("admin/adb/<int:target_id>/remove/", admin.site.admin_view(remove_adb_target), name="adb_remove"),
     path("admin/events/", admin.site.admin_view(events_page), name="events"),
     path(
         "admin/events/<int:event_id>/acknowledge/",

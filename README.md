@@ -130,16 +130,23 @@ Run the setup command again on existing machines to install the updated script b
 netrecon can keep an adb connection to Android devices such as TVs, and checks each one every minute.
 For now that records only the model, Android version and serial number.
 netrecon has its own adb key and server and doesn't use the host's.
-The key gives netrecon a full adb `shell` on the device, so revoke it there ("Revoke USB debugging authorizations") when you no longer want that.
+The key gives netrecon a full adb `shell` on the device, so when you no longer want that, remove the device and also revoke the key there ("Revoke USB debugging authorizations", or **Forget** under Wireless debugging > Paired devices).
 
-To add a device with network debugging on port 5555:
+The **Android** page lists the devices, removes them and adds new ones.
+The device must be one netrecon has already seen, at its current IPv4 address.
+
+To pair a device with wireless debugging (Android 11 or later):
+
+1. On the device, open Developer options > Wireless debugging > Pair device with pairing code, and leave the code on screen.
+2. Select **Find devices** and enter the code beside the device, or enter the IP address, port and code the device shows.
+
+To connect to a device with network debugging on port 5555:
 
 1. Turn on network debugging in the device's Developer options.
-2. Add an **adb target** in the admin with the device and the port 5555 transport.
-3. Within a minute the device asks "Allow USB debugging?"; tick "Always allow" and accept.
-   To be asked again after dismissing it, turn the target's **Enabled** off for a minute.
+2. Enter its IP address and select **Connect**.
+3. The device asks "Allow USB debugging?"; tick "Always allow" and accept within 90 seconds.
+   The key fingerprint it shows matches the one on the **Android** and **Settings** pages.
 
-Wireless debugging (Android 11 or later) needs pairing first, which has no page yet ([#198](https://github.com/skissane/netrecon/issues/198)).
 Android 14 and later turn wireless debugging off at each reboot; switch it back on in Developer options and netrecon reconnects without pairing again.
 
 The **Health** page shows a warning for a device that has stopped answering, which is normal for a TV that's off.

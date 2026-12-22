@@ -11,6 +11,8 @@ read the private key, and the group can read the public one.
 """
 
 import atexit
+import base64
+import hashlib
 import logging
 import os
 import socket
@@ -62,6 +64,17 @@ def ensure_key(home: Path) -> bool:
     private.chmod(sshkey.PRIVATE_MODE)
     sshkey.public_key_path(private).chmod(sshkey.PUBLIC_MODE)
     return True
+
+
+def key_fingerprint(home: Path) -> str | None:
+    """The public key's fingerprint as devices show it when asking to allow debugging, or None if there's no key yet.
+
+    Raises OSError or ValueError if the key can't be read."""
+    line = sshkey.read_public_key(key_path(home))
+    if line is None:
+        return None
+    digest = hashlib.md5(base64.b64decode(line.split()[0], validate=True), usedforsecurity=False)
+    return digest.digest().hex(":").upper()
 
 
 def _free_port() -> int:

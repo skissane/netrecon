@@ -1,0 +1,14 @@
+/* Styles for the admin's Android page, on top of now.css. */
+
+.adb-form {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+
+.adb-note,
+#adb-request > p {
+  margin: 0;
+  padding: 10px 14px;
+}

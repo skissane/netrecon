@@ -25,6 +25,7 @@ from netrecon.collector.scheduler import MAX_SLEEP, Job, JobSnapshot, Scheduler
 from netrecon.collector.sources import (
     activitywatch,
     adb,
+    adb_pair,
     ai_usage,
     arp_scan,
     cast,
@@ -47,7 +48,7 @@ from netrecon.collector.sources import (
 from netrecon.collector.tools import ToolError
 from netrecon.core import version
 from netrecon.inventory.addresses import IPAddress, Scope, address_scope
-from netrecon.inventory.models import CollectorHeartbeat, ScanRequest, ScanRun, SourceSchedule, online_since
+from netrecon.inventory.models import AdbRequest, CollectorHeartbeat, ScanRequest, ScanRun, SourceSchedule, online_since
 
 logger = logging.getLogger(__name__)
 
@@ -108,6 +109,10 @@ AI_USAGE_TIMEOUT = 300.0
 
 # How long checking every adb connection may take.
 ADB_TIMEOUT = 45.0
+
+# How long pairing with or connecting to an Android device may take, most of it
+# waiting for someone to accept the prompt on the device.
+ADB_PAIR_TIMEOUT = 90.0
 
 # How long checking GitHub and GHCR for a newer version may take.
 UPDATE_CHECK_TIMEOUT = 30.0
@@ -599,20 +604,40 @@ def ai_usage_job() -> Job:
     return Job(name=ai_usage.SOURCE, interval=interval.total_seconds(), timeout=AI_USAGE_TIMEOUT, run=run)
 
 
-def adb_job() -> Job:
+def discover_adb(window: float, service_type: str = adb.TLS_SERVICE_TYPE) -> list[adb.TlsService]:
+    """The Android devices advertising ``service_type`` on the LAN."""
+    interface = find_lan_interface()
+    return adb.discover_tls(interface, window, service_type) if interface is not None else []
+
+
+def adb_job(server: AdbServer) -> Job:
     """Check netrecon's adb connection to each paired Android device."""
     interval = settings.NETRECON_ADB_INTERVAL
     gap = interval * settings.NETRECON_GAP_INTERVALS
-    server = AdbServer(settings.NETRECON_ADB_HOME)
-
-    def discover(window: float) -> list[adb.TlsService]:
-        interface = find_lan_interface()
-        return adb.discover_tls(interface, window) if interface is not None else []
 
     def run(timeout: float) -> bool:
-        return adb.run(server, timeout=timeout, gap=gap, discover=discover)
+        return adb.run(server, timeout=timeout, gap=gap, discover=discover_adb)
 
     return Job(name=adb.SOURCE, interval=interval.total_seconds(), timeout=ADB_TIMEOUT, run=run)
+
+
+def adb_pair_job(server: AdbServer) -> Job:
+    """Poll for requests from the Android page to find, pair with or connect to a device."""
+    gap = settings.NETRECON_ADB_INTERVAL * settings.NETRECON_GAP_INTERVALS
+
+    def run(timeout: float) -> bool:
+        adb_pair.process_one(server, timeout=timeout, gap=gap, discover=discover_adb)
+        # A device that can't be reached shouldn't hold up the next request.
+        return True
+
+    return Job(
+        name=adb_pair.NAME,
+        interval=REQUEST_POLL_INTERVAL,
+        timeout=ADB_PAIR_TIMEOUT,
+        run=run,
+        jitter=0.0,
+        on_demand=True,
+    )
 
 
 def update_check_job() -> Job:
@@ -835,6 +860,7 @@ def jobs(stop: threading.Event | None = None) -> list[Job]:
     if not settings.NETRECON_LAN_SUBNETS:
         logger.warning("Neither NETRECON_LAN_SUBNET nor NETRECON_LAN_SUBNET6 is set, so there's nothing to discover")
         return []
+    adb_server = AdbServer(settings.NETRECON_ADB_HOME)
     result = [
         neigh_job(),
         arp_scan_job(),
@@ -852,13 +878,14 @@ def jobs(stop: threading.Event | None = None) -> list[Job]:
         fingerbank_job(),
         activitywatch_job(),
         ai_usage_job(),
-        adb_job(),
+        adb_job(adb_server),
         update_check_job(),
     ]
     if stop is not None:
         if settings.NETRECON_PASSIVE_ENABLED:
             result.append(passive_job(stop))
         result.append(nmap_job())
+        result.append(adb_pair_job(adb_server))
     return result
 
 
@@ -891,6 +918,10 @@ def mark_unfinished_runs() -> None:
     )
     if req_count:
         logger.warning("Marked %d unfinished scan requests as failed", req_count)
+    # Pending ones too: their pairing codes are no longer on screen.
+    AdbRequest.objects.filter(status__in=AdbRequest.ACTIVE).update(
+        status=AdbRequest.Status.FAILED, message="collector restarted", code="", finished=now
+    )
 
 
 def record_start() -> None:

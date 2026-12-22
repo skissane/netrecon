@@ -1,0 +1,161 @@
+{% extends "admin/base_site.html" %}
+
+{% load static tz %}
+
+{% comment %}
+  The Android devices netrecon connects to over adb, and the forms for pairing
+  with or connecting to another (inventory/adb_views.py).
+{% endcomment %}
+{% block extrahead %}
+  {{ block.super }}
+  <script src="{% static 'core/vendor/htmx.min.js' %}" defer></script>
+  <script src="{% static 'core/local_times.js' %}" defer></script>
+{% endblock extrahead %}
+{% block extrastyle %}
+  {{ block.super }}
+  <link rel="stylesheet" href="{% static 'inventory/now.css' %}">
+  <link rel="stylesheet" href="{% static 'inventory/adb.css' %}">
+{% endblock extrastyle %}
+{% block breadcrumbs %}
+  <ol class="breadcrumbs">
+    <li><a href="{% url 'admin:index' %}">Home</a></li>
+    <li aria-current="page">Android</li>
+  </ol>
+{% endblock breadcrumbs %}
+{% block content %}
+  <div id="content-main">
+    <div class="now-banner now-banner-{{ heartbeat.status }}" role="status">
+      Collector: {{ heartbeat.detail }}.
+      <a href="{% url 'health' %}">Health</a>
+    </div>
+    {% include "admin/_adb_request.html" %}
+    <section class="module now-group">
+      <h2>Devices ({{ rows|length }})</h2>
+      {% if rows %}
+        <table class="now-table">
+          <thead>
+            <tr>
+              <th scope="col">Device</th>
+              <th scope="col">Connection</th>
+              <th scope="col">Status</th>
+              <th scope="col">Last connected</th>
+              {% if can_delete %}<th scope="col">Action</th>{% endif %}
+            </tr>
+          </thead>
+          <tbody>
+            {% for row in rows %}
+              <tr>
+                <td>
+                  <a href="{% url 'device_detail' row.target.device_id %}">{{ row.target.device }}</a>
+                  {% if row.target.serial %}<div class="now-meta now-mono">{{ row.target.serial }}</div>{% endif %}
+                </td>
+                <td>
+                  <a href="{% url 'admin:inventory_adbtarget_change' row.target.pk %}">{{ row.target.get_transport_display }}</a>
+                </td>
+                <td>
+                  {% if not row.target.enabled %}
+                    <span class="cast-badge cast-badge-quiet">Disabled</span>
+                  {% elif not row.target.last_attempt_at %}
+                    <span class="cast-badge cast-badge-quiet">Not checked yet</span>
+                  {% elif row.target.last_error %}
+                    <span class="cast-badge cast-badge-unreachable">Not connected</span>
+                    <div class="now-meta">{{ row.target.last_error }}</div>
+                  {% else %}
+                    <span class="cast-badge cast-badge-active">Connected</span>
+                  {% endif %}
+                </td>
+                <td>
+                  {% if row.target.last_success_at %}
+                    <time data-lt-local
+                          datetime="{{ row.last_success_iso }}">{{ row.target.last_success_at|utc|date:"Y-m-d H:i" }} UTC</time>
+                  {% else %}
+                    —
+                  {% endif %}
+                </td>
+                {% if can_delete %}
+                  <td>
+                    <form method="post"
+                          action="{% url 'adb_remove' row.target.pk %}"
+                          class="events-inline-form">
+                      {% csrf_token %}
+                      <button type="submit" class="button">Remove</button>
+                    </form>
+                  </td>
+                {% endif %}
+              </tr>
+            {% endfor %}
+          </tbody>
+        </table>
+        <p class="adb-note now-meta">
+          Remove doesn't revoke netrecon's key. On the device: Developer options &gt; Revoke USB debugging authorizations, or Wireless debugging &gt; Paired devices &gt; Forget.
+        </p>
+      {% else %}
+        <p class="adb-note">No devices.</p>
+      {% endif %}
+    </section>
+    {% if can_add %}
+      <section class="module now-group">
+        <h2>Pair (wireless debugging, Android 11+)</h2>
+        <p class="adb-note">
+          On the device: Developer options &gt; Wireless debugging &gt; Pair device with pairing code. Leave the code on screen.
+        </p>
+        <form method="post"
+              action="{% url 'adb_request' %}"
+              class="adb-form adb-note">
+          {% csrf_token %}
+          <input type="hidden" name="kind" value="find">
+          <button type="submit" class="button">Find devices</button>
+        </form>
+        <form method="post"
+              action="{% url 'adb_request' %}"
+              class="adb-form adb-note">
+          {% csrf_token %}
+          <input type="hidden" name="kind" value="pair">
+          <label for="id_endpoint">IP address and port:</label>
+          <input id="id_endpoint"
+                 type="text"
+                 name="endpoint"
+                 autocomplete="off"
+                 size="22"
+                 required>
+          <label for="id_code">Pairing code:</label>
+          <input id="id_code"
+                 type="text"
+                 name="code"
+                 inputmode="numeric"
+                 autocomplete="off"
+                 size="8"
+                 required>
+          <button type="submit" class="button">Pair</button>
+        </form>
+      </section>
+      <section class="module now-group">
+        <h2>Connect (network debugging, port 5555)</h2>
+        <p class="adb-note">
+          On the device: turn on network debugging in Developer options, then tick "Always allow" and accept the prompt.
+          {% if fingerprint %}
+            Key fingerprint: <code>{{ fingerprint }}</code>
+          {% endif %}
+        </p>
+        <form method="post"
+              action="{% url 'adb_request' %}"
+              class="adb-form adb-note">
+          {% csrf_token %}
+          <input type="hidden" name="kind" value="connect">
+          <label for="id_address">IP address:</label>
+          <input id="id_address"
+                 type="text"
+                 name="address"
+                 list="adb-online"
+                 autocomplete="off"
+                 size="22"
+                 required>
+          <datalist id="adb-online">
+            {% for row in online %}<option value="{{ row.address }}">{{ row.name }}</option>{% endfor %}
+          </datalist>
+          <button type="submit" class="button">Connect</button>
+        </form>
+      </section>
+    {% endif %}
+  </div>
+{% endblock content %}
