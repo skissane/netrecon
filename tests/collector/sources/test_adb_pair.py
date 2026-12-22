@@ -212,7 +212,7 @@ def test_pair_without_a_code(interface: Interface) -> None:
 # --- Connecting --------------------------------------------------------------
 
 
-def test_connect_after_the_prompt(interface: Interface) -> None:
+def test_connect_after_the_prompt(interface: Interface, monkeypatch: pytest.MonkeyPatch) -> None:
     server = PairingAdb({TCP: SHELL}, prompts=3)
     messages = []
     run = server.run
@@ -221,7 +221,7 @@ def test_connect_after_the_prompt(interface: Interface) -> None:
         messages.append(AdbRequest.objects.get().message)
         return run(*args, timeout=timeout)
 
-    server.run = recording_run  # type: ignore[method-assign]
+    monkeypatch.setattr(server, "run", recording_run)
     request = connect(server)
     assert (request.status, request.message) == ("ok", "connected")
     # Asked once, however long it takes.
