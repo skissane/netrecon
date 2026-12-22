@@ -472,6 +472,14 @@ preamble = """
 Fix findings when the change improves the code and leave the others visible.
 """
 
+# Only for rules whose findings here are repeatedly false positives.
+[tool.exolot.rules]
+# Return and argument types: strict mypy checks these. Both rules take `dataclasses.replace(section, ...)` to
+# return typeshed's `DataclassInstance` rather than the type of `section`, so they report returning the result
+# from a function declared `-> TargetSection`, or passing it to one that takes a `TargetSection`.
+"python:S5886" = { level = "off" }
+"python:S5655" = { level = "off" }
+
 [tool.repoutils.added-strings]
 include = ["*.py"]
 exclude = ["migrations/*", "*/migrations/*"]
