@@ -147,7 +147,7 @@ def _write_adb_key(private: Path) -> None:
     """Files where netrecon's adb key goes; nothing here connects with it."""
     private.parent.mkdir(parents=True)
     private.touch(sshkey.PRIVATE_MODE)
-    sshkey.public_key_path(private).touch()
+    sshkey.public_key_path(private).write_text("made-up netrecon@netrecon\n")
 
 
 @pytest.fixture
