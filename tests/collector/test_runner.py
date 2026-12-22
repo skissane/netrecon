@@ -6,6 +6,7 @@ import os
 import signal
 import socket
 import threading
+from collections.abc import Sequence
 from datetime import timedelta
 from io import StringIO
 from pathlib import Path
@@ -17,9 +18,11 @@ from django.utils import timezone
 from pytest_django.fixtures import Settings
 
 from netrecon.collector import events, ingest, lan, runner, sshkey
+from netrecon.collector.adb_server import AdbServer
 from netrecon.collector.scheduler import Job, JobSnapshot, Scheduler
 from netrecon.collector.sources import (
     activitywatch,
+    adb,
     ai_usage,
     arp_scan,
     cast,
@@ -117,6 +120,7 @@ def test_run_schedules_the_jobs(monkeypatch: pytest.MonkeyPatch, settings: Setti
         "fingerbank",
         "activitywatch",
         "ai_usage",
+        "adb",
         "update_check",
         "passive",
         "nmap",
@@ -1808,6 +1812,30 @@ def test_ai_usage_job_host_address(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(runner, "find_lan_interface", lambda: None)
     with pytest.raises(activitywatch.PullError, match="^this machine: no LAN interface$"):
         host_address()
+
+
+def test_adb_job(monkeypatch: pytest.MonkeyPatch, settings: Settings, tmp_path: Path) -> None:
+    settings.NETRECON_ADB_INTERVAL = timedelta(seconds=90)
+    settings.NETRECON_GAP_INTERVALS = 3
+    settings.NETRECON_ADB_HOME = tmp_path / "adb"
+    service = adb.TlsService(serial="EXAMPLE0001", addresses=(), port=40001)
+    found: list[Sequence[adb.TlsService]] = []
+
+    def fake_run(server: adb.Adb, *, timeout: float, gap: timedelta, discover: adb.Discover) -> bool:
+        assert isinstance(server, AdbServer)
+        assert (server.home, timeout, gap) == (tmp_path / "adb", 20, timedelta(seconds=270))
+        found.append(discover(3.0))
+        return True
+
+    monkeypatch.setattr(adb, "run", fake_run)
+    monkeypatch.setattr(adb, "discover_tls", lambda interface, window: [service])
+    job = runner.adb_job()
+    assert (job.name, job.interval, job.timeout) == ("adb", 90, runner.ADB_TIMEOUT)
+    monkeypatch.setattr(runner, "find_lan_interface", lambda: LAN)
+    assert job.run(20)
+    monkeypatch.setattr(runner, "find_lan_interface", lambda: None)
+    assert job.run(20)
+    assert found == [[service], []]
 
 
 @pytest.mark.django_db

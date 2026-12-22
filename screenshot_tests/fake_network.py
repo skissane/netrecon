@@ -14,6 +14,7 @@ from django.conf import settings
 from netrecon.collector import health
 from netrecon.inventory.models import (
     Activity,
+    AdbTarget,
     CastStatus,
     CollectorHeartbeat,
     Device,
@@ -32,6 +33,8 @@ from tests.inventory.factories import (
 )
 
 HOST_MAC = "00:00:5e:00:53:01"
+TV_MAC = "00:00:5e:00:53:10"
+BEDROOM_TV_MAC = "00:00:5e:00:53:11"
 HOST_IPS = ("192.0.2.10", "2001:db8:1::10")
 
 
@@ -83,7 +86,7 @@ DEVICES: tuple[FakeDevice, ...] = (
         "Living room TV",
         "Living room",
         "TV",
-        "00:00:5e:00:53:10",
+        TV_MAC,
         "Google, Inc.",
         "192.0.2.21",
         ("2001:db8:1::21",),
@@ -93,7 +96,7 @@ DEVICES: tuple[FakeDevice, ...] = (
         "Bedroom TV",
         "Alex",
         "TV",
-        "00:00:5e:00:53:11",
+        BEDROOM_TV_MAC,
         "Google, Inc.",
         "192.0.2.22",
         (),
@@ -327,8 +330,29 @@ _RUNS: dict[str, tuple[int, timedelta, str]] = {
     "tuya": (0, timedelta(seconds=30), "timed out after 30s"),
     "cast": (3, timedelta(seconds=1.9), ""),
     "ai_usage": (3, timedelta(seconds=21.5), ""),
+    "adb": (1, timedelta(seconds=0.4), ""),
     "passive": (88, timedelta(minutes=4, seconds=59), ""),
 }
+
+
+def create_adb(network: FakeNetwork, now: datetime) -> None:
+    """The living room TV answering over adb, and the bedroom TV switched off."""
+    AdbTarget.objects.create(
+        device=network.devices[TV_MAC],
+        transport=AdbTarget.Transport.TCP,
+        serial="EXAMPLE0001",
+        last_attempt_at=now - timedelta(seconds=25),
+        last_success_at=now - timedelta(seconds=25),
+    )
+    AdbTarget.objects.create(
+        device=network.devices[BEDROOM_TV_MAC],
+        transport=AdbTarget.Transport.TLS,
+        serial="EXAMPLE0002",
+        last_attempt_at=now - timedelta(seconds=25),
+        last_success_at=now - timedelta(hours=9),
+        last_error="wireless debugging not advertised",
+        consecutive_failures=540,
+    )
 
 
 def create_schedules(now: datetime) -> None:
@@ -387,8 +411,8 @@ def _cast_activity(
 
 def create_cast(network: FakeNetwork, now: datetime) -> None:
     """The living room TV playing a show, the bedroom TV on its screensaver, and the speaker gone."""
-    tv = network.interfaces["00:00:5e:00:53:10"]
-    bedroom = network.interfaces["00:00:5e:00:53:11"]
+    tv = network.interfaces[TV_MAC]
+    bedroom = network.interfaces[BEDROOM_TV_MAC]
     speaker = network.interfaces["00:00:5e:00:53:12"]
     polled = now - timedelta(seconds=14)
     CastStatus.objects.create(

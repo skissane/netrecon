@@ -1,0 +1,7 @@
+1767225600
+[ro.build.version.release]: [14]
+[ro.product.manufacturer]: [Example]
+[ro.product.model]: [Example TV [4K]]
+[ro.serialno]: [EXAMPLE-0001]
+[persist.sys.multi]: [one
+two]

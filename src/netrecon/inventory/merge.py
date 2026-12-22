@@ -23,6 +23,7 @@ from netrecon.inventory.activity_rules import apply_owner_rules
 from netrecon.inventory.models import (
     Activity,
     ActivityWatchTarget,
+    AdbTarget,
     AiUsageSample,
     AiUsageTarget,
     Device,
@@ -138,6 +139,16 @@ def _move_ai_usage_targets(source_ids: Sequence[int], target: Device) -> None:
             ai_target.delete()
 
 
+def _move_adb_target(source_ids: Sequence[int], target: Device) -> None:
+    """Move the first adb target to ``target`` unless it has one; any others go with their devices."""
+    if AdbTarget.objects.filter(device=target).exists():
+        return
+    adb_target = AdbTarget.objects.filter(device_id__in=source_ids).order_by("pk").first()
+    if adb_target is not None:
+        adb_target.device = target
+        adb_target.save(update_fields=["device"])
+
+
 def merge_devices(
     target: Device,
     sources: Sequence[Device],
@@ -181,6 +192,7 @@ def merge_devices(
         ScanRequest.objects.filter(device_id__in=source_ids).update(device=target_obj)
         moved_aw_targets = ActivityWatchTarget.objects.filter(device_id__in=source_ids).update(device=target_obj)
         _move_ai_usage_targets(source_ids, target_obj)
+        _move_adb_target(source_ids, target_obj)
         if moved_activities or moved_aw_targets:
             apply_owner_rules(device_ids=[target_obj.pk], now=when)
 

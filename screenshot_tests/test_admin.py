@@ -25,7 +25,7 @@ from playwright.sync_api import Page, sync_playwright
 from pytest_django.fixtures import Settings
 from pytest_django.live_server_helper import LiveServer
 
-from netrecon.collector import health, sshkey
+from netrecon.collector import adb_server, health, sshkey
 from netrecon.collector.sources import fingerbank
 from netrecon.core import cf_access, upgrade
 from netrecon.core import views as core_views
@@ -79,6 +79,7 @@ def host(settings: Settings, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) ->
     settings.NETRECON_OUI_FILE = oui_file
     settings.NETRECON_SSH_CLIENT_KEY_FILE = data / "ssh_client_key"
     settings.NETRECON_FINGERBANK_API_KEY_FILE = data / "fingerbank_api_key"
+    settings.NETRECON_ADB_HOME = data / "adb"
     settings.NETRECON_HOST_MACS = frozenset({fake_network.HOST_MAC})
     settings.NETRECON_HOST_IPS = frozenset(ipaddress.ip_address(ip) for ip in fake_network.HOST_IPS)
     settings.NETRECON_LAN_SUBNET = ipaddress.ip_network("192.0.2.0/24")
@@ -96,6 +97,7 @@ def host(settings: Settings, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) ->
     settings.NETRECON_CF_ACCESS_AUD = "0f3c" * 16
     settings.TIME_ZONE = "Australia/Sydney"
     _write_ssh_key(settings.NETRECON_SSH_CLIENT_KEY_FILE)
+    _write_adb_key(adb_server.key_path(settings.NETRECON_ADB_HOME))
     fingerbank.write_api_key(settings.NETRECON_FINGERBANK_API_KEY_FILE, "screenshots-fake-key-7d2e")
 
     # No request to Cloudflare: the team's JWKS has its usual two keys.
@@ -141,6 +143,13 @@ def _write_ssh_key(private: Path) -> None:
     sshkey.public_key_path(private).write_text(sshkey.public_line(sshkey.load_private_key(private)) + "\n")
 
 
+def _write_adb_key(private: Path) -> None:
+    """Files where netrecon's adb key goes; nothing here connects with it."""
+    private.parent.mkdir(parents=True)
+    private.touch(sshkey.PRIVATE_MODE)
+    sshkey.public_key_path(private).write_text("made-up netrecon@netrecon\n")
+
+
 @pytest.fixture
 def admin(transactional_db: None) -> User:
     user = get_user_model().objects.create_superuser(DEFAULT_USERNAME, "alex@example.com", PASSWORD)
@@ -160,6 +169,7 @@ def network(admin: User, host: Path, commit: str, now: datetime) -> fake_network
     fake_network.create_events(network, now)
     fake_network.create_cast(network, now)
     fake_ai_usage.create_ai_usage(network.devices, now)
+    fake_network.create_adb(network, now)
     fake_network.create_schedules(now)
     _create_upgrade_state(host, commit, now)
     FingerbankState.objects.create(

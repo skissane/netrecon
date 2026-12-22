@@ -1,0 +1,6 @@
+List of devices attached
+192.0.2.30:5555        device product:example model:Example_TV device:example transport_id:1
+192.0.2.31:40001       offline transport_id:3
+192.0.2.32:5555        unauthorized transport_id:4
+[2001:db8:0:1::30]:5555 device product:example model:Example_TV device:example transport_id:5
+emulator-5554          device product:sdk model:sdk device:sdk transport_id:6

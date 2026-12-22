@@ -20,9 +20,11 @@ from django.conf import settings
 from django.utils import timezone
 
 from netrecon.collector import events, ingest, lan, sshkey
+from netrecon.collector.adb_server import AdbServer
 from netrecon.collector.scheduler import MAX_SLEEP, Job, JobSnapshot, Scheduler
 from netrecon.collector.sources import (
     activitywatch,
+    adb,
     ai_usage,
     arp_scan,
     cast,
@@ -103,6 +105,9 @@ AW_TIMEOUT = 120.0
 # How long polling every AI usage target over SSH may take (a Claude Code poll
 # starts mitmdump and three CLI commands; the first one also downloads mitmproxy).
 AI_USAGE_TIMEOUT = 300.0
+
+# How long checking every adb connection may take.
+ADB_TIMEOUT = 45.0
 
 # How long checking GitHub and GHCR for a newer version may take.
 UPDATE_CHECK_TIMEOUT = 30.0
@@ -594,6 +599,22 @@ def ai_usage_job() -> Job:
     return Job(name=ai_usage.SOURCE, interval=interval.total_seconds(), timeout=AI_USAGE_TIMEOUT, run=run)
 
 
+def adb_job() -> Job:
+    """Check netrecon's adb connection to each paired Android device."""
+    interval = settings.NETRECON_ADB_INTERVAL
+    gap = interval * settings.NETRECON_GAP_INTERVALS
+    server = AdbServer(settings.NETRECON_ADB_HOME)
+
+    def discover(window: float) -> list[adb.TlsService]:
+        interface = find_lan_interface()
+        return adb.discover_tls(interface, window) if interface is not None else []
+
+    def run(timeout: float) -> bool:
+        return adb.run(server, timeout=timeout, gap=gap, discover=discover)
+
+    return Job(name=adb.SOURCE, interval=interval.total_seconds(), timeout=ADB_TIMEOUT, run=run)
+
+
 def update_check_job() -> Job:
     """Check GitHub and GHCR for a newer published image."""
     interval = settings.NETRECON_UPDATE_CHECK_INTERVAL
@@ -831,6 +852,7 @@ def jobs(stop: threading.Event | None = None) -> list[Job]:
         fingerbank_job(),
         activitywatch_job(),
         ai_usage_job(),
+        adb_job(),
         update_check_job(),
     ]
     if stop is not None:

@@ -261,11 +261,15 @@ NETRECON_CAST_INTERVAL = timedelta(seconds=_env_positive_int("NETRECON_CAST_INTE
 NETRECON_FINGERBANK_INTERVAL = timedelta(seconds=_env_positive_int("NETRECON_FINGERBANK_INTERVAL_SECONDS", 900))
 NETRECON_AW_INTERVAL = timedelta(seconds=_env_positive_int("NETRECON_AW_INTERVAL_SECONDS", 300))
 NETRECON_AI_USAGE_INTERVAL = timedelta(seconds=_env_positive_int("NETRECON_AI_USAGE_INTERVAL_SECONDS", 900))
+NETRECON_ADB_INTERVAL = timedelta(seconds=_env_positive_int("NETRECON_ADB_INTERVAL_SECONDS", 60))
 NETRECON_UPDATE_CHECK_INTERVAL = timedelta(seconds=_env_positive_int("NETRECON_UPDATE_CHECK_INTERVAL_SECONDS", 3600))
 
 # netrecon's SSH client key (created by the collector; the public key is beside
 # it with ".pub" added), for pulling ActivityWatch data from desktops.
 NETRECON_SSH_CLIENT_KEY_FILE = _env_path("NETRECON_SSH_CLIENT_KEY_FILE") or NETRECON_DATA_DIR / "ssh_client_key"
+
+# The adb server's HOME, which holds netrecon's own adb key (see collector/adb_server.py).
+NETRECON_ADB_HOME = NETRECON_DATA_DIR / "adb"
 
 # On-demand nmap scans: how often the collector polls for pending ScanRequest rows
 # and how long a single nmap scan may take.

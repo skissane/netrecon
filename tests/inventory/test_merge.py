@@ -9,6 +9,7 @@ from netrecon.inventory.merge import can_split, merge_devices, order_devices_for
 from netrecon.inventory.models import (
     Activity,
     ActivityWatchTarget,
+    AdbTarget,
     AiUsageSample,
     AiUsageTarget,
     Device,
@@ -578,3 +579,22 @@ def test_merge_folds_duplicate_ai_usage_targets() -> None:
     survivor = AiUsageTarget.objects.get(os_user="bob")
     assert survivor.pk in (second.pk, third.pk)
     assert AiUsageSample.objects.filter(target=survivor).count() == 1
+
+
+@pytest.mark.django_db
+def test_merge_moves_adb_target() -> None:
+    target = make_interface("02:00:5e:00:00:01").device
+    first = make_interface("02:00:5e:00:00:02").device
+    second = make_interface("02:00:5e:00:00:03").device
+    moved = AdbTarget.objects.create(device=first, transport=AdbTarget.Transport.TCP)
+    AdbTarget.objects.create(device=second, transport=AdbTarget.Transport.TLS)
+    merge_devices(target, [first, second])
+    assert AdbTarget.objects.get().pk == moved.pk
+    moved.refresh_from_db()
+    assert moved.device_id == target.pk
+
+    # One that's already there is kept.
+    other = make_interface("02:00:5e:00:00:04").device
+    AdbTarget.objects.create(device=other, transport=AdbTarget.Transport.TLS)
+    merge_devices(target, [other])
+    assert AdbTarget.objects.get().pk == moved.pk

@@ -125,6 +125,25 @@ Run the setup command again on existing machines to install the updated script b
 
 `python3 install/ai_usage_setup.py --check` checks that machine's side, running each tool once, and the **Health** page shows each target's last poll and when its login expires.
 
+## Android devices (adb)
+
+netrecon can keep an adb connection to Android devices such as TVs, and checks each one every minute.
+For now that records only the model, Android version and serial number.
+netrecon has its own adb key and server and doesn't use the host's.
+The key gives netrecon a full adb `shell` on the device, so revoke it there ("Revoke USB debugging authorizations") when you no longer want that.
+
+To add a device with network debugging on port 5555:
+
+1. Turn on network debugging in the device's Developer options.
+2. Add an **adb target** in the admin with the device and the port 5555 transport.
+3. Within a minute the device asks "Allow USB debugging?"; tick "Always allow" and accept.
+   To be asked again after dismissing it, turn the target's **Enabled** off for a minute.
+
+Wireless debugging (Android 11 or later) needs pairing first, which has no page yet ([#198](https://github.com/skissane/netrecon/issues/198)).
+Android 14 and later turn wireless debugging off at each reboot; switch it back on in Developer options and netrecon reconnects without pairing again.
+
+The **Health** page shows a warning for a device that has stopped answering, which is normal for a TV that's off.
+
 ## School terms
 
 In Django admin, open **School terms** and select **Import school terms**.

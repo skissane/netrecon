@@ -67,6 +67,7 @@ from netrecon.inventory.models import (
     SUGGESTED_CATEGORIES,
     Activity,
     ActivityWatchTarget,
+    AdbTarget,
     AddressSighting,
     AiUsageLimit,
     AiUsageLimitPreference,
@@ -1259,6 +1260,25 @@ class AiUsageTargetAdmin(admin.ModelAdmin[AiUsageTarget]):
     list_select_related = ("device",)
     autocomplete_fields = ("device",)
     readonly_fields = ("last_attempt_at", "last_success_at", "last_error")
+
+
+@admin.register(AdbTarget)
+class AdbTargetAdmin(admin.ModelAdmin[AdbTarget]):
+    fields = (
+        "device",
+        "transport",
+        "serial",
+        "enabled",
+        "last_attempt_at",
+        "last_success_at",
+        "last_error",
+        "consecutive_failures",
+    )
+    list_display = ("device", "transport", "serial", "enabled", "last_success_at", "last_error")
+    list_filter = ("transport", "enabled")
+    list_select_related = ("device",)
+    autocomplete_fields = ("device",)
+    readonly_fields = ("last_attempt_at", "last_success_at", "last_error", "consecutive_failures")
 
 
 class AiUsageLimitInline(admin.TabularInline[AiUsageLimit, AiUsageSample]):

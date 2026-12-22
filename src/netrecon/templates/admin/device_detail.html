@@ -97,6 +97,31 @@
             <time data-lt-local datetime="{{ last_seen_iso }}">{{ device.last_seen|utc|date:"Y-m-d H:i" }} UTC</time>
           </dd>
         </div>
+        {% if adb_target %}
+          <div>
+            <dt>adb</dt>
+            <dd>
+              <a href="{% url 'admin:inventory_adbtarget_change' adb_target.pk %}">
+                {% if not adb_target.enabled %}
+                  Disabled
+                {% elif not adb_target.last_attempt_at %}
+                  Not checked yet
+                {% elif adb_target.last_error %}
+                  {{ adb_target.last_error }}
+                {% else %}
+                  Connected
+                {% endif %}
+              </a>
+              {% if adb_target.last_success_at %}
+                <div class="dd-quiet">
+                  Last OK
+                  <time data-lt-local
+                        datetime="{{ adb_last_success_iso }}">{{ adb_target.last_success_at|utc|date:"Y-m-d H:i" }} UTC</time>
+                </div>
+              {% endif %}
+            </dd>
+          </div>
+        {% endif %}
       </dl>
       {% if device.notes %}<p class="dd-notes">{{ device.notes }}</p>{% endif %}
     </section>

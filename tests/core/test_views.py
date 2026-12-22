@@ -44,6 +44,7 @@ def test_settings_rows(settings: Settings) -> None:
     settings.NETRECON_FINGERBANK_INTERVAL = timedelta(seconds=900)
     settings.NETRECON_AW_INTERVAL = timedelta(seconds=300)
     settings.NETRECON_AI_USAGE_INTERVAL = timedelta(seconds=900)
+    settings.NETRECON_ADB_INTERVAL = timedelta(seconds=60)
     settings.NETRECON_UPDATE_CHECK_INTERVAL = timedelta(seconds=3600)
     settings.NETRECON_SSH_CLIENT_KEY_FILE = Path("/data/ssh_client_key")
     settings.NETRECON_LAN_IP_RANGE = ip_network("192.0.2.250/32")
@@ -87,6 +88,7 @@ def test_settings_rows(settings: Settings) -> None:
     assert rows["NETRECON_FINGERBANK_INTERVAL_SECONDS"] == "900"
     assert rows["NETRECON_AW_INTERVAL_SECONDS"] == "300"
     assert rows["NETRECON_AI_USAGE_INTERVAL_SECONDS"] == "900"
+    assert rows["NETRECON_ADB_INTERVAL_SECONDS"] == "60"
     assert rows["NETRECON_UPDATE_CHECK_INTERVAL_SECONDS"] == "3600"
     assert rows["NETRECON_SSH_CLIENT_KEY_FILE"] == "/data/ssh_client_key"
     assert rows["NETRECON_LAN_IP_RANGE"] == "192.0.2.250/32"

@@ -26,6 +26,8 @@
     <p>
       {% if overall == "ok" %}
         All checks passed.
+      {% elif overall == "warning" %}
+        No checks failed, but some have warnings.
       {% elif overall == "pending" %}
         Some checks are pending: the collector has just started.
       {% else %}
@@ -173,6 +175,9 @@
               {% if check.status == "ok" %}
                 <img src="{% static 'admin/img/icon-yes.svg' %}" alt="">
                 OK
+              {% elif check.status == "warning" %}
+                <img src="{% static 'admin/img/icon-alert.svg' %}" alt="">
+                Warning
               {% elif check.status == "pending" %}
                 <img src="{% static 'admin/img/icon-unknown.svg' %}" alt="">
                 Pending

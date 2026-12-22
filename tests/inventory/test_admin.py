@@ -22,6 +22,7 @@ from netrecon.inventory.admin import ActivityAdmin, DatalistTextInput
 from netrecon.inventory.models import (
     Activity,
     ActivityWatchTarget,
+    AdbTarget,
     CollectorHeartbeat,
     Device,
     Event,
@@ -603,6 +604,19 @@ def test_activitywatch_target_admin(admin_client: Client) -> None:
     assert "Last success at" in page
     listing = admin_client.get(reverse("admin:inventory_activitywatchtarget_changelist")).content.decode()
     assert "alice" in listing
+
+
+def test_adb_target_admin(admin_client: Client) -> None:
+    device = make_interface().device
+    response = admin_client.post(
+        reverse("admin:inventory_adbtarget_add"), {"device": device.pk, "transport": "tcp", "enabled": "on"}
+    )
+    assert response.status_code == 302
+    target = AdbTarget.objects.get()
+    assert (target.device, target.transport, target.serial) == (device, "tcp", "")
+    page = admin_client.get(reverse("admin:inventory_adbtarget_change", args=[target.pk])).content.decode()
+    assert "Consecutive failures" in page
+    assert admin_client.get(reverse("admin:inventory_adbtarget_changelist")).status_code == 200
 
 
 def test_activity_admin_shows_state_and_links(admin_client: Client) -> None:

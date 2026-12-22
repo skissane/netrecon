@@ -185,6 +185,13 @@ def test_check_passes() -> None:
     ]
 
 
+def test_check_passes_with_warnings() -> None:
+    app = json.dumps([{"name": "adb TV", "status": "warning", "detail": "Off"}])
+    status, stdout, stderr = run_check(CheckSystem(app=[app]))
+    assert status == 0, stderr
+    assert stdout.splitlines()[-2:] == ["WARNING  adb TV: Off", "6 of 7 checks passed, 1 with warnings"]
+
+
 def test_check_waits_for_pending_checks() -> None:
     starting = [container("migrate", "running"), container("web", health="starting"), container("collector")]
     system = CheckSystem(containers=[starting, HEALTHY], app=[APP_PENDING, APP_PENDING, APP_OK])
