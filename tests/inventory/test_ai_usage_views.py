@@ -22,7 +22,14 @@ from netrecon.inventory.ai_usage_views import (
     detect_resets,
     infer_window_duration,
 )
-from netrecon.inventory.models import AiUsageTarget, CollectorHeartbeat, Device, ScanRequest, SourceSchedule
+from netrecon.inventory.models import (
+    AiUsageLimitPreference,
+    AiUsageTarget,
+    CollectorHeartbeat,
+    Device,
+    ScanRequest,
+    SourceSchedule,
+)
 from tests.inventory.factories import T0, make_ai_usage_sample, make_ai_usage_target, make_interface
 
 pytestmark = pytest.mark.django_db
@@ -404,8 +411,8 @@ def test_ai_usage_page_full_rendering_claude_and_agy(
     make_ai_usage_target(ignored_dev, os_user="charlie", tool=AiUsageTarget.Tool.CLAUDE)
 
     # Session + user (2) + heartbeat + targets + ignored count
-    # + latest samples + latest limits + history + history limits = 9.
-    with django_assert_num_queries(11):
+    # + latest samples + latest limits + history + history limits + hidden limits.
+    with django_assert_num_queries(12):
         response = admin_client.get("/admin/ai-usage/?limits=all")
 
     assert response.status_code == 200
@@ -770,3 +777,108 @@ def test_limit_period_filter_without_weekly_limits_shows_all(admin_client: Clien
     assert response.context["limits_key"] == "all"
     assert _limit_keys(response.context["sections"], target) == (["gemini-5h"], ["gemini-5h"])
     assert [link.key for link in response.context["limits_links"]] == ["5h", "all"]
+
+
+def _agy_target(device: Device, os_user: str) -> AiUsageTarget:
+    now = timezone.now()
+    target = make_ai_usage_target(device, os_user=os_user, tool=AiUsageTarget.Tool.AGY, last_success_at=now)
+    make_ai_usage_sample(
+        target,
+        taken_at=now - timedelta(hours=1),
+        limits=[
+            ("gemini-weekly", "Gemini Models", "Weekly Limit Remaining", 0.3, now + timedelta(days=3)),
+            ("3p-5h", "Claude and GPT models", "Five Hour Limit Remaining", 0.1, now + timedelta(hours=3)),
+            ("3p-weekly", "Claude and GPT models", "Weekly Limit Remaining", 0.2, now + timedelta(days=3)),
+        ],
+    )
+    return target
+
+
+def test_hide_and_unhide_limit(admin_client: Client) -> None:
+    dev = Device.objects.create(friendly_name="Desktop", first_seen=T0, last_seen=T0)
+    alice = _agy_target(dev, "alice")
+    bob = _agy_target(dev, "bob")
+    both = (["3p-weekly", "gemini-weekly"], ["3p-weekly", "gemini-weekly"])
+
+    # Nothing is hidden until someone hides it.
+    response = admin_client.get("/admin/ai-usage/")
+    assert _limit_keys(response.context["sections"], alice) == both
+    assert "Show hidden" not in response.content.decode()
+
+    url = reverse("ai_usage_limit_hidden")
+    here = f"/admin/ai-usage/#target-{alice.pk}"
+    form = {"tool": "agy", "key": "3p-weekly", "hidden": "1", "next": here}
+    assert f'value="{here}"' in response.content.decode()
+    response = admin_client.post(url, form)
+    assert response.status_code == 302
+    assert response["Location"] == here
+
+    # Hidden for every login of the tool, in the overview and the cards.
+    response = admin_client.get("/admin/ai-usage/")
+    for target in (alice, bob):
+        assert _limit_keys(response.context["sections"], target) == (["gemini-weekly"], ["gemini-weekly"])
+    assert response.context["hidden_limit_count"] == 2
+    content = response.content.decode()
+    assert 'href="/admin/ai-usage/?hidden=1"' in content
+    assert "Unhide" not in content
+
+    # The hidden count covers the period shown.
+    response = admin_client.get("/admin/ai-usage/?limits=5h")
+    assert _limit_keys(response.context["sections"], alice) == (["3p-5h"], ["3p-5h"])
+    assert response.context["hidden_limit_count"] == 0
+
+    response = admin_client.get("/admin/ai-usage/?hidden=1")
+    assert _limit_keys(response.context["sections"], alice) == both
+    content = response.content.decode()
+    assert "aiu-card aiu-limit-hidden" in content
+    assert "Don't show" in content
+    assert "Unhide" in content
+    # The other links keep showing hidden limits.
+    assert [link.url for link in response.context["limits_links"]][1] == "/admin/ai-usage/?limits=5h&hidden=1"
+    assert [link.url for link in response.context["range_links"]][0] == "/admin/ai-usage/?range=24h&hidden=1"
+
+    admin_client.post(url, {**form, "hidden": "0"})
+    assert AiUsageLimitPreference.objects.get().hidden is False
+    response = admin_client.get("/admin/ai-usage/")
+    assert _limit_keys(response.context["sections"], alice) == both
+
+
+def test_hiding_every_weekly_limit_keeps_the_period(admin_client: Client) -> None:
+    dev = Device.objects.create(friendly_name="Desktop", first_seen=T0, last_seen=T0)
+    target = _agy_target(dev, "alice")
+    for key in ("gemini-weekly", "3p-weekly"):
+        AiUsageLimitPreference.objects.create(tool="agy", key=key, hidden=True)
+    # Another tool's limit with the same key isn't affected.
+    AiUsageLimitPreference.objects.create(tool="claude", key="3p-5h", hidden=True)
+
+    response = admin_client.get("/admin/ai-usage/")
+    assert response.context["limits_key"] == "7d"
+    assert _limit_keys(response.context["sections"], target) == ([], [])
+    content = response.content.decode()
+    assert "2 hidden" in content
+    assert "No limits for this period" not in content
+    assert "No samples yet" not in content
+
+    response = admin_client.get("/admin/ai-usage/?limits=5h")
+    assert _limit_keys(response.context["sections"], target) == (["3p-5h"], ["3p-5h"])
+
+
+def test_set_limit_hidden_rejects_unknown_limit_and_get(admin_client: Client, client: Client) -> None:
+    dev = Device.objects.create(friendly_name="Desktop", first_seen=T0, last_seen=T0)
+    _agy_target(dev, "alice")
+    url = reverse("ai_usage_limit_hidden")
+    form = {"tool": "claude", "key": "3p-weekly", "hidden": "1", "next": "https://evil.example/"}
+
+    response = admin_client.post(url, form, follow=True)
+    assert response.redirect_chain == [("/admin/ai-usage/", 302)]
+    assert "unknown limit: claude 3p-weekly" in response.content.decode().lower()
+    assert admin_client.get(url).status_code == 405
+    assert client.post(url, {**form, "tool": "agy"}).status_code == 302
+    assert not AiUsageLimitPreference.objects.exists()
+
+
+def test_limit_preference_admin(admin_client: Client) -> None:
+    AiUsageLimitPreference.objects.create(tool="agy", key="3p-weekly", hidden=True)
+    content = admin_client.get(reverse("admin:inventory_aiusagelimitpreference_changelist")).content.decode()
+    assert "3p-weekly" in content
+    assert "Antigravity" in content

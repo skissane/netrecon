@@ -69,6 +69,7 @@ from netrecon.inventory.models import (
     ActivityWatchTarget,
     AddressSighting,
     AiUsageLimit,
+    AiUsageLimitPreference,
     AiUsageSample,
     AiUsageTarget,
     CastStatus,
@@ -1274,6 +1275,12 @@ class AiUsageLimitInline(admin.TabularInline[AiUsageLimit, AiUsageSample]):
     @admin.display(description="used")
     def used_percent(self, limit: AiUsageLimit) -> str:
         return f"{limit.used_fraction:.1%}"
+
+
+@admin.register(AiUsageLimitPreference)
+class AiUsageLimitPreferenceAdmin(admin.ModelAdmin[AiUsageLimitPreference]):
+    list_display = ("key", "tool", "hidden")
+    list_filter = ("tool", "hidden")
 
 
 @admin.register(AiUsageSample)
