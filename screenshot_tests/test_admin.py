@@ -7,6 +7,7 @@ gitignored `screenshots/` directory. Each page shows the made-up network in
 fake_network.py.
 """
 
+import base64
 import dataclasses
 import ipaddress
 import json
@@ -147,7 +148,7 @@ def _write_adb_key(private: Path) -> None:
     """Files where netrecon's adb key goes; nothing here connects with it."""
     private.parent.mkdir(parents=True)
     private.touch(sshkey.PRIVATE_MODE)
-    sshkey.public_key_path(private).write_text("made-up netrecon@netrecon\n")
+    sshkey.public_key_path(private).write_text(f"{base64.b64encode(bytes(range(32))).decode()} netrecon@netrecon\n")
 
 
 @pytest.fixture
@@ -301,6 +302,7 @@ def _screenshot(page: Page, name: str) -> None:
         ("/admin/ai-usage/", "ai-usage"),
         ("/admin/ai-usage/?limits=all", "ai-usage-all-limits"),
         ("/admin/ai-usage/?hidden=1", "ai-usage-hidden-limits"),
+        ("/admin/adb/", "adb"),
         ("/admin/events/", "events"),
         ("/admin/health/", "health"),
         ("/admin/settings/", "settings"),

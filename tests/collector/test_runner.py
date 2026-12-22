@@ -23,6 +23,7 @@ from netrecon.collector.scheduler import Job, JobSnapshot, Scheduler
 from netrecon.collector.sources import (
     activitywatch,
     adb,
+    adb_pair,
     ai_usage,
     arp_scan,
     cast,
@@ -44,6 +45,7 @@ from netrecon.collector.sources import (
 from netrecon.collector.tools import ToolError
 from netrecon.inventory.addresses import IPAddress
 from netrecon.inventory.models import (
+    AdbRequest,
     AddressSighting,
     CollectorHeartbeat,
     Event,
@@ -124,6 +126,7 @@ def test_run_schedules_the_jobs(monkeypatch: pytest.MonkeyPatch, settings: Setti
         "update_check",
         "passive",
         "nmap",
+        "adb_pair",
     ]
 
 
@@ -1828,14 +1831,43 @@ def test_adb_job(monkeypatch: pytest.MonkeyPatch, settings: Settings, tmp_path: 
         return True
 
     monkeypatch.setattr(adb, "run", fake_run)
-    monkeypatch.setattr(adb, "discover_tls", lambda interface, window: [service])
-    job = runner.adb_job()
+    monkeypatch.setattr(adb, "discover_tls", lambda interface, window, service_type: [service])
+    job = runner.adb_job(AdbServer(settings.NETRECON_ADB_HOME))
     assert (job.name, job.interval, job.timeout) == ("adb", 90, runner.ADB_TIMEOUT)
     monkeypatch.setattr(runner, "find_lan_interface", lambda: LAN)
     assert job.run(20)
     monkeypatch.setattr(runner, "find_lan_interface", lambda: None)
     assert job.run(20)
     assert found == [[service], []]
+
+
+def test_adb_pair_job(monkeypatch: pytest.MonkeyPatch, settings: Settings, tmp_path: Path) -> None:
+    settings.NETRECON_ADB_INTERVAL = timedelta(seconds=90)
+    settings.NETRECON_GAP_INTERVALS = 3
+    server = AdbServer(tmp_path / "adb")
+    calls: list[tuple[adb.Adb, float, timedelta]] = []
+
+    def fake_process(server: adb.Adb, *, timeout: float, gap: timedelta, discover: object) -> None:
+        assert discover is runner.discover_adb
+        calls.append((server, timeout, gap))
+
+    monkeypatch.setattr(adb_pair, "process_one", fake_process)
+    job = runner.adb_pair_job(server)
+    assert (job.name, job.interval, job.timeout, job.on_demand) == ("adb_pair", 2, runner.ADB_PAIR_TIMEOUT, True)
+    assert job.run(20)
+    assert calls == [(server, 20, timedelta(seconds=270))]
+
+
+@pytest.mark.django_db
+def test_mark_unfinished_runs_fails_adb_requests() -> None:
+    pending = AdbRequest.objects.create(kind="pair", address="192.0.2.30", port=37123, code="123456")
+    done = AdbRequest.objects.create(kind="find", status="ok")
+    runner.mark_unfinished_runs()
+    pending.refresh_from_db()
+    done.refresh_from_db()
+    assert (pending.status, pending.message, pending.code) == ("failed", "collector restarted", "")
+    assert pending.finished is not None
+    assert done.status == "ok"
 
 
 @pytest.mark.django_db

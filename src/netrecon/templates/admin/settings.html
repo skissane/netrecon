@@ -4,8 +4,8 @@
 
 {% comment %}
   The current session (including any Cloudflare Access JWT), the settings this
-  install runs with (core/views.py), the optional Fingerbank API key, and the
-  SSH client key with the ActivityWatch desktop setup command.
+  install runs with (core/views.py), the optional Fingerbank API key, the
+  SSH client key with the ActivityWatch desktop setup command, and the adb key.
 {% endcomment %}
 {% block extrahead %}
   {{ block.super }}
@@ -218,6 +218,23 @@
         <pre><code>python3 install/ai_usage_setup.py</code></pre>
         <p>AI usage setup (other machines):</p>
         <pre><code>{{ ai_usage_setup_command }}</code></pre>
+      {% else %}
+        <p>Not created yet.</p>
+      {% endif %}
+    </section>
+    <section class="module">
+      <h2>adb key</h2>
+      <p>
+        For <a href="{% url 'adb' %}">Android devices</a>. Created by the collector on first use.
+      </p>
+      {% if adb_key_error %}
+        <p>
+          <strong>Unreadable</strong> (<code>{{ adb_key_error }}</code>)
+        </p>
+      {% elif adb_key_fingerprint %}
+        <p>
+          Public key fingerprint: <code>{{ adb_key_fingerprint }}</code>
+        </p>
       {% else %}
         <p>Not created yet.</p>
       {% endif %}

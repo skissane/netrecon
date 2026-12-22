@@ -18,7 +18,7 @@ import ipaddress
 import logging
 import re
 import time
-from collections.abc import Callable, Mapping, Sequence
+from collections.abc import Callable, Collection, Mapping, Sequence
 from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timedelta
 from typing import Protocol
@@ -32,23 +32,24 @@ from netrecon.collector import events, ingest, lan
 from netrecon.collector.sources import activitywatch, mdns
 from netrecon.collector.tools import ToolError
 from netrecon.inventory.addresses import IPAddress
-from netrecon.inventory.models import AdbTarget, AddressSighting, ScanRun
+from netrecon.inventory.models import AdbRequest, AdbTarget, AddressSighting, ScanRun
 
 logger = logging.getLogger(__name__)
 
 SOURCE = "adb"
 TCP_PORT = 5555
 TLS_SERVICE_TYPE = "_adb-tls-connect._tcp.local."
+PAIRING_SERVICE_TYPE = "_adb-tls-pairing._tcp.local."
 COMMAND = "date +%s; getprop"
 UNAUTHORIZED = "unauthorized; accept the prompt on the device"
 
 _MAX_ERROR = 300
 _MAX_VALUE = 200
-_START_TIMEOUT = 5.0
-_LIST_TIMEOUT = 5.0
-_MDNS_WINDOW = 3.0
+START_TIMEOUT = 5.0
+LIST_TIMEOUT = 5.0
+MDNS_WINDOW = 3.0
 # adb gives up on an address that doesn't answer after 10 seconds.
-_CONNECT_TIMEOUT = 12.0
+CONNECT_TIMEOUT = 12.0
 _SHELL_TIMEOUT = 5.0
 _WORKERS = 8
 
@@ -56,7 +57,7 @@ _PROPERTY_RE = re.compile(r"\[([^\]]+)\]: \[(.*)\]")
 _INSTANCE_RE = re.compile(r"adb-(.+)-[^-]+")
 
 # States in which adb is waiting for someone to accept the prompt on the device.
-_WAITING_STATES = frozenset({"unauthorized", "authorizing"})
+WAITING_STATES = frozenset({"unauthorized", "authorizing"})
 
 
 class ProbeError(Exception):
@@ -68,7 +69,7 @@ class ProbeError(Exception):
 
 @dataclasses.dataclass(frozen=True)
 class TlsService:
-    """A device advertising Android 11+ wireless debugging over mDNS."""
+    """A device advertising Android 11+ wireless debugging, or pairing for it, over mDNS."""
 
     serial: str
     addresses: tuple[IPAddress, ...]
@@ -93,14 +94,14 @@ def parse_connect(text: str) -> None:
         return
     if message.startswith("failed to authenticate"):
         raise ProbeError(UNAUTHORIZED)
-    raise ProbeError(_first_line(message) or "adb connect: no output")
+    raise ProbeError(first_line(message) or "adb connect: no output")
 
 
 def parse_shell(text: str) -> dict[str, str]:
     """``COMMAND``'s output: a Unix time, then ``[property]: [value]`` lines. Raises ``ProbeError`` if it isn't that."""
     lines = text.strip().splitlines()
     if not lines or not lines[0].strip().isdecimal():
-        raise ProbeError(f"unexpected output: {_first_line(text) or 'none'}")
+        raise ProbeError(f"unexpected output: {first_line(text) or 'none'}")
     matches = (_PROPERTY_RE.fullmatch(line.strip()) for line in lines[1:])
     return {match[1]: match[2].strip()[:_MAX_VALUE] for match in matches if match is not None}
 
@@ -121,13 +122,18 @@ def device_facts(properties: Mapping[str, str]) -> tuple[tuple[str, str], ...]:
     return tuple((key, value) for key, value in facts.items() if value)
 
 
+def instance_serial(name: str) -> str:
+    """The serial in ``adb-<serial>-<suffix>``, which names a device's mDNS services and is its pairing GUID."""
+    match = _INSTANCE_RE.fullmatch(name)
+    return match[1] if match is not None else ""
+
+
 def tls_service(info: zeroconf.ServiceInfo) -> TlsService | None:
-    """A resolved ``_adb-tls-connect._tcp`` instance, named ``adb-<serial>-<suffix>``."""
-    match = _INSTANCE_RE.fullmatch(info.name.removesuffix(f".{info.type}"))
+    """A resolved ``_adb-tls-connect._tcp`` or ``_adb-tls-pairing._tcp`` instance."""
     if not info.port:
         return None
     return TlsService(
-        serial=match[1] if match is not None else "",
+        serial=instance_serial(info.name.removesuffix(f".{info.type}")),
         addresses=mdns.service_info_to_record(info).addresses,
         port=info.port,
     )
@@ -149,7 +155,7 @@ def connection_address(name: str) -> IPAddress | None:
         return None
 
 
-def _first_line(text: str) -> str:
+def first_line(text: str) -> str:
     lines = text.strip().splitlines()
     return lines[0].strip()[:_MAX_ERROR] if lines else ""
 
@@ -194,10 +200,10 @@ class Result:
     error: str = ""
 
 
-def discover_tls(interface: lan.Link, window: float) -> list[TlsService]:
-    """The devices advertising wireless debugging on ``interface``; empty if mDNS doesn't work."""
+def discover_tls(interface: lan.Link, window: float, service_type: str = TLS_SERVICE_TYPE) -> list[TlsService]:
+    """The devices advertising ``service_type`` on ``interface``; empty if mDNS doesn't work."""
     try:
-        infos = mdns.browse(interface, TLS_SERVICE_TYPE, window=window)
+        infos = mdns.browse(interface, service_type, window=window)
     except (OSError, ValueError, zeroconf.Error) as e:
         logger.warning("adb: mDNS browse failed: %s", e)
         return []
@@ -233,12 +239,12 @@ class _Prober:
         try:
             return self.adb.run(*args, timeout=min(limit, remaining))
         except ToolError as e:
-            raise ProbeError(_first_line(str(e))) from None
+            raise ProbeError(first_line(str(e))) from None
 
     def disconnect(self, connection: str) -> None:
         # It may already be gone.
         with contextlib.suppress(ProbeError):
-            self.command("disconnect", connection, limit=_LIST_TIMEOUT)
+            self.command("disconnect", connection, limit=LIST_TIMEOUT)
 
     def check(self, connection: str) -> Result:
         output = self.command("-s", connection, "shell", "-n", COMMAND, limit=_SHELL_TIMEOUT)
@@ -273,13 +279,13 @@ class _Prober:
         else:
             address, port = self.device.address, TCP_PORT
         connection = connection_name(address, port)
-        parse_connect(self.command("connect", connection, limit=_CONNECT_TIMEOUT))
+        parse_connect(self.command("connect", connection, limit=CONNECT_TIMEOUT))
         return connection
 
 
 def probe(adb: Adb, device: Device, services: Sequence[TlsService], deadline: float) -> Result:
     """Check ``device`` over its existing connection, or a new one if that doesn't work."""
-    if device.state in _WAITING_STATES:
+    if device.state in WAITING_STATES:
         # Connecting again would show the prompt again.
         return Result(device, error=UNAUTHORIZED)
     prober = _Prober(adb, device, deadline)
@@ -295,6 +301,12 @@ def probe(adb: Adb, device: Device, services: Sequence[TlsService], deadline: fl
 def due_targets() -> list[AdbTarget]:
     """Enabled targets on devices that aren't ignored."""
     return list(AdbTarget.objects.select_related("device").filter(enabled=True, device__ignored=False).order_by("pk"))
+
+
+def active_addresses() -> set[IPAddress]:
+    """Devices that ``adb_pair.py`` is about to connect to, or is connecting to."""
+    addresses = AdbRequest.objects.filter(status__in=AdbRequest.ACTIVE).values_list("address", flat=True)
+    return {ipaddress.ip_address(address) for address in addresses if address is not None}
 
 
 def locate(target: AdbTarget, connections: Mapping[str, str]) -> Device:
@@ -336,11 +348,11 @@ def _record(target: AdbTarget, now: datetime, result: Result | None, error: str)
 
 
 def _check_targets(
-    adb: Adb, targets: Sequence[AdbTarget], discover: Discover, deadline: float
+    adb: Adb, targets: Sequence[AdbTarget], pairing: Collection[IPAddress], discover: Discover, deadline: float
 ) -> dict[int, Result | str]:
     """Each target's result, or why it wasn't probed, by primary key."""
-    adb.start(timeout=_START_TIMEOUT)
-    connections = parse_devices(adb.run("devices", "-l", timeout=_LIST_TIMEOUT))
+    adb.start(timeout=START_TIMEOUT)
+    connections = parse_devices(adb.run("devices", "-l", timeout=LIST_TIMEOUT))
     results: dict[int, Result | str] = {}
     devices: list[Device] = []
     for target in targets:
@@ -352,16 +364,17 @@ def _check_targets(
     # Left from a target that has been removed or disabled, or has moved.
     wanted = {device.connection for device in devices}
     for name in connections:
-        if name not in wanted and connection_address(name) is not None:
+        address = connection_address(name)
+        if name not in wanted and address is not None and address not in pairing:
             with contextlib.suppress(ToolError):
-                adb.run("disconnect", name, timeout=_LIST_TIMEOUT)
+                adb.run("disconnect", name, timeout=LIST_TIMEOUT)
 
     services: Sequence[TlsService] = ()
     if any(
-        device.transport == AdbTarget.Transport.TLS and device.state not in ("device", *_WAITING_STATES)
+        device.transport == AdbTarget.Transport.TLS and device.state not in ("device", *WAITING_STATES)
         for device in devices
     ):
-        services = discover(_MDNS_WINDOW)
+        services = discover(MDNS_WINDOW)
     if devices:
         with ThreadPoolExecutor(max_workers=min(_WORKERS, len(devices)), thread_name_prefix="adb") as pool:
             for result in pool.map(lambda device: probe(adb, device, services, deadline), devices):
@@ -369,7 +382,7 @@ def _check_targets(
     return results
 
 
-def _store(
+def store(
     targets: Sequence[AdbTarget], results: Mapping[int, Result | str]
 ) -> tuple[list[str], list[ingest.Observation]]:
     """Record each target's result, returning the output lines and what to ingest."""
@@ -398,17 +411,19 @@ def _store(
 
 def run(adb: Adb, *, timeout: float, gap: timedelta, discover: Discover) -> bool:
     """Check every due target, recording a ``ScanRun`` if there are any."""
+    pairing = active_addresses()
     targets = due_targets()
     if not targets:
-        adb.stop()
+        if not pairing:
+            adb.stop()
         return True
     started = timezone.now()
     scan = ScanRun.objects.create(source=SOURCE, started=started)
     deadline = time.monotonic() + timeout
     lines: list[str] = []
     try:
-        results = _check_targets(adb, targets, discover, deadline)
-        lines, observations = _store(targets, results)
+        results = _check_targets(adb, targets, pairing, discover, deadline)
+        lines, observations = store(targets, results)
         ingested = ingest.ingest(observations, gap=gap)
     except Exception as exc:
         logger.exception("Source %s failed", SOURCE)

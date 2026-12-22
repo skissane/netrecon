@@ -50,6 +50,7 @@ Not failures: clients behind a mesh point are untested ([#41](https://github.com
 - [ ] `systemctl is-active netrecon-upgrade.path` is active, `/var/opt/netrecon/upgrade/status.json` shows `state: "idle"` with `preflight.ok: true`, and from inside the `web` container `/upgrade/status.json` is readable and read-only while `/upgrade/request` is writable.
 - [ ] `touch /var/opt/netrecon/upgrade/request` triggers `netrecon-upgrade.service`, transitions `status.json` from `running` to `ok`, captures `netrecon-upgrade` and `install.py --check` in `/var/opt/netrecon/upgrade/upgrade.log`, and ignores a second `touch` while running.
 - [ ] `sudo ./install/install.py --uninstall` stops, disables and removes `netrecon-upgrade.path` and `netrecon-upgrade.service`.
-- [ ] An **adb target** for a port 5555 TV asks "Allow USB debugging?" once, not every minute; after "Always allow", its device page shows adb connected and `adb` facts, and the host's own adb connection to it still works.
-- [ ] After that TV reboots, adb reconnects by itself (write down whether its network debugging survives the reboot).
+- [ ] Connecting to a port 5555 TV from the **Android** page asks "Allow USB debugging?" once, with the fingerprint the page shows; after "Always allow", its device page shows adb connected and `adb` facts, and the host's own adb connection to it still works.
+- [ ] With the pairing code on an Android 14+ TV's screen, **Find devices** on the **Android** page lists it, and entering the code pairs and connects.
+- [ ] After the port 5555 TV reboots, adb reconnects by itself (write down whether its network debugging survives the reboot).
 - [ ] After an Android 14+ TV reboots and wireless debugging is switched back on, adb reconnects without a new pairing code.

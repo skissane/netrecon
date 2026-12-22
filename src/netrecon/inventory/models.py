@@ -896,6 +896,51 @@ class AdbTarget(models.Model):
         return f"{self.device} ({self.transport})"
 
 
+class AdbRequest(models.Model):
+    """What the Android page asks the collector to do over adb (see ``sources/adb_pair.py``).
+
+    Only the latest is kept: making a new one deletes those that have finished.
+    """
+
+    class Kind(models.TextChoices):
+        FIND = "find", "Find devices"
+        PAIR = "pair", "Pair"
+        CONNECT = "connect", "Connect"
+
+    class Status(models.TextChoices):
+        PENDING = "pending", "Pending"
+        RUNNING = "running", "Running"
+        OK = "ok", "OK"
+        FAILED = "failed", "Failed"
+
+    ACTIVE = (Status.PENDING, Status.RUNNING)
+
+    kind = models.CharField(max_length=10, choices=Kind)
+    address = models.GenericIPAddressField(null=True, blank=True)
+    # Where the device listens for the pairing code.
+    port = models.PositiveIntegerField(null=True, blank=True)
+    # Cleared as soon as the collector picks the request up.
+    code = models.CharField(max_length=6, blank=True, default="")
+    status = models.CharField(max_length=10, choices=Status, default=Status.PENDING)
+    message = models.CharField(max_length=300, blank=True, default="")
+    # The ``[address, port]`` pairs that FIND found showing a pairing code.
+    found = models.JSONField(default=list, blank=True)
+    requested_by = models.CharField(max_length=150, blank=True, default="")
+    created = models.DateTimeField(default=timezone.now)
+    finished = models.DateTimeField(null=True, blank=True)
+
+    class Meta:
+        verbose_name = "adb request"
+
+    @override
+    def __str__(self) -> str:
+        return f"{self.kind}: {self.status}"
+
+    @property
+    def is_active(self) -> bool:
+        return self.status in self.ACTIVE
+
+
 class MergeDismissal(models.Model):
     """Digest of sorted device IDs and their shared identifying values."""
 

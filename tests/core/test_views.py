@@ -13,7 +13,7 @@ from django.contrib.auth.models import User
 from django.test import Client
 from pytest_django.fixtures import Settings
 
-from netrecon.collector import sshkey
+from netrecon.collector import adb_server, sshkey
 from netrecon.collector.sources import fingerbank
 from netrecon.core import cf_access, views
 
@@ -143,6 +143,23 @@ def test_settings_page_ssh_client_key(client: Client, settings: Settings, tmp_pa
         f"python3 install/ai_usage_setup.py --key &#x27;{public}&#x27; --from 192.0.2.250/32,2001:db8:0:1::7" in content
     )
     assert "--docker-network netrecon_default" not in content
+
+
+@pytest.mark.django_db
+def test_settings_page_adb_key(admin_client: Client, settings: Settings, tmp_path: Path) -> None:
+    settings.NETRECON_ADB_HOME = tmp_path / "adb"
+
+    def section() -> str:
+        return admin_client.get("/admin/settings/").content.decode().partition("<h2>adb key</h2>")[2]
+
+    assert "Not created yet." in section()
+    public = sshkey.public_key_path(adb_server.key_path(settings.NETRECON_ADB_HOME))
+    public.parent.mkdir(parents=True)
+    # "hello" in base64, so this is its MD5.
+    public.write_text("aGVsbG8= netrecon@netrecon\n")
+    assert "5D:41:40:2A:BC:4B:2A:76:B9:71:9D:91:10:17:C5:92" in section()
+    public.write_text("x netrecon@netrecon\n")
+    assert "<strong>Unreadable</strong>" in section()
 
 
 def test_ai_usage_setup_command(settings: Settings) -> None:

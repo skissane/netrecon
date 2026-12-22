@@ -14,6 +14,7 @@ from django.conf import settings
 from netrecon.collector import health
 from netrecon.inventory.models import (
     Activity,
+    AdbRequest,
     AdbTarget,
     CastStatus,
     CollectorHeartbeat,
@@ -352,6 +353,13 @@ def create_adb(network: FakeNetwork, now: datetime) -> None:
         last_success_at=now - timedelta(hours=9),
         last_error="wireless debugging not advertised",
         consecutive_failures=540,
+    )
+    AdbRequest.objects.create(
+        kind=AdbRequest.Kind.FIND,
+        status=AdbRequest.Status.OK,
+        found=[["192.0.2.22", 37123]],
+        created=now - timedelta(seconds=12),
+        finished=now - timedelta(seconds=5),
     )
 
 

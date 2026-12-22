@@ -1,0 +1,45 @@
+{% if adb_request %}
+  <section id="adb-request"
+           class="module now-group"
+           {% if adb_request.is_active %}hx-get="{% url 'adb_status' %}" hx-trigger="every {{ refresh_seconds }}s" hx-swap="outerHTML" hx-on::send-error="if (navigator.onLine) location.reload()" hx-on::response-error="location.reload()"{% endif %}>
+    <h2>{{ adb_request.get_kind_display }}{% if adb_request.address %}: {{ adb_request.address }}{% endif %}</h2>
+    <p role="status">
+      <span class="cast-badge {% if adb_request.status == 'failed' %}cast-badge-unreachable{% elif adb_request.status == 'ok' %}cast-badge-active{% else %}cast-badge-quiet{% endif %}">{{ adb_request.get_status_display }}</span>
+      {{ adb_request.message }}
+    </p>
+    {% if found and can_add %}
+      <table class="now-table">
+        <thead>
+          <tr>
+            <th scope="col">Device</th>
+            <th scope="col">IP address and port</th>
+            <th scope="col">Pairing code</th>
+          </tr>
+        </thead>
+        <tbody>
+          {% for device in found %}
+            <tr>
+              <td>{{ device.name|default:"—" }}</td>
+              <td class="now-mono">{{ device.endpoint }}</td>
+              <td>
+                <form method="post" action="{% url 'adb_request' %}" class="adb-form">
+                  {% csrf_token %}
+                  <input type="hidden" name="kind" value="pair">
+                  <input type="hidden" name="endpoint" value="{{ device.endpoint }}">
+                  <input type="text"
+                         name="code"
+                         aria-label="Pairing code for {{ device.endpoint }}"
+                         inputmode="numeric"
+                         autocomplete="off"
+                         size="8"
+                         required>
+                  <button type="submit" class="button">Pair</button>
+                </form>
+              </td>
+            </tr>
+          {% endfor %}
+        </tbody>
+      </table>
+    {% endif %}
+  </section>
+{% endif %}
