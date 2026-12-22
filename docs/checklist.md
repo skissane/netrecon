@@ -50,3 +50,6 @@ Not failures: clients behind a mesh point are untested ([#41](https://github.com
 - [ ] `systemctl is-active netrecon-upgrade.path` is active, `/var/opt/netrecon/upgrade/status.json` shows `state: "idle"` with `preflight.ok: true`, and from inside the `web` container `/upgrade/status.json` is readable and read-only while `/upgrade/request` is writable.
 - [ ] `touch /var/opt/netrecon/upgrade/request` triggers `netrecon-upgrade.service`, transitions `status.json` from `running` to `ok`, captures `netrecon-upgrade` and `install.py --check` in `/var/opt/netrecon/upgrade/upgrade.log`, and ignores a second `touch` while running.
 - [ ] `sudo ./install/install.py --uninstall` stops, disables and removes `netrecon-upgrade.path` and `netrecon-upgrade.service`.
+- [ ] An **adb target** for a port 5555 TV asks "Allow USB debugging?" once, not every minute; after "Always allow", its device page shows adb connected and `adb` facts, and the host's own adb connection to it still works.
+- [ ] After that TV reboots, adb reconnects by itself (write down whether its network debugging survives the reboot).
+- [ ] After an Android 14+ TV reboots and wireless debugging is switched back on, adb reconnects without a new pairing code.

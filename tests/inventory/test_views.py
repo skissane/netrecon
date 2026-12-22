@@ -16,6 +16,7 @@ from netrecon.inventory import views as inventory_views
 from netrecon.inventory.models import (
     HEARTBEAT_MAX_AGE,
     Activity,
+    AdbTarget,
     CastStatus,
     CollectorHeartbeat,
     Device,
@@ -1386,3 +1387,27 @@ def test_device_scan_host_queues_bridge_target(admin_client: Client, settings: S
     # Request table displays "this machine" rather than the raw sentinel.
     html_after = admin_client.get(detail_url).content.decode()
     assert ">this machine<" in html_after
+
+
+@pytest.mark.django_db
+def test_device_detail_adb_status(admin_client: Client) -> None:
+    device = make_interface().device
+    url = reverse("device_detail", args=[device.pk])
+
+    def status() -> str:
+        content = admin_client.get(url).content.decode()
+        return content.partition("<dt>adb</dt>")[2].partition("</dl>")[0]
+
+    assert status() == ""
+    target = AdbTarget.objects.create(device=device, transport=AdbTarget.Transport.TCP)
+    assert "Not checked yet" in status()
+    target.last_attempt_at = target.last_success_at = T0
+    target.save()
+    assert "Connected" in status()
+    assert "2026-01-01 12:00 UTC" in status()
+    target.last_error = "adb timed out after 5s"
+    target.save()
+    assert "adb timed out after 5s" in status()
+    target.enabled = False
+    target.save()
+    assert "Disabled" in status()

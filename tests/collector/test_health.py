@@ -19,6 +19,7 @@ from netrecon.collector.sources import activitywatch, fingerbank
 from netrecon.core import cf_access
 from netrecon.inventory.models import (
     ActivityWatchTarget,
+    AdbTarget,
     AiUsageSample,
     AiUsageTarget,
     CollectorHeartbeat,
@@ -214,19 +215,21 @@ def test_sightings_ignores_self_interfaces() -> None:
 
 
 def test_overall() -> None:
-    ok, pending, failed = (Check("x", status, "") for status in Status)
+    ok, warning, pending, failed = (Check("x", status, "") for status in Status)
     assert health.overall([ok, ok]) == Status.OK
-    assert health.overall([ok, pending]) == Status.PENDING
+    assert health.overall([ok, warning]) == Status.WARNING
+    assert health.overall([warning, pending]) == Status.PENDING
     assert health.overall([pending, failed, ok]) == Status.FAILED
 
 
 @pytest.mark.django_db
 def test_sources_follow_settings(settings: Settings) -> None:
     settings.NETRECON_LAN_SUBNETS = SUBNETS
-    assert {"activitywatch", "ai_usage"}.isdisjoint(source.name for source in health.sources())
+    assert {"activitywatch", "ai_usage", "adb"}.isdisjoint(source.name for source in health.sources())
     device = make_interface().device
     ActivityWatchTarget.objects.create(device=device, os_user="alice", api_key="k")
     AiUsageTarget.objects.create(device=device, os_user="alice", tool=AiUsageTarget.Tool.CLAUDE)
+    AdbTarget.objects.create(device=device, transport=AdbTarget.Transport.TCP)
     settings.NETRECON_ARP_SCAN_INTERVAL = timedelta(minutes=7)
     settings.NETRECON_PASSIVE_ENABLED = True
     settings.NETRECON_PASSIVE_REPORT_INTERVAL = timedelta(minutes=6)
@@ -399,8 +402,11 @@ def test_command(monkeypatch: pytest.MonkeyPatch) -> None:
 
 @pytest.mark.django_db
 def test_command_passes(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setattr(health, "run_checks", lambda *, cloudflare: [Check("Database", Status.OK, "Fine")])
-    call_command("healthcheck", stdout=StringIO())
+    checks = [Check("Database", Status.OK, "Fine"), Check("adb TV", Status.WARNING, "Off")]
+    monkeypatch.setattr(health, "run_checks", lambda *, cloudflare: checks)
+    out = StringIO()
+    call_command("healthcheck", stdout=out)
+    assert out.getvalue().splitlines() == ["OK       Database: Fine", "WARNING  adb TV: Off"]
 
 
 @pytest.mark.django_db
@@ -427,6 +433,11 @@ def test_health_page(client: Client, monkeypatch: pytest.MonkeyPatch) -> None:
     assert "Some checks failed." in content
     assert "It &lt;broke&gt;" in content
     assert 'href="/admin/health/"' in client.get("/admin/").content.decode()
+
+    monkeypatch.setattr(health, "run_checks", lambda: [Check("adb TV", Status.WARNING, "Off")])
+    content = client.get("/admin/health/").content.decode()
+    assert "No checks failed, but some have warnings." in content
+    assert "icon-alert.svg" in content
 
 
 @pytest.mark.django_db
@@ -637,15 +648,15 @@ def test_run_source_now_and_run_all_endpoints(client: Client) -> None:
 
 def test_check_ssh_client_key(tmp_path: Path) -> None:
     path = tmp_path / "ssh_client_key"
-    check = health.check_ssh_client_key(path)
+    check = health.check_client_key("SSH client key", path)
     assert (check.status, check.detail) == (Status.PENDING, f"{path} not found")
     sshkey.ensure_key(path)
-    assert health.check_ssh_client_key(path) == Check("SSH client key", Status.OK, f"{path}: OK")
+    assert health.check_client_key("SSH client key", path) == Check("SSH client key", Status.OK, f"{path}: OK")
     path.chmod(0o640)
-    assert health.check_ssh_client_key(path).detail == f"{path}: mode 0640, expected 0600"
+    assert health.check_client_key("SSH client key", path).detail == f"{path}: mode 0640, expected 0600"
     path.chmod(0o600)
     sshkey.public_key_path(path).unlink()
-    assert health.check_ssh_client_key(path).detail == f"{path}.pub not found"
+    assert health.check_client_key("SSH client key", path).detail == f"{path}.pub not found"
 
 
 @pytest.mark.django_db
@@ -1032,3 +1043,36 @@ def test_cloudflare_health_deadline(settings: Settings, monkeypatch: pytest.Monk
     result = health.check_cloudflare()
     assert result.status == Status.OK
     assert result.detail == "skipped: could not verify Cloudflare configuration"
+
+
+@pytest.mark.django_db
+def test_check_adb_target(settings: Settings) -> None:
+    settings.NETRECON_SOURCE_FAILURE_THRESHOLD = 3
+    device = make_interface().device
+    device.friendly_name = "TV"
+    target = AdbTarget(device=device, transport=AdbTarget.Transport.TCP)
+    assert health.check_adb_target(target, T0) == Check("adb TV", Status.PENDING, "no check yet")
+
+    target.last_attempt_at = T0 - timedelta(minutes=1)
+    target.last_error = "adb timed out after 5s"
+    target.consecutive_failures = 2
+    detail = "last check failed (1m ago): adb timed out after 5s"
+    assert health.check_adb_target(target, T0) == Check("adb TV", Status.OK, detail)
+    target.consecutive_failures = 3
+    target.last_success_at = T0 - timedelta(minutes=4)
+    assert health.check_adb_target(target, T0) == Check("adb TV", Status.WARNING, f"{detail}; last OK 4m ago")
+
+    target.last_error = ""
+    assert health.check_adb_target(target, T0) == Check("adb TV", Status.OK, "last check 1m ago")
+
+
+@pytest.mark.django_db
+def test_run_checks_includes_adb_targets(settings: Settings, tmp_path: Path) -> None:
+    settings.NETRECON_ADB_HOME = tmp_path
+    tv = make_interface("02:00:5e:00:00:01").device
+    tablet = make_interface("02:00:5e:00:00:02").device
+    AdbTarget.objects.create(device=tv, transport=AdbTarget.Transport.TCP)
+    AdbTarget.objects.create(device=tablet, transport=AdbTarget.Transport.TLS, enabled=False)
+    names = [check.name for check in health.run_checks(T0)]
+    assert {"Source adb", "adb key", f"adb {tv}"} <= set(names)
+    assert f"adb {tablet}" not in names

@@ -867,6 +867,35 @@ class AiUsageLimitPreference(models.Model):
         return f"{self.get_tool_display()} {self.key}"
 
 
+class AdbTarget(models.Model):
+    """An Android device that lets netrecon's adb key in, checked by ``sources/adb.py``.
+
+    The collector writes ``serial``, if it's blank, and the fields after ``enabled``.
+    """
+
+    class Transport(models.TextChoices):
+        TLS = "tls", "Wireless debugging (Android 11+)"
+        TCP = "tcp", "Network debugging (port 5555)"
+
+    device = models.OneToOneField(Device, on_delete=models.CASCADE, related_name="adb_target")
+    transport = models.CharField(max_length=10, choices=Transport)
+    serial = models.CharField(
+        max_length=200, blank=True, default="", help_text="Filled in by the first check; later checks must match it."
+    )
+    enabled = models.BooleanField(default=True)
+    last_attempt_at = models.DateTimeField(null=True, blank=True)
+    last_success_at = models.DateTimeField(null=True, blank=True)
+    last_error = models.CharField(max_length=300, blank=True, default="")
+    consecutive_failures = models.PositiveIntegerField(default=0)
+
+    class Meta:
+        verbose_name = "adb target"
+
+    @override
+    def __str__(self) -> str:
+        return f"{self.device} ({self.transport})"
+
+
 class MergeDismissal(models.Model):
     """Digest of sorted device IDs and their shared identifying values."""
 

@@ -27,6 +27,7 @@ from netrecon.core.durations import format_duration
 from netrecon.inventory.addresses import Scope, address_scope, address_sort_key
 from netrecon.inventory.models import (
     Activity,
+    AdbTarget,
     AddressSighting,
     AiUsageTarget,
     CastStatus,
@@ -994,7 +995,7 @@ def group_facts_by_source(facts: Iterable[Fact]) -> list[FactSourceGroup]:
 
 def device_detail_page(request: HttpRequest, device_id: int) -> HttpResponse:
     now = timezone.now()
-    device = get_object_or_404(Device.objects.select_related("owner"), pk=device_id)
+    device = get_object_or_404(Device.objects.select_related("owner", "adb_target"), pk=device_id)
     interfaces = list(Interface.objects.filter(device=device).order_by("-last_seen", "mac"))
     is_host = device.is_host()
     interface_rows = tuple(
@@ -1064,6 +1065,7 @@ def device_detail_page(request: HttpRequest, device_id: int) -> HttpResponse:
     nmap_profiles = [(choice.value, str(choice.label)) for choice in ScanRequest.Profile]
     nmap_requests, has_active_nmap_scan = _nmap_request_rows(device, now)
     can_scan_device = bool(nmap_targets) and collector_alive
+    adb_target: AdbTarget | None = getattr(device, "adb_target", None)
     has_ai_usage = AiUsageTarget.objects.filter(device=device).exists()
 
     friendly = device.friendly_name.strip()
@@ -1105,5 +1107,11 @@ def device_detail_page(request: HttpRequest, device_id: int) -> HttpResponse:
         "nmap_refresh_seconds": _nmap_refresh_seconds(),
         "can_scan_device": can_scan_device,
         "has_ai_usage": has_ai_usage,
+        "adb_target": adb_target,
+        "adb_last_success_iso": (
+            format_utc_iso(adb_target.last_success_at)
+            if adb_target is not None and adb_target.last_success_at is not None
+            else ""
+        ),
     }
     return TemplateResponse(request, "admin/device_detail.html", context)

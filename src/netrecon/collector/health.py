@@ -4,9 +4,10 @@ The admin's Health page shows them, and ``manage.py healthcheck`` prints them fo
 ``install.py --check``, which adds the checks only the host can make (the
 service, the containers, the collector's addresses and the web port).
 
-Each check is ok, failed, or pending: pending means the stack has only just
+Each check is ok, failed, pending or a warning: pending means the stack has only just
 started and the check can't pass yet, such as a source that hasn't had time to
-run once since the collector started.
+run once since the collector started. A warning is worth a look but isn't a fault
+in netrecon, such as an Android device that's switched off, so it doesn't fail anything.
 """
 
 import stat
@@ -26,10 +27,11 @@ from django.utils import timezone
 
 from netrecon.cloudflare import api, dump
 from netrecon.cloudflare import check as cf_check
-from netrecon.collector import oui, runner, sshkey
+from netrecon.collector import adb_server, oui, runner, sshkey
 from netrecon.collector.scheduler import OVERRUN_GRACE, Job
 from netrecon.collector.sources import (
     activitywatch,
+    adb,
     ai_usage,
     arp_scan,
     cast,
@@ -52,6 +54,7 @@ from netrecon.core.durations import format_duration
 from netrecon.core.management.commands.ensure_superuser import DEFAULT_USERNAME
 from netrecon.inventory.models import (
     ActivityWatchTarget,
+    AdbTarget,
     AddressSighting,
     AiUsageSample,
     AiUsageTarget,
@@ -85,6 +88,7 @@ APP_GID = 10001
 
 class Status(StrEnum):
     OK = "ok"
+    WARNING = "warning"
     PENDING = "pending"
     FAILED = "failed"
 
@@ -107,8 +111,8 @@ class Source:
 
 
 def sources() -> list[Source]:
-    """The collector's sources, with the intervals and timeouts runner.py gives them; ActivityWatch
-    and AI usage only once a target is set up."""
+    """The collector's sources, with the intervals and timeouts runner.py gives them; ActivityWatch,
+    AI usage and adb only once a target is set up."""
     result = [
         Source(neigh.SOURCE, settings.NETRECON_NEIGH_INTERVAL, timedelta(seconds=runner.NEIGH_TIMEOUT)),
         Source(arp_scan.SOURCE, settings.NETRECON_ARP_SCAN_INTERVAL, timedelta(seconds=runner.ARP_SCAN_TIMEOUT)),
@@ -130,6 +134,8 @@ def sources() -> list[Source]:
         result.append(
             Source(ai_usage.SOURCE, settings.NETRECON_AI_USAGE_INTERVAL, timedelta(seconds=runner.AI_USAGE_TIMEOUT))
         )
+    if adb.due_targets():
+        result.append(Source(adb.SOURCE, settings.NETRECON_ADB_INTERVAL, timedelta(seconds=runner.ADB_TIMEOUT)))
     if settings.NETRECON_PASSIVE_ENABLED:
         result.append(
             Source(
@@ -392,9 +398,8 @@ def _commits(count: int) -> str:
     return f"{count} commit" if count == 1 else f"{count} commits"
 
 
-def check_ssh_client_key(path: Path) -> Check:
-    """netrecon's SSH client key exists, readable only by the collector, with its public key beside it."""
-    name = "SSH client key"
+def check_client_key(name: str, path: Path) -> Check:
+    """One of netrecon's private keys exists, readable only by the collector, with its public key beside it."""
     try:
         mode = stat.S_IMODE(path.stat().st_mode)
     except FileNotFoundError:
@@ -460,6 +465,20 @@ def check_ai_usage_target(target: AiUsageTarget, now: datetime) -> Check:
                 return Check(name, Status.FAILED, f"login {when}")
             parts.append(f"login expires {_in_future(expires, now)}")
     return Check(name, Status.OK, "; ".join(parts))
+
+
+def check_adb_target(target: AdbTarget, now: datetime) -> Check:
+    """netrecon's adb connection works; a warning once it has failed as often as a source may."""
+    name = f"adb {target.device}"
+    if target.last_attempt_at is None:
+        return Check(name, Status.PENDING, "no check yet")
+    if not target.last_error:
+        return Check(name, Status.OK, f"last check {_ago(target.last_attempt_at, now)}")
+    detail = f"last check failed ({_ago(target.last_attempt_at, now)}): {target.last_error}"
+    if target.last_success_at is not None:
+        detail = f"{detail}; last OK {_ago(target.last_success_at, now)}"
+    failing = target.consecutive_failures >= settings.NETRECON_SOURCE_FAILURE_THRESHOLD
+    return Check(name, Status.WARNING if failing else Status.OK, detail)
 
 
 def check_errors(now: datetime) -> Check:
@@ -546,9 +565,13 @@ def run_checks(now: datetime | None = None, *, cloudflare: bool = True) -> list[
     targets = list(ActivityWatchTarget.objects.select_related("device").filter(enabled=True).order_by("pk"))
     ai_targets = list(AiUsageTarget.objects.select_related("device").filter(enabled=True).order_by("pk"))
     if targets or ai_targets:
-        checks.append(check_ssh_client_key(settings.NETRECON_SSH_CLIENT_KEY_FILE))
+        checks.append(check_client_key("SSH client key", settings.NETRECON_SSH_CLIENT_KEY_FILE))
     checks += [check_activitywatch_target(target, now) for target in targets]
     checks += [check_ai_usage_target(target, now) for target in ai_targets]
+    adb_targets = adb.due_targets()
+    if adb_targets:
+        checks.append(check_client_key("adb key", adb_server.key_path(settings.NETRECON_ADB_HOME)))
+    checks += [check_adb_target(target, now) for target in adb_targets]
     checks.append(check_errors(now))
     checks.append(check_sightings(pending=any(check.status == Status.PENDING for check in source_checks)))
     if cf_access.is_enabled():
@@ -558,9 +581,9 @@ def run_checks(now: datetime | None = None, *, cloudflare: bool = True) -> list[
 
 
 def overall(checks: list[Check]) -> Status:
-    """Failed if any check failed, else pending if any is, else ok."""
+    """Failed if any check failed, else pending if any is, else a warning if any is, else ok."""
     statuses = {check.status for check in checks}
-    for status in (Status.FAILED, Status.PENDING):
+    for status in (Status.FAILED, Status.PENDING, Status.WARNING):
         if status in statuses:
             return status
     return Status.OK

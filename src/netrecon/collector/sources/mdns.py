@@ -365,6 +365,26 @@ def _remaining(deadline: float, reserve: float = 0.0) -> float:
     return max(0.0, deadline - time.monotonic() - reserve)
 
 
+def browse(interface: lan.Link, service_type: str, *, window: float) -> list[ServiceInfo]:
+    """Browse ``interface`` for one service type for ``window`` seconds, then resolve its instances."""
+    interfaces, ip_version = _zeroconf_interfaces(interface)
+    zc = Zeroconf(interfaces=interfaces, ip_version=ip_version)
+    try:
+        listener = _CollectorListener()
+        browser = ServiceBrowser(zc, [service_type], listener=listener)
+        time.sleep(window)
+        browser.cancel()
+        deadline = time.monotonic() + _RESOLVE_TIMEOUT
+        infos = []
+        for type_, name in listener.snapshot():
+            info = zc.get_service_info(type_, name, timeout=int(_remaining(deadline) * 1000))
+            if info is not None:
+                infos.append(info)
+        return infos
+    finally:
+        zc.close()
+
+
 def run(interface: lan.Link, *, timeout: float = 60.0) -> str:
     """Browse all mDNS service types on ``interface``, resolve instances within
     ``timeout``, read the neighbour table, and return both as JSON."""

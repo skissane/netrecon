@@ -1253,7 +1253,7 @@ CHECK_WAIT = 300
 # Between rounds, which take a second or two themselves (several `docker compose exec` calls).
 CHECK_POLL = 1
 # The statuses, as the app's healthcheck command reports them too.
-OK, PENDING, FAILED = "ok", "pending", "failed"
+OK, WARNING, PENDING, FAILED = "ok", "warning", "pending", "failed"
 
 
 @dataclasses.dataclass(frozen=True)
@@ -1465,10 +1465,14 @@ def check(args: argparse.Namespace, system: System, paths: Paths, env_file: Path
         system.sleep(CHECK_POLL)
     for result in results:
         system.say(f"{result.status.upper():8} {result.name}: {result.detail}")
-    bad = [result for result in results if result.status != OK]
+    bad = [result for result in results if result.status not in (OK, WARNING)]
     if bad:
         raise InstallError(f"{len(bad)} of {len(results)} checks failed")
-    system.say(f"All {len(results)} checks passed")
+    warnings = sum(result.status == WARNING for result in results)
+    if warnings:
+        system.say(f"{len(results) - warnings} of {len(results)} checks passed, {warnings} with warnings")
+    else:
+        system.say(f"All {len(results)} checks passed")
 
 
 def head_commit(system: System, repo_dir: Path) -> str:

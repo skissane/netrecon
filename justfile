@@ -220,6 +220,7 @@ docker-smoke:
     done
     docker exec "$name" python manage.py collector --once
     docker exec "$name" nmap --version
+    docker exec "$name" adb version
     docker exec "$name" python manage.py shell -c 'from django.conf import settings; from netrecon.collector import health; c = health.check_oui(settings.NETRECON_OUI_FILE); print(c.detail); assert c.status == "ok"'
     echo "docker-smoke: OK"
 

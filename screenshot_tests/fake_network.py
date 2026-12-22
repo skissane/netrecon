@@ -14,6 +14,7 @@ from django.conf import settings
 from netrecon.collector import health
 from netrecon.inventory.models import (
     Activity,
+    AdbTarget,
     CastStatus,
     CollectorHeartbeat,
     Device,
@@ -327,8 +328,29 @@ _RUNS: dict[str, tuple[int, timedelta, str]] = {
     "tuya": (0, timedelta(seconds=30), "timed out after 30s"),
     "cast": (3, timedelta(seconds=1.9), ""),
     "ai_usage": (3, timedelta(seconds=21.5), ""),
+    "adb": (1, timedelta(seconds=0.4), ""),
     "passive": (88, timedelta(minutes=4, seconds=59), ""),
 }
+
+
+def create_adb(network: FakeNetwork, now: datetime) -> None:
+    """The living room TV answering over adb, and the bedroom TV switched off."""
+    AdbTarget.objects.create(
+        device=network.devices["Living room TV"],
+        transport=AdbTarget.Transport.TCP,
+        serial="EXAMPLE0001",
+        last_attempt_at=now - timedelta(seconds=25),
+        last_success_at=now - timedelta(seconds=25),
+    )
+    AdbTarget.objects.create(
+        device=network.devices["Bedroom TV"],
+        transport=AdbTarget.Transport.TLS,
+        serial="EXAMPLE0002",
+        last_attempt_at=now - timedelta(seconds=25),
+        last_success_at=now - timedelta(hours=9),
+        last_error="wireless debugging not advertised",
+        consecutive_failures=540,
+    )
 
 
 def create_schedules(now: datetime) -> None:

@@ -33,5 +33,5 @@ class Command(BaseCommand):
         for check in checks:
             self.stdout.write(f"{check.status.upper():8} {check.name}: {check.detail}")
         status = health.overall(checks)
-        if status != health.Status.OK:
+        if status not in (health.Status.OK, health.Status.WARNING):
             raise CommandError(f"health check {status}")

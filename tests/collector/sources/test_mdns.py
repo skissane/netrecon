@@ -433,3 +433,35 @@ def test_run_closes_zeroconf_and_browser_on_error(monkeypatch: pytest.MonkeyPatc
     with pytest.raises(RuntimeError, match="interrupted"):
         mdns.run(link, timeout=30.0)
     assert cleaned == ["cancel", "close"]
+
+
+def test_browse(monkeypatch: pytest.MonkeyPatch) -> None:
+    link = lan.Link(name="eth1", mac="02:00:5e:00:00:f8", addresses=(ipaddress.ip_interface("192.0.2.248/24"),))
+    service_type = "_example._tcp.local."
+    found = ServiceInfo(service_type, f"One.{service_type}", port=40001)
+    calls: list[str] = []
+
+    class FakeZeroconf:
+        def __init__(self, *, interfaces: list[str], ip_version: IPVersion) -> None:
+            assert interfaces == ["192.0.2.248"]
+
+        def get_service_info(self, type_: str, name: str, *, timeout: int = 3000) -> ServiceInfo | None:
+            return found if name == found.name else None
+
+        def close(self) -> None:
+            calls.append("close")
+
+    class FakeBrowser:
+        def __init__(self, zc: Any, types: list[str], *, listener: ServiceListener) -> None:
+            assert types == [service_type]
+            listener.add_service(zc, service_type, found.name)
+            listener.add_service(zc, service_type, f"Two.{service_type}")
+
+        def cancel(self) -> None:
+            calls.append("cancel")
+
+    monkeypatch.setattr(mdns, "Zeroconf", FakeZeroconf)
+    monkeypatch.setattr(mdns, "ServiceBrowser", FakeBrowser)
+    monkeypatch.setattr(time, "sleep", lambda seconds: calls.append(f"sleep {seconds}"))
+    assert mdns.browse(link, service_type, window=2.0) == [found]
+    assert calls == ["sleep 2.0", "cancel", "close"]
