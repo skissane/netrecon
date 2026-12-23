@@ -206,10 +206,13 @@ jobs:
       - name: Install gh-actions-lock
         uses: sjktools/repoutils/.github/actions/install-gh-actions-lock@v0.6.5
 
+      # On a PR, blame-ignore-revs-check checks against the base branch, as a
+      # commit from the PR itself is lost when the PR is squash-merged.
       - name: Run repository checks
         run: just check
         env:
           GH_TOKEN: ${{ github.token }}
+          BLAME_IGNORE_REVS_TARGET: ${{ github.base_ref && format('origin/{0}', github.base_ref) || 'HEAD' }}
 
       - name: Check the Compose file
         run: just compose-check

@@ -71,7 +71,8 @@ Both reports and `just prose-check` are advisory and run separately from `just c
 The default limits flag the module descriptions here, README instructions and the manual checklist.
 Review those passages for clarity separately from automatic formatting.
 No bulk reformat was needed for these checks.
-When a reformat warrants a blame exclusion, add `.git-blame-ignore-revs`, enable its validation and run `repoutils git-config-setup` from the justfile.
+After a bulk reformat merges, add its commit's hash on `master` to `.git-blame-ignore-revs`, so `git blame` skips it.
+Running any `just` recipe points Git's `blame.ignoreRevsFile` at that file, and `just blame-ignore-revs-check` checks it.
 
 ## Layout
 

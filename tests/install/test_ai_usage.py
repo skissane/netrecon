@@ -152,11 +152,13 @@ def test_stop_group_kills_children(tmp_path: Path) -> None:
     child = int(pid_file.read_text())
     ai_usage._stop_group(proc)
     assert proc.returncode is not None
-    # Gone, or a zombie waiting for a container's PID 1 to reap it.
+    # Gone, a zombie waiting for a container's PID 1 to reap it, or dead (X)
+    # while it's being reaped.
+    ended = (None, "Z", "X")
     deadline = time.monotonic() + 5
-    while time.monotonic() < deadline and process_state(child) not in (None, "Z"):
+    while time.monotonic() < deadline and process_state(child) not in ended:
         time.sleep(0.05)
-    assert process_state(child) in (None, "Z")
+    assert process_state(child) in ended
 
 
 def process_state(pid: int) -> str | None:
