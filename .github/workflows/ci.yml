@@ -177,10 +177,13 @@ jobs:
       - name: Install dependencies
         run: just sync
 
+      # On a PR, blame-ignore-revs-check checks against the base branch, as a
+      # commit from the PR itself is lost when the PR is squash-merged.
       - name: Run repository checks
         run: just check
         env:
           GH_TOKEN: ${{ github.token }}
+          BLAME_IGNORE_REVS_TARGET: ${{ github.base_ref && format('origin/{0}', github.base_ref) || 'HEAD' }}
 
       - name: Run tests with coverage
         id: tests

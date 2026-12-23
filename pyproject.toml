@@ -350,8 +350,6 @@ omit = [
     "patch-coverage-post", "coverage-status-post",
     # Strict mypy is the type checker.
     "pyright",
-    # No mechanical reformat to ignore.
-    "blame-ignore-revs-check",
     # No build hooks.
     "check-build-hooks",
 ]
