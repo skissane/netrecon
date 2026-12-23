@@ -92,53 +92,62 @@ jobs:
           uv run --locked --only-group repoutils repoutils post-comment --name exolot-findings \
             --author 'github-actions[bot]' --commit "$COMMIT" "$PR" "$RUNNER_TEMP/reports/exolot.md"
 
-  review:
-    if: >-
-      github.event_name == 'pull_request' &&
-      github.event.pull_request.head.repo.full_name == github.repository &&
-      github.event.pull_request.user.login != 'dependabot[bot]' &&
-      github.actor != 'dependabot[bot]' && github.triggering_actor != 'dependabot[bot]'
-    strategy:
-      fail-fast: false
-      matrix:
-        report: [long-files, added-strings]
+  # Lists the files over pyproject.toml's line limit, for information only, in
+  # the job summary and, on same-repository, non-Dependabot PRs, as a
+  # github-actions[bot] comment edited in place, with the files the PR changes
+  # first. The action runs repoutils from its own commit with the runner's
+  # python3, installs nothing, and reads the PR's head, checked out into head/,
+  # only as data.
+  long-files:
     runs-on: ubuntu-latest
-    timeout-minutes: 15
+    timeout-minutes: 10
     permissions:
       contents: read
       pull-requests: write
-    concurrency: ${{ matrix.report }}-${{ github.event.pull_request.number }}
+    concurrency:
+      group: long-files-${{ github.event.pull_request.number || github.run_id }}
+      cancel-in-progress: false
+
     steps:
-      - uses: actions/checkout@v7.0.1
-        with:
-          persist-credentials: false
-          ref: ${{ github.event.pull_request.base.sha || github.sha }}
+      - name: List long files
+        uses: sjktools/repoutils/.github/actions/long-files@v0.6.5
 
-      - name: Set up uv and just
-        uses: sjktools/repoutils/.github/actions/setup-uv-just@v0.6.5
+      # GitHub's API doesn't serve step summaries, so each step that writes one
+      # copies it to step-summaries/ for this artifact.
+      - name: Upload the step summaries
+        if: always()
+        uses: actions/upload-artifact@v7.0.2
         with:
-          uv-version: "0.13.7"
-          just-version: "1.58.0"
-          enable-cache: false
+          name: step-summaries-${{ github.job }}
+          path: ${{ runner.temp }}/step-summaries/
+          if-no-files-found: ignore
 
-      # Only read files and Git history here. Run uv from the trusted base.
-      - uses: actions/checkout@v7.0.1
+  # Lists the lines a PR adds that have a string pyproject.toml configures, such
+  # as a suppression comment, in the same way as long-files.
+  added-strings:
+    if: github.event_name == 'pull_request'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      pull-requests: write
+    concurrency:
+      group: added-strings-${{ github.event.pull_request.number }}
+      cancel-in-progress: false
+
+    steps:
+      - name: List added strings
+        uses: sjktools/repoutils/.github/actions/added-strings@v0.6.5
+
+      # GitHub's API doesn't serve step summaries, so each step that writes one
+      # copies it to step-summaries/ for this artifact.
+      - name: Upload the step summaries
+        if: always()
+        uses: actions/upload-artifact@v7.0.2
         with:
-          persist-credentials: false
-          ref: ${{ github.event.pull_request.head.sha }}
-          fetch-depth: 0
-          path: head
-
-      - name: Update the review notice
-        env:
-          GITHUB_TOKEN: ${{ github.token }}
-          REPORT: ${{ matrix.report }}
-          PR: ${{ github.event.pull_request.number }}
-          BASE: ${{ github.event.pull_request.base.sha }}
-          COMMIT: ${{ github.event.pull_request.head.sha }}
-        run: |
-          uv run --locked --only-group repoutils repoutils "$REPORT" --directory head \
-            --base "$BASE" --commit "$COMMIT" --post "$PR" --author 'github-actions[bot]'
+          name: step-summaries-${{ github.job }}
+          path: ${{ runner.temp }}/step-summaries/
+          if-no-files-found: ignore
 
   # Skipped when dependabot-fix commits a fix: the run its push triggers tests
   # the fixed commit. Its dependents check needs.test.result themselves.
