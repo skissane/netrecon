@@ -106,6 +106,10 @@ check-justfile:
 check-dependabot:
     {{ repoutils }} check-dependabot
 
+# Check that AGENTS.md is no larger than the 32 KiB that Codex reads
+check-agents-md:
+    uv run repoutils check-agents-md
+
 # Check workflows against the configured repoutils standard
 check-workflows:
     {{ repoutils }} check-workflows
@@ -133,6 +137,10 @@ fmt:
 # Type-check src, install, tests and screenshot_tests with mypy (strict; see pyproject.toml's [tool.mypy])
 mypy:
     uv run --group dev --group screenshots mypy
+
+# Check the code for copy-pasted blocks with pylint (see pyproject.toml's [tool.repoutils.duplicate-code])
+duplicate-code-check:
+    uv run --group dev repoutils check-duplicate-code
 
 # Lint Django templates with djlint
 templates-lint:
@@ -239,7 +247,7 @@ just-fmt-check:
     {{ quote(just_executable()) }} --justfile {{ quote(justfile()) }} --fmt --check
 
 # Run every check (no fixes, no tests)
-check: requirements-check lint-workflows whitespace-check screenshots-dir-check sentence-per-line-check links-check doubled-spaces-check lock-platforms-check check-pins actions-lock-check secrets-workflows-check variables-workflows-check check-justfile check-workflows check-checkout-credentials check-dependabot lint fmt-check mypy templates-lint templates-fmt-check just-fmt-check
+check: requirements-check lint-workflows whitespace-check screenshots-dir-check sentence-per-line-check links-check doubled-spaces-check lock-platforms-check check-pins actions-lock-check secrets-workflows-check variables-workflows-check check-justfile check-workflows check-checkout-credentials check-dependabot lint fmt-check mypy templates-lint templates-fmt-check just-fmt-check duplicate-code-check check-agents-md
 
 # Autofix lint issues and reformat code, templates and the justfile
 fix: requirements-fix doubled-spaces-fix pins-fix actions-lock lint-fix fmt templates-fmt just-fmt

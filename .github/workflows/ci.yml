@@ -31,7 +31,7 @@ jobs:
           ref: ${{ github.event.pull_request.head.sha }}
 
       - name: Set up uv and just
-        uses: sjktools/repoutils/.github/actions/setup-uv-just@v0.6.4
+        uses: sjktools/repoutils/.github/actions/setup-uv-just@v0.6.5
         with:
           uv-version: "0.13.7"
           just-version: "1.58.0"
@@ -73,7 +73,7 @@ jobs:
           ref: ${{ github.event.pull_request.base.sha || github.sha }}
 
       - name: Set up uv and just
-        uses: sjktools/repoutils/.github/actions/setup-uv-just@v0.6.4
+        uses: sjktools/repoutils/.github/actions/setup-uv-just@v0.6.5
         with:
           uv-version: "0.13.7"
           just-version: "1.58.0"
@@ -114,7 +114,7 @@ jobs:
           ref: ${{ github.event.pull_request.base.sha || github.sha }}
 
       - name: Set up uv and just
-        uses: sjktools/repoutils/.github/actions/setup-uv-just@v0.6.4
+        uses: sjktools/repoutils/.github/actions/setup-uv-just@v0.6.5
         with:
           uv-version: "0.13.7"
           just-version: "1.58.0"
@@ -159,7 +159,7 @@ jobs:
           fetch-depth: 0
 
       - name: Set up uv and just
-        uses: sjktools/repoutils/.github/actions/setup-uv-just@v0.6.4
+        uses: sjktools/repoutils/.github/actions/setup-uv-just@v0.6.5
         with:
           uv-version: "0.13.7"
           just-version: "1.58.0"
@@ -168,7 +168,7 @@ jobs:
         run: uv python install
 
       - name: Install gh-actions-lock
-        uses: sjktools/repoutils/.github/actions/install-gh-actions-lock@v0.6.4
+        uses: sjktools/repoutils/.github/actions/install-gh-actions-lock@v0.6.5
 
       - name: Check lockfile is up to date
         run: just lock-check
@@ -243,7 +243,7 @@ jobs:
           persist-credentials: false
 
       - name: Set up uv and just
-        uses: sjktools/repoutils/.github/actions/setup-uv-just@v0.6.4
+        uses: sjktools/repoutils/.github/actions/setup-uv-just@v0.6.5
         with:
           uv-version: "0.13.7"
           just-version: "1.58.0"
@@ -303,7 +303,7 @@ jobs:
           sparse-checkout-cone-mode: false
 
       - name: Post screenshots to the PR
-        uses: sjktools/repoutils/.github/actions/post-screenshots@v0.6.4
+        uses: sjktools/repoutils/.github/actions/post-screenshots@v0.6.5
         with:
           screenshots-token: ${{ secrets.SCREENSHOTS_TOKEN }}
 
@@ -329,7 +329,7 @@ jobs:
           ref: ${{ github.event.pull_request.base.sha || github.sha }}
 
       - name: Set up uv and just
-        uses: sjktools/repoutils/.github/actions/setup-uv-just@v0.6.4
+        uses: sjktools/repoutils/.github/actions/setup-uv-just@v0.6.5
         with:
           uv-version: "0.13.7"
           just-version: "1.58.0"
@@ -370,7 +370,7 @@ jobs:
           ref: ${{ github.event.pull_request.base.sha || github.sha }}
 
       - name: Set up uv and just
-        uses: sjktools/repoutils/.github/actions/setup-uv-just@v0.6.4
+        uses: sjktools/repoutils/.github/actions/setup-uv-just@v0.6.5
         with:
           uv-version: "0.13.7"
           just-version: "1.58.0"
@@ -408,7 +408,7 @@ jobs:
       # get the repository's variables, so only master's runs and this
       # repository's own PRs need the key.
       - name: Round-trip made-up secrets through secrets export
-        uses: sjktools/repoutils/.github/actions/export-secrets-test@v0.6.4
+        uses: sjktools/repoutils/.github/actions/export-secrets-test@v0.6.5
         with:
           export-key: ${{ vars.SECRETS_EXPORT_KEY }}
           require-key: ${{ github.event_name == 'push' || (github.event.pull_request.head.repo.full_name == github.repository && github.actor != 'dependabot[bot]') }}
@@ -455,7 +455,7 @@ jobs:
       # artifact dependabot-fix.
       - name: Re-lock and sync dependency minimums
         id: fix
-        uses: sjktools/repoutils/.github/actions/dependabot-fix@v0.6.4
+        uses: sjktools/repoutils/.github/actions/dependabot-fix@v0.6.5
 
   # A fresh runner that runs no code from the Dependabot branch: it checks out
   # the PR head, fetches the bundled commit onto it, checks it changes only
@@ -483,7 +483,7 @@ jobs:
       # at the PR head this run started from; if Dependabot has updated it, the
       # run Dependabot's push triggers redoes the fix.
       - name: Push the fix
-        uses: sjktools/repoutils/.github/actions/push-bundle@v0.6.4
+        uses: sjktools/repoutils/.github/actions/push-bundle@v0.6.5
         with:
           token: ${{ secrets.DEPENDABOT_FIX_TOKEN }}
           artifact: dependabot-fix

@@ -64,7 +64,7 @@ jobs:
       # does; these checks only fail early with a clearer message.
       - name: Find the branch's pull request
         id: check-pr
-        uses: sjktools/repoutils/.github/actions/autofix-check@v0.6.4
+        uses: sjktools/repoutils/.github/actions/autofix-check@v0.6.5
         with:
           head-sha: ${{ inputs.head-sha }}
           pr-number: ${{ inputs.pr-number }}
@@ -89,7 +89,7 @@ jobs:
       # Installed before merging so `autofix merge` can re-lock uv.lock if it
       # conflicts.
       - name: Set up uv and just
-        uses: sjktools/repoutils/.github/actions/setup-uv-just@v0.6.4
+        uses: sjktools/repoutils/.github/actions/setup-uv-just@v0.6.5
         with:
           uv-version: "0.13.7"
           just-version: "1.58.0"
@@ -97,7 +97,7 @@ jobs:
       # Fails on conflicts, but for those in uv.lock and actions.lock, which it
       # resolves by re-locking.
       - name: Merge base branch
-        uses: sjktools/repoutils/.github/actions/autofix-merge@v0.6.4
+        uses: sjktools/repoutils/.github/actions/autofix-merge@v0.6.5
         with:
           base-branch: ${{ steps.check-pr.outputs.base_branch }}
 
@@ -106,7 +106,7 @@ jobs:
 
       # repoutils' action, at the commit of the repoutils that uv.lock locks.
       - name: Install gh-actions-lock
-        uses: sjktools/repoutils/.github/actions/install-gh-actions-lock@v0.6.4
+        uses: sjktools/repoutils/.github/actions/install-gh-actions-lock@v0.6.5
 
       # The job's GITHUB_TOKEN is read-only, and is all gh actions-lock needs to
       # read the actions' public repositories.
