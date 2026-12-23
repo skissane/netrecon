@@ -520,6 +520,5 @@ name = "if TYPE_CHECKING:"
 message = "Import at runtime unless that causes an import cycle or a measurable cost."
 
 [tool.repoutils.workflows]
-# CI runs reports as a matrix and invokes posting commands directly.
-omit-jobs."ci.yml" = ["long-files", "added-strings"]
-omit-actions."ci.yml" = ["post-patch-coverage", "post-coverage-status", "long-files", "added-strings"]
+# CI invokes posting commands directly.
+omit-actions."ci.yml" = ["post-patch-coverage", "post-coverage-status"]

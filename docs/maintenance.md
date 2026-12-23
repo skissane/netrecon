@@ -165,7 +165,6 @@ Add any new push or merge automation in its own PR, so its permissions get their
 
 CI runs `just check-workflows`, `just check-checkout-credentials` and `just check-justfile` through `just check`.
 See pyproject.toml for the exact omissions.
-Existing matrix reports replace separate standard jobs.
 Publishing to PyPI is outside scope.
 
 To trial a workflow once its token is set up, trigger it as its section describes: dispatch **Bump uv** on master, **Dependabot merge** on master with `dry-run` first, `/autofix` on a PR, and wait for a Dependabot PR for `dependabot-push`.
