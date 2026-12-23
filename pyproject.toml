@@ -269,6 +269,11 @@ color = "5319e7"
 description = "Refactoring, CI and dependency updates"
 
 [[tool.repoutils.labels]]
+name = "upgrade:repoutils"
+color = "ededed"
+description = "Changes the next upgrade of repoutils needs"
+
+[[tool.repoutils.labels]]
 name = "wontfix"
 color = "ffffff"
 description = "This will not be worked on"
