@@ -117,6 +117,14 @@ check-justfile:
 check-build-hooks:
     uv run repoutils check-build-hooks
 
+# Check that pyproject.toml has a repoutils dependency group, holding only repoutils, that dev includes
+check-repoutils-group:
+    uv run repoutils check-repoutils-group
+
+# Check that pyproject.toml defines the labels that a repoutils project needs
+check-labels:
+    uv run repoutils check-labels
+
 # Check that .github/dependabot.yml has the standard updates, with their labels and ignores
 check-dependabot:
     {{ repoutils }} check-dependabot
@@ -272,7 +280,7 @@ just-fmt-check:
     {{ quote(just_executable()) }} --justfile {{ quote(justfile()) }} --fmt --check
 
 # Run every check (no fixes, no tests)
-check: requirements-check lint-workflows whitespace-check screenshots-dir-check sentence-per-line-check links-check doubled-spaces-check prose-check blame-ignore-revs-check lock-platforms-check check-pins actions-lock-check secrets-workflows-check variables-workflows-check check-justfile check-build-hooks check-workflows check-checkout-credentials check-dependabot lint fmt-check mypy templates-lint templates-fmt-check just-fmt-check duplicate-code-check check-agents-md
+check: requirements-check lint-workflows whitespace-check screenshots-dir-check sentence-per-line-check links-check doubled-spaces-check prose-check blame-ignore-revs-check lock-platforms-check check-pins actions-lock-check secrets-workflows-check variables-workflows-check check-justfile check-build-hooks check-workflows check-checkout-credentials check-dependabot lint fmt-check mypy templates-lint templates-fmt-check just-fmt-check duplicate-code-check check-repoutils-group check-labels check-agents-md
 
 # Autofix lint issues and reformat code, templates and the justfile
 fix: requirements-fix doubled-spaces-fix pins-fix actions-lock lint-fix fmt templates-fmt just-fmt
