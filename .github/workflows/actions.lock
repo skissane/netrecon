@@ -5,47 +5,47 @@ version: 'v0.0.3'
 workflows:
     '.github/workflows/autofix-comment.yml':
         - 'actions/checkout@v7.0.1'
-        - 'sjktools/repoutils@v0.6.4'
+        - 'sjktools/repoutils@v0.6.5'
     '.github/workflows/bump-uv.yml':
         - 'actions/checkout@v7.0.1'
         - 'astral-sh/setup-uv@v10.4.2'
-        - 'sjktools/repoutils@v0.6.4'
+        - 'sjktools/repoutils@v0.6.5'
     '.github/workflows/ci.yml':
         - 'actions/checkout@v7.0.1'
         - 'actions/download-artifact@v8.0.2'
         - 'actions/upload-artifact@v7.0.2'
         - 'astral-sh/setup-uv@v10.4.2'
-        - 'sjktools/repoutils@v0.6.4'
+        - 'sjktools/repoutils@v0.6.5'
     '.github/workflows/claude-code-review.yml':
         - 'actions/checkout@v7.0.1'
         - 'actions/upload-artifact@v7.0.2'
         - 'anthropics/claude-code-action@v1.0.298'
-        - 'sjktools/repoutils@v0.6.4'
+        - 'sjktools/repoutils@v0.6.5'
     '.github/workflows/claude.yml':
         - 'actions/checkout@v7.0.1'
         - 'actions/upload-artifact@v7.0.2'
         - 'anthropics/claude-code-action@v1.0.298'
-        - 'sjktools/repoutils@v0.6.4'
+        - 'sjktools/repoutils@v0.6.5'
     '.github/workflows/dependabot-merge.yml':
-        - 'sjktools/repoutils@v0.6.4'
+        - 'sjktools/repoutils@v0.6.5'
     '.github/workflows/export-secrets.yml':
-        - 'sjktools/repoutils@v0.6.4'
+        - 'sjktools/repoutils@v0.6.5'
     '.github/workflows/fix-push.yml':
         - 'actions/checkout@v7.0.1'
-        - 'sjktools/repoutils@v0.6.4'
+        - 'sjktools/repoutils@v0.6.5'
     '.github/workflows/fix.yml':
         - 'actions/checkout@v7.0.1'
         - 'actions/upload-artifact@v7.0.2'
-        - 'sjktools/repoutils@v0.6.4'
+        - 'sjktools/repoutils@v0.6.5'
     '.github/workflows/image.yml':
         - 'actions/checkout@v7.0.1'
         - 'docker/login-action@v4.8.0'
     '.github/workflows/inspect-secrets.yml':
-        - 'sjktools/repoutils@v0.6.4'
+        - 'sjktools/repoutils@v0.6.5'
     '.github/workflows/maintenance.yml':
         - 'actions/checkout@v7.0.1'
         - 'actions/upload-artifact@v7.0.2'
-        - 'sjktools/repoutils@v0.6.4'
+        - 'sjktools/repoutils@v0.6.5'
 dependencies:
     'actions/checkout@v7.0.1':
         ref: 'v7.0.1'
@@ -96,9 +96,9 @@ dependencies:
         commit: 'sha1-0c5077e51419868618aeaa5fe8019c62421857d6'
         owner_id: 108928776
         repo_id: 512644635
-    'sjktools/repoutils@v0.6.4':
-        ref: 'v0.6.4'
-        commit: 'sha1-46fcc7ba9733c9dbe60db5ac7fca98924b596831'
+    'sjktools/repoutils@v0.6.5':
+        ref: 'v0.6.5'
+        commit: 'sha1-7cf856d359a8e9aa5c7f59f96787c76d94d414fc'
         owner_id: 354208802
         repo_id: 1452432712
         uses:

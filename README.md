@@ -225,7 +225,8 @@ After updating dependencies, run `just requirements-fix` to align direct minimum
 `just fix` applies automatic fixes, including removing doubled spaces in prose and updating action references.
 For Django templates, run `just templates-lint`, `just templates-fmt-check` or `just templates-fmt`.
 
-`just screenshots` saves light and dark screenshots of the admin pages, showing a made-up network, to `screenshots/`, using a headless Chromium it installs with Playwright.
+`just screenshots` saves light and dark screenshots of the admin pages, showing a made-up network, to `screenshots/`.
+Install its headless Chromium first with `uv run --group screenshots playwright install chromium`.
 On a pull request, CI also takes the screenshots and posts them as a comment on it, which needs a `SCREENSHOTS_TOKEN` Actions secret (see [AGENTS.md](AGENTS.md#screenshots)).
 
 `just ci` runs everything CI runs, and `just --list` shows the other recipes.

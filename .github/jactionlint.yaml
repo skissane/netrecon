@@ -1,0 +1,7 @@
+# The default profile, which adds the security and policy rules to the
+# correctness profile (what actionlint checks). unpinned-uses stays off, as
+# actions are pinned to commits by .github/workflows/actions.lock rather than in
+# the workflows themselves.
+profile: default
+rules:
+  unpinned-uses: off

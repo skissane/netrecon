@@ -99,7 +99,7 @@ jobs:
       # and looks for the fixes artifact.
       - name: Check the fix run and find its pull request
         id: resolve
-        uses: sjktools/repoutils/.github/actions/autofix-resolve@v0.6.4
+        uses: sjktools/repoutils/.github/actions/autofix-resolve@v0.6.5
         with:
           run-id: ${{ github.event.workflow_run.id || inputs.run-id }}
 
@@ -107,11 +107,11 @@ jobs:
   # push-bundle fetches the bundled commits onto it, checks them and pushes
   # them. fix.yml merges the base branch and then commits what `just fix`
   # changed, so the bundle may hold only a merge of the base (clean, or with
-  # conflicts only in uv.lock and actions.lock) and one commit, and that commit
-  # may change nothing in .github/workflows but actions.lock. AUTOFIX_TOKEN has
-  # Contents write, and Workflows write for actions.lock, so this check is what
-  # keeps a bundle from changing the workflows themselves. A relock run's
-  # bundle may hold only one commit, which changes nothing but actions.lock.
+  # conflicts only in the paths that `autofix merge` resolves) and one commit,
+  # and that commit may change nothing in .github/workflows but actions.lock.
+  # AUTOFIX_TOKEN has Contents write, and Workflows write for actions.lock, so
+  # this check is what keeps a bundle from changing the workflows themselves. A
+  # relock run's bundle may hold only one commit, which changes nothing but actions.lock.
   push:
     needs: resolve
     if: needs.resolve.outputs.fixes == 'true'
@@ -139,7 +139,7 @@ jobs:
       # the fix run started from: a plain push would also succeed if the branch
       # had since been reset to an ancestor, and restore the commits removed.
       - name: Push the fixes
-        uses: sjktools/repoutils/.github/actions/push-bundle@v0.6.4
+        uses: sjktools/repoutils/.github/actions/push-bundle@v0.6.5
         with:
           token: ${{ secrets.AUTOFIX_TOKEN }}
           artifact: ${{ needs.resolve.outputs.artifact }}
@@ -149,11 +149,9 @@ jobs:
           start: ${{ needs.resolve.outputs.start_sha }}
           single-commit: ${{ needs.resolve.outputs.kind == 'relock' }}
           clean-merge-of: ${{ needs.resolve.outputs.kind == 'fix' && format('origin/{0}', needs.resolve.outputs.base) || '' }}
+          allow-autofix-conflicts: ${{ needs.resolve.outputs.kind == 'fix' }}
           deny-paths: ${{ needs.resolve.outputs.kind == 'fix' && '.github/workflows' || '' }}
           allow-paths: .github/workflows/actions.lock
-          allow-conflict-paths: |
-            ${{ needs.resolve.outputs.kind == 'fix' && 'uv.lock' || '' }}
-            ${{ needs.resolve.outputs.kind == 'fix' && '.github/workflows/actions.lock' || '' }}
 
   # It reports only when resolve could read the run's branch, as it finds the
   # PR from that. It doesn't report a relock that it pushed, as the fix run
@@ -224,7 +222,7 @@ jobs:
           echo "body=$body" >> "$GITHUB_OUTPUT"
 
       - name: Report on the pull request
-        uses: sjktools/repoutils/.github/actions/post-comment@v0.6.4
+        uses: sjktools/repoutils/.github/actions/post-comment@v0.6.5
         with:
           pr: ${{ needs.resolve.outputs.number }}
           body: ${{ steps.write.outputs.body }}

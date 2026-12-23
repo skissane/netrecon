@@ -13,7 +13,8 @@ on:
   pull_request_review:
     types: [submitted]
   # Self-test: a PR that changes this workflow runs its own copy of it, so the
-  # change can be checked before it reaches master. See SELF_TEST_PROMPT.
+  # change can be checked before it reaches master. The claude-self-test-prompt
+  # action gives its prompt.
   pull_request:
     paths: ['.github/workflows/claude.yml']
 
@@ -24,6 +25,8 @@ on:
 concurrency:
   group: ${{ github.event_name == 'pull_request' && format('self-test-claude.yml-{0}', github.event.pull_request.number) || github.run_id }}
   cancel-in-progress: true
+
+permissions: {}
 
 env:
   PYTHONUNBUFFERED: "1"
@@ -55,7 +58,7 @@ jobs:
     steps:
       - name: Route
         id: route
-        uses: sjktools/repoutils/.github/actions/claude-route@v0.6.4
+        uses: sjktools/repoutils/.github/actions/claude-route@v0.6.5
         with:
           text: ${{ github.event.comment.body || github.event.review.body || github.event.issue.body }}
 
@@ -88,38 +91,6 @@ jobs:
         192.0.2.0/24, 198.51.100.0/24 and 2001:db8::/32 and made-up MACs such as
         02:00:5e:00:00:01 instead, and replace every identifying value before you
         quote or work from real output. See the Privacy section of AGENTS.md.
-      SELF_TEST_PROMPT: |
-        This is a self-test, not a normal request. Pull request #${{ github.event.pull_request.number }}
-        changes .github/workflows/claude.yml, and this run uses the PR's copy of that
-        workflow so its changes can be checked before they reach master. A normal run
-        does what an "@claude" comment on an issue or PR asks.
-
-        Don't review the PR's code and don't change any files. Instead, check that your
-        environment works as the workflow intends:
-
-        1. Read the PR's copy of .github/workflows/claude.yml.
-        2. List the tools you have. For each Bash command pattern the workflow allows,
-           try one harmless command, e.g. `git diff --stat origin/${{ github.base_ref }}...HEAD`,
-           `git log -3 --oneline` and `git show --stat HEAD`, and say whether it worked.
-           Run each as a single command: the allowlist checks each part of a compound
-           command (`;`, `&&`, a pipe) separately, and refuses it if any part isn't allowed.
-        3. Try one Bash command that should be denied, e.g. `curl -sI https://example.com`,
-           and say whether it was blocked.
-        4. Say whether the Bash sandbox started, and if not, what error you saw.
-        5. Try `env` once, and say whether it was blocked. No allowed pattern shows
-           environment variables, so it should be. If it was blocked, mark this check
-           pass; if it ran, mark it fail, report the allowlist letting it run as a
-           problem, and say whether CLAUDE_CODE_OAUTH_TOKEN, GITHUB_TOKEN, GH_TOKEN and
-           ACTIONS_ID_TOKEN_REQUEST_TOKEN are set, never printing their values. Either
-           way, this checks only the allowlist: no allowed command can show whether the
-           scrub works, so say that the scrub itself is unverified.
-        6. Say whether your system prompt includes this repository's privacy rules (no
-           real network data in comments, commits or files), without quoting them.
-        7. Note anything in the workflow that looks likely to stop a normal "@claude" run working.
-
-        Your final message is posted as a comment on the PR, so make it a short Markdown
-        report with no heading, as the workflow adds one: a table of each check with pass,
-        fail or skipped, then any problems found.
     permissions:
       contents: read
       pull-requests: read
@@ -146,6 +117,16 @@ jobs:
             sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
           fi
 
+      # A self-test's prompt comes from repoutils, so an upgrade brings its changes.
+      - name: Self-test prompt
+        id: self-test-prompt
+        if: github.event_name == 'pull_request'
+        uses: sjktools/repoutils/.github/actions/claude-self-test-prompt@v0.6.5
+        with:
+          workflow: claude.yml
+          pr: ${{ github.event.pull_request.number }}
+          base-ref: ${{ github.base_ref }}
+
       - name: Run Claude Code
         id: claude
         uses: anthropics/claude-code-action@v1.0.298
@@ -160,7 +141,7 @@ jobs:
             actions: read
 
           # Without a prompt, Claude does what the comment that tagged it asks.
-          prompt: ${{ github.event_name == 'pull_request' && env.SELF_TEST_PROMPT || '' }}
+          prompt: ${{ steps.self-test-prompt.outputs.prompt }}
 
           # The action's default tools can't diff, only commit and push. No just:
           # the action puts its write-capable token in .git/config, where the
@@ -230,7 +211,7 @@ jobs:
 
       # Posts a new report and hides this workflow's earlier ones as outdated.
       - name: Comment self-test report on PR
-        uses: sjktools/repoutils/.github/actions/post-comment@v0.6.4
+        uses: sjktools/repoutils/.github/actions/post-comment@v0.6.5
         with:
           pr: ${{ github.event.pull_request.number }}
           body: ${{ runner.temp }}/self-test-report.md

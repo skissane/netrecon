@@ -106,6 +106,10 @@ check-justfile:
 check-dependabot:
     {{ repoutils }} check-dependabot
 
+# Check that AGENTS.md is no larger than the 32 KiB that Codex reads
+check-agents-md:
+    uv run repoutils check-agents-md
+
 # Check workflows against the configured repoutils standard
 check-workflows:
     {{ repoutils }} check-workflows
@@ -133,6 +137,10 @@ fmt:
 # Type-check src, install, tests and screenshot_tests with mypy (strict; see pyproject.toml's [tool.mypy])
 mypy:
     uv run --group dev --group screenshots mypy
+
+# Check the code for copy-pasted blocks with pylint (see pyproject.toml's [tool.repoutils.duplicate-code])
+duplicate-code-check:
+    uv run --group dev repoutils check-duplicate-code
 
 # Lint Django templates with djlint
 templates-lint:
@@ -172,15 +180,15 @@ wait-for-base-coverage *args:
 
 # The screenshot tests live outside `testpaths`, so plain `pytest` (and
 # `just test`/`just coverage`) never collects them; `-n 0` because seven pages
-# don't justify a worker per core. `playwright install` is a quick no-op once
-# its Chromium is downloaded. The admin header shows NETRECON_COMMIT_ID, so
-# it's set to HEAD unless already set; CI sets it to a PR's head commit, because
-# on a PR actions/checkout checks out a merge commit instead.
+# don't justify a worker per core. Chromium must be installed first: run
+# `uv run --group screenshots playwright install chromium`, as CI's
+# take-screenshots action does. The admin header shows NETRECON_COMMIT_ID, so
+# it's set to SCREENSHOTS_COMMIT_ID, or HEAD if that's unset; CI sets that to a
+# PR's head commit, because on a PR actions/checkout checks out a merge commit.
 
 # Take the screenshots that `screenshots-post` posts, into the screenshots directory
 screenshots:
-    uv run --group screenshots playwright install chromium
-    NETRECON_COMMIT_ID="${NETRECON_COMMIT_ID:-$(git rev-parse HEAD)}" uv run --group dev --group screenshots pytest screenshot_tests -n 0
+    NETRECON_COMMIT_ID="${SCREENSHOTS_COMMIT_ID:-$(git rev-parse HEAD)}" uv run --group dev --group screenshots pytest screenshot_tests -n 0
 
 # Post the screenshots directory's PNGs to a PR as a comment, or update the existing one
 [positional-arguments]
@@ -239,7 +247,7 @@ just-fmt-check:
     {{ quote(just_executable()) }} --justfile {{ quote(justfile()) }} --fmt --check
 
 # Run every check (no fixes, no tests)
-check: requirements-check lint-workflows whitespace-check screenshots-dir-check sentence-per-line-check links-check doubled-spaces-check lock-platforms-check check-pins actions-lock-check secrets-workflows-check variables-workflows-check check-justfile check-workflows check-checkout-credentials check-dependabot lint fmt-check mypy templates-lint templates-fmt-check just-fmt-check
+check: requirements-check lint-workflows whitespace-check screenshots-dir-check sentence-per-line-check links-check doubled-spaces-check lock-platforms-check check-pins actions-lock-check secrets-workflows-check variables-workflows-check check-justfile check-workflows check-checkout-credentials check-dependabot lint fmt-check mypy templates-lint templates-fmt-check just-fmt-check duplicate-code-check check-agents-md
 
 # Autofix lint issues and reformat code, templates and the justfile
 fix: requirements-fix doubled-spaces-fix pins-fix actions-lock lint-fix fmt templates-fmt just-fmt
