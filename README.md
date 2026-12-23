@@ -5,7 +5,7 @@ It runs all the time on a Linux box on the LAN, discovers the devices on a dual-
 A web UI, reachable only from the host's loopback address, shows what's online now and lets you give each device a friendly name once you've worked out what it is.
 
 **Status: early development.**
-The skeleton is in place; the discovery sources, data model, UI and installer are tracked as [GitHub issues](https://github.com/skissane/netrecon/issues).
+The skeleton is in place, and the discovery sources, data model, UI and installer are tracked as [GitHub issues](https://github.com/skissane/netrecon/issues).
 [PLAN.md](PLAN.md) describes the design.
 
 ## How it works
@@ -66,7 +66,8 @@ sudo netrecon-upgrade
 ```
 
 This pulls `master` (`git pull --ff-only`) as the checkout's owner, refusing if the working tree is dirty or on another branch, and then runs the new checkout's `install/install.py`.
-It passes any other options, such as `--build`, `--image` or `--reconfigure`, to `install.py`; `--dry-run` skips the pull too.
+It passes any other options, such as `--build`, `--image` or `--reconfigure`, to `install.py`.
+`--dry-run` skips the pull too.
 The settings in `/etc/opt/netrecon/netrecon.env` are kept, except that the image becomes the new commit's, and any setting a newer version needs is added.
 To detect the network again and generate the collector's addresses afresh, add `--reconfigure`.
 If nothing has changed, the service is left running as it is.
@@ -121,7 +122,8 @@ Run the setup command again on existing machines to install the updated script b
 2. As the user signed in to the tools, from a checkout of this repository on that machine, run `python3 install/ai_usage_setup.py` on netrecon's own host (which needs the `docker` group), or the full command the **Settings** page shows under **SSH client key** on other machines.
 3. Add an **AI usage target** in the admin for each tool, with the device and OS user.
 
-**Hide** on a limit leaves it out of the **AI usage** page for every target of that tool; **Show hidden** brings hidden limits back, each with **Unhide**.
+**Hide** on a limit leaves it out of the **AI usage** page for every target of that tool.
+**Show hidden** brings hidden limits back, each with **Unhide**.
 
 `python3 install/ai_usage_setup.py --check` checks that machine's side, running each tool once, and the **Health** page shows each target's last poll and when its login expires.
 
@@ -144,10 +146,12 @@ To connect to a device with network debugging on port 5555:
 
 1. Turn on network debugging in the device's Developer options.
 2. Enter its IP address and select **Connect**.
-3. The device asks "Allow USB debugging?"; tick "Always allow" and accept within 90 seconds.
+3. The device asks "Allow USB debugging?".
+   Tick "Always allow" and accept within 90 seconds.
    The key fingerprint it shows matches the one on the **Android** and **Settings** pages.
 
-Android 14 and later turn wireless debugging off at each reboot; switch it back on in Developer options and netrecon reconnects without pairing again.
+Android 14 and later turn wireless debugging off at each reboot.
+Switch it back on in Developer options and netrecon reconnects without pairing again.
 
 The **Health** page shows a warning for a device that has stopped answering, which is normal for a TV that's off.
 
@@ -189,10 +193,11 @@ Use `--account` if the token reaches more than one account, and `-o -` to print 
 It also prints the `install.py --cf-access-team=... --cf-access-aud=...` flags for the matched application and exits non-zero if any check fails.
 Policy rules other than email and everyone rules fail the check, since it can't tell whom they let in.
 
-`uv run netrecon-cf apply --hostname netrecon.example.com --email owner@example.com` prints the changes that would make the check pass and asks before making them; `--dry-run` only prints them and `--yes` skips the prompt.
+`uv run netrecon-cf apply --hostname netrecon.example.com --email owner@example.com` prints the changes that would make the check pass and asks before making them.
+`--dry-run` only prints them and `--yes` skips the prompt.
 The token needs edit permissions for what it changes.
 Use `--tunnel` to pick the remotely managed tunnel for a new route, and `--origin` for its HTTP host (default: the existing rule's host, else `localhost`).
-A replaced allow policy gets exactly the given emails and loses its require and exclude rules; deny policies are kept.
+A replaced allow policy gets exactly the given emails and loses its require and exclude rules, but deny policies are kept.
 It never deletes anything, stops when the application, policy, tunnel or DNS record to change is ambiguous, and checks again afterwards.
 A failed write can leave earlier ones in place.
 
@@ -205,7 +210,7 @@ The installer keeps the token on upgrade, hides it in dry runs and clears it wit
 
 ## Development
 
-You need [uv](https://docs.astral.sh/uv/) and [just](https://just.systems/); Docker for the image recipes.
+You need [uv](https://docs.astral.sh/uv/) and [just](https://just.systems/), plus Docker for the image recipes.
 
 ```bash
 just sync
@@ -221,7 +226,7 @@ Install the GitHub CLI, sign in with `gh auth login` and run `gh extension insta
 `just lint-workflows` runs jactionlint (install ShellCheck for the shell checks used on GitHub runners).
 After updating dependencies, run `just requirements-fix` to align direct minimum versions with `uv.lock`.
 `just check` verifies both policies and `just fix` includes the minimum version update.
-`just check` checks code, templates, Markdown links and spacing, wheel platforms, tool pins and the justfile.
+`just check` checks code, templates, Markdown links, spacing and prose, wheel platforms, tool pins and the justfile.
 `just fix` applies automatic fixes, including removing doubled spaces in prose and updating action references.
 For Django templates, run `just templates-lint`, `just templates-fmt-check` or `just templates-fmt`.
 

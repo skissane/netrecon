@@ -1,18 +1,22 @@
 # Checklist on the real host
 
 Run this on the host after each phase, and after any change to the installer, `compose/compose.yaml` or a discovery source.
-`sudo ./install/install.py --check` does the routine checks: the service and containers, the collector's addresses and log, the web port, the database, and that every source has run and found devices over IPv4 and IPv6.
+`sudo ./install/install.py --check` checks the service and containers, the collector's addresses and log, the web port and the database.
+It also checks that every source has run and found devices over IPv4 and IPv6.
 This list is what it can't check.
 
-Write down anything surprising in `docs/`, without addresses, MACs, hostnames or device names (see `AGENTS.md`).
+Write down anything surprising in `docs/`, leaving out addresses, MACs, hostnames and device names (see `AGENTS.md`).
 
 ## Phase 1
 
 - [ ] In a fresh checkout, `sudo ./install/install.py --dry-run` shows the right interface, subnets and gateway.
-- [ ] `sudo ./install/install.py` installs it; keep the `netadmin` password it prints.
+- [ ] `sudo ./install/install.py` installs it.
+  Keep the `netadmin` password it prints.
 - [ ] `sudo ./install/install.py --check` passes (it waits up to five minutes for the collector's first scans).
-- [ ] Over the SSH tunnel (see the README), log in as `netadmin`, change the password, and see every check pass on the **Health** page.
-- [ ] **Devices** lists devices you recognise; give a few a name.
+- [ ] Over the SSH tunnel (see the README), log in as `netadmin` and change the password.
+  Every check passes on the **Health** page.
+- [ ] **Devices** lists devices you recognise.
+  Give a few a name.
 - [ ] From another machine on the LAN, the web port can't be reached on the host's address or the collector's.
 - [ ] Reboot the host: `--check` passes again, and the names are still there.
 - [ ] Upgrade (`sudo netrecon-upgrade`): `--check` passes again.
@@ -20,10 +24,10 @@ Write down anything surprising in `docs/`, without addresses, MACs, hostnames or
 ## Phase 2
 
 - [ ] **Devices** shows `mdns` hostnames and models (Macs, Chromecasts, printers).
-- [ ] **Devices** shows vendors; randomised MACs have none.
+- [ ] **Devices** shows vendors, except for randomised MACs.
 - [ ] `journalctl CONTAINER_NAME=netrecon-collector-1 | grep 'mDNS records have no known MAC'` shows few or none.
 - [ ] Merge two devices, then split one back.
-- [ ] **Events** lists a new device after it joins Wi-Fi; acknowledging it clears the "Now" banner.
+- [ ] **Events** lists a new device after it joins Wi-Fi, and acknowledging it clears the "Now" banner.
 
 Not failures: clients behind a mesh point are untested ([#41](https://github.com/skissane/netrecon/issues/41)), and sleeping phones may be missing until a later phase adds passive discovery.
 
@@ -34,23 +38,28 @@ Not failures: clients behind a mesh point are untested ([#41](https://github.com
 - [ ] **Devices** shows `netbios` hostnames and workgroups (Windows, Samba, NAS devices).
 - [ ] **Devices** shows `rdns` hostnames from the router's reverse DNS.
 - [ ] **Devices** shows `lockdownd` names, models and iOS versions (iPhones and iPads on Wi-Fi).
-- [ ] **Health** shows `Source passive` OK; **Devices** shows `dhcp`, `arp`, `ndp` and `mld` sightings.
-- [ ] **Health** shows `Source mld` OK; **Devices** shows `mld` sightings, unless its scan run says `skipped`.
+- [ ] **Health** shows `Source passive` OK, and **Devices** shows `dhcp`, `arp`, `ndp` and `mld` sightings.
+- [ ] **Health** shows `Source mld` OK.
+  **Devices** shows `mld` sightings, unless its scan run says `skipped`.
 - [ ] **Devices** shows `ssh` banners and host key fingerprints for known SSH servers.
 - [ ] **Devices** identifies a known Tuya device as `tuya`, with its protocol version (check whether TCP 6668 probing disturbs any active local Tuya client such as Home Assistant).
 - [ ] **Cast** shows each Chromecast or Google Cast device with its current app, title and playback state (and clears the title once playback stops).
 
 ## Phase 4
 
-- [ ] On a real LAN device's detail page, click **Scan this device** and confirm the collector runs `nmap --privileged` under `NET_RAW` with a read-only root filesystem, marks the request OK, and records open ports/services and OS facts under **Facts → `nmap`**.
+- [ ] On a real LAN device's detail page, click **Scan this device**.
+  The collector runs `nmap --privileged` under `NET_RAW` with a read-only root filesystem and marks the request OK.
+  It records open ports/services and OS facts under **Facts → `nmap`**.
 - [ ] `journalctl CONTAINER_NAME=netrecon-collector-1 | grep 'host probes'` shows `host probes via <bridge gateway> on <interface>`, not `no bridge gateway`.
-- [ ] On **This machine**'s detail page, `ssh` facts show the host's SSH banner, HASSH and host key fingerprint, `netbios` shows a hostname if Samba is running, and clicking **Scan this machine** completes an on-demand nmap scan without recording the bridge IP or bridge MAC.
+- [ ] On **This machine**'s detail page, `ssh` facts show the host's SSH banner, HASSH and host key fingerprint, and `netbios` shows a hostname if Samba is running.
+  Clicking **Scan this machine** completes an on-demand nmap scan without recording the bridge IP or bridge MAC.
 - [ ] On an ActivityWatch desktop, after `aw_setup.py`, an admin target and a fresh login, `sudo python3 aw_setup.py --user USER --check` passes and the **Health** page's target check is OK.
 - [ ] After `ai_usage_setup.py` and an admin target per tool, `python3 install/ai_usage_setup.py --check` passes, **AI usage samples** show the limits `/usage` shows, and `claude` still works without a new login a day later.
 - [ ] `systemctl is-active netrecon-upgrade.path` is active, `/var/opt/netrecon/upgrade/status.json` shows `state: "idle"` with `preflight.ok: true`, and from inside the `web` container `/upgrade/status.json` is readable and read-only while `/upgrade/request` is writable.
 - [ ] `touch /var/opt/netrecon/upgrade/request` triggers `netrecon-upgrade.service`, transitions `status.json` from `running` to `ok`, captures `netrecon-upgrade` and `install.py --check` in `/var/opt/netrecon/upgrade/upgrade.log`, and ignores a second `touch` while running.
 - [ ] `sudo ./install/install.py --uninstall` stops, disables and removes `netrecon-upgrade.path` and `netrecon-upgrade.service`.
-- [ ] Connecting to a port 5555 TV from the **Android** page asks "Allow USB debugging?" once, with the fingerprint the page shows; after "Always allow", its device page shows adb connected and `adb` facts, and the host's own adb connection to it still works.
+- [ ] Connecting to a port 5555 TV from the **Android** page asks "Allow USB debugging?" once, with the fingerprint the page shows.
+  After "Always allow", its device page shows adb connected and `adb` facts, and the host's own adb connection to it still works.
 - [ ] With the pairing code on an Android 14+ TV's screen, **Find devices** on the **Android** page lists it, and entering the code pairs and connects.
 - [ ] After the port 5555 TV reboots, adb reconnects by itself (write down whether its network debugging survives the reboot).
 - [ ] After an Android 14+ TV reboots and wireless debugging is switched back on, adb reconnects without a new pairing code.
