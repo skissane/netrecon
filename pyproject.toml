@@ -346,14 +346,10 @@ required-status-checks = [{ context = "test", app = "github-actions" }]
 # Keep prose advisory. See AGENTS.md for the prose assessment.
 omit-dependencies = { check = ["prose-check"] }
 omit = [
-    # Posting jobs use the trusted base directly, including before this justfile lands.
-    "patch-coverage-post", "coverage-status-post",
     # Strict mypy is the type checker.
     "pyright",
     # No mechanical reformat to ignore.
     "blame-ignore-revs-check",
-    # No build hooks.
-    "check-build-hooks",
 ]
 
 [tool.ruff]
