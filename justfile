@@ -113,6 +113,10 @@ variables-workflows-check:
 check-justfile:
     {{ repoutils }} check-justfile --just {{ quote(just_executable()) }} --justfile {{ quote(justfile()) }}
 
+# Check that pyproject.toml enables and configures repoutils' hatchling build hooks
+check-build-hooks:
+    uv run repoutils check-build-hooks
+
 # Check that .github/dependabot.yml has the standard updates, with their labels and ignores
 check-dependabot:
     {{ repoutils }} check-dependabot
@@ -189,6 +193,16 @@ diff-cover base='origin/master' *args:
 wait-for-base-coverage *args:
     uv run --locked --only-group repoutils repoutils wait-for-base-coverage "$@"
 
+# Post a patch coverage report (default patch-coverage.md) to a PR as a comment, or update the existing one (--output <file> writes it there instead)
+[positional-arguments]
+patch-coverage-post *args:
+    {{ repoutils }} post-patch-coverage "$@"
+
+# Post the coverage in coverage.xml (and --patch-report) as commit statuses on a commit (argument: its SHA)
+[positional-arguments]
+coverage-status-post *args:
+    {{ repoutils }} post-coverage-status "$@"
+
 # The screenshot tests live outside `testpaths`, so plain `pytest` (and
 # `just test`/`just coverage`) never collects them; `-n 0` because seven pages
 # don't justify a worker per core. Chromium must be installed first: run
@@ -258,7 +272,7 @@ just-fmt-check:
     {{ quote(just_executable()) }} --justfile {{ quote(justfile()) }} --fmt --check
 
 # Run every check (no fixes, no tests)
-check: requirements-check lint-workflows whitespace-check screenshots-dir-check sentence-per-line-check links-check doubled-spaces-check blame-ignore-revs-check lock-platforms-check check-pins actions-lock-check secrets-workflows-check variables-workflows-check check-justfile check-workflows check-checkout-credentials check-dependabot lint fmt-check mypy templates-lint templates-fmt-check just-fmt-check duplicate-code-check check-agents-md
+check: requirements-check lint-workflows whitespace-check screenshots-dir-check sentence-per-line-check links-check doubled-spaces-check blame-ignore-revs-check lock-platforms-check check-pins actions-lock-check secrets-workflows-check variables-workflows-check check-justfile check-build-hooks check-workflows check-checkout-credentials check-dependabot lint fmt-check mypy templates-lint templates-fmt-check just-fmt-check duplicate-code-check check-agents-md
 
 # Autofix lint issues and reformat code, templates and the justfile
 fix: requirements-fix doubled-spaces-fix pins-fix actions-lock lint-fix fmt templates-fmt just-fmt

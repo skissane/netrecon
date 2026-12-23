@@ -26,7 +26,7 @@ CI's `dependabot-fix` job runs on PRs whose actor is `dependabot[bot]`.
 It re-locks `uv.lock` with the pinned uv from the merge base, syncs the `pyproject.toml` minimums to it, and uploads any commit as a Git bundle.
 It holds no write-capable token, as `uv lock` may run a bumped sdist's build backend.
 `dependabot-push` runs nothing from the branch: it checks that the bundle is one commit on the PR head changing only `pyproject.toml` and `uv.lock`, and pushes it with a lease.
-When it pushes, that run's `test`, `screenshots` and `exolot` are skipped, and the run the push triggers checks the fixed commit.
+When it pushes, that run's `test`, `check-and-build`, `coverage`, `screenshots` and `exolot` are skipped, and the run the push triggers checks the fixed commit.
 
 The push uses `DEPENDABOT_FIX_TOKEN`, which must be a Dependabot secret (Settings → Secrets and variables → Dependabot), as Dependabot's runs get no Actions secrets.
 Use a fine-grained personal access token for this repository with Contents read and write only, without Workflows, so a bundle can't change workflows.
@@ -165,7 +165,7 @@ Add any new push or merge automation in its own PR, so its permissions get their
 
 CI runs `just check-workflows`, `just check-checkout-credentials` and `just check-justfile` through `just check`.
 See pyproject.toml for the exact omissions.
-Existing matrix reports and combined test/build steps replace separate standard jobs.
+Existing matrix reports replace separate standard jobs.
 Publishing to PyPI is outside scope.
 
 To trial a workflow once its token is set up, trigger it as its section describes: dispatch **Bump uv** on master, **Dependabot merge** on master with `dry-run` first, `/autofix` on a PR, and wait for a Dependabot PR for `dependabot-push`.
@@ -180,6 +180,7 @@ The declarations were applied with `just github-settings-ensure` in December 202
 
 The main ruleset follows the default branch (master), blocks deletion and force pushes and requires linear history through squash-only PRs.
 Admins follow the same rules, with zero required approvals so a sole maintainer can merge after CI passes.
+CI's `test`, `check-and-build` and `coverage` jobs are required.
 GitHub Actions reported `test` successfully on [ordinary PR #161](https://github.com/skissane/netrecon/actions/runs/49062716918/job/150917839749) and [Dependabot PR #141](https://github.com/skissane/netrecon/actions/runs/49052308814/job/150884011165).
 Keep conditional reports and maintenance jobs optional because they can be skipped.
 
