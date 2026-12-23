@@ -46,6 +46,7 @@ dev = [
     "djlint>=1.54.8",
     "exolot>=0.7.0",
     "jactionlint>=2.7.1",
+    "pylint>=4.2.1",
     "pytest>=9.2.0",
     "pytest-cov>=7.1.0",
     "pytest-django>=4.14.0",

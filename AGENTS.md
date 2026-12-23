@@ -33,6 +33,7 @@ When you change the CI workflow's steps, change the `ci` recipe to match.
 - `just docker-build` and `just docker-smoke` build the image and check it answers.
 - `just compose-check` validates `compose/compose.yaml` with the values in `compose/example.env`.
 - `just screenshots` saves light and dark screenshots of admin pages to the gitignored `screenshots/` directory.
+  Install its Chromium first with `uv run --group screenshots playwright install chromium`.
 
 ### Screenshots
 
@@ -43,13 +44,15 @@ The fake data follows the privacy rules above: documentation addresses, MACs fro
 When you add or change a page, add it to `test_page`'s list and extend the fake data so the page has something to show.
 On a pull request, the `screenshots` job takes them and `post-screenshots` posts them as one PR comment, edited on each push.
 Posting needs a `SCREENSHOTS_TOKEN` Actions secret: a fine-grained personal access token for this repository that can upload comment attachments, which `GITHUB_TOKEN` can't.
-`just ci` leaves the screenshots out because the first run downloads Chromium.
+`just ci` leaves the screenshots out because they need Chromium.
 
 ### Repository checks
 
 `just check-justfile` checks recipe names and dependencies against the repoutils standard.
 The omissions in `pyproject.toml` explain which recipes do not apply here.
 `just check-pins` checks tool versions and consistent action references.
+`just duplicate-code-check` fails on copy-pasted blocks of more than 20 lines in `src`, found with pylint.
+`just check-agents-md` checks this file stays within the 32 KiB that Codex reads.
 `just actions-lock-check` verifies the workflow lock and `just actions-lock` refreshes it.
 
 Run `just exolot` to reproduce the advisory Exolot report for lines changed since the merge base with `origin/master`, or pass a base commit as in `just exolot BASE_SHA`.

@@ -180,15 +180,15 @@ wait-for-base-coverage *args:
 
 # The screenshot tests live outside `testpaths`, so plain `pytest` (and
 # `just test`/`just coverage`) never collects them; `-n 0` because seven pages
-# don't justify a worker per core. `playwright install` is a quick no-op once
-# its Chromium is downloaded. The admin header shows NETRECON_COMMIT_ID, so
-# it's set to HEAD unless already set; CI sets it to a PR's head commit, because
-# on a PR actions/checkout checks out a merge commit instead.
+# don't justify a worker per core. Chromium must be installed first: run
+# `uv run --group screenshots playwright install chromium`, as CI's
+# take-screenshots action does. The admin header shows NETRECON_COMMIT_ID, so
+# it's set to SCREENSHOTS_COMMIT_ID, or HEAD if that's unset; CI sets that to a
+# PR's head commit, because on a PR actions/checkout checks out a merge commit.
 
 # Take the screenshots that `screenshots-post` posts, into the screenshots directory
 screenshots:
-    uv run --group screenshots playwright install chromium
-    NETRECON_COMMIT_ID="${NETRECON_COMMIT_ID:-$(git rev-parse HEAD)}" uv run --group dev --group screenshots pytest screenshot_tests -n 0
+    NETRECON_COMMIT_ID="${SCREENSHOTS_COMMIT_ID:-$(git rev-parse HEAD)}" uv run --group dev --group screenshots pytest screenshot_tests -n 0
 
 # Post the screenshots directory's PNGs to a PR as a comment, or update the existing one
 [positional-arguments]

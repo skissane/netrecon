@@ -32,6 +32,8 @@ on:
 # in step. Every comment, on an issue too, starts a run, whose jobs skip it.
 run-name: "Comment on #${{ github.event.issue.number }}"
 
+permissions: {}
+
 env:
   PYTHONUNBUFFERED: "1"
 

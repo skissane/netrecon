@@ -13,8 +13,7 @@ concurrency:
   group: ${{ github.event_name == 'pull_request' && format('ci.yml-{0}', github.event.pull_request.number) || github.run_id }}
   cancel-in-progress: true
 
-permissions:
-  contents: read
+permissions: {}
 
 jobs:
   # Skips a commit dependabot-fix is replacing, as do test and screenshots.
@@ -23,6 +22,8 @@ jobs:
     if: ${{ always() && github.event_name == 'pull_request' && (needs.dependabot-fix.result == 'skipped' || (needs.dependabot-fix.result == 'success' && !needs.dependabot-fix.outputs.head)) }}
     runs-on: ubuntu-latest
     timeout-minutes: 15
+    permissions:
+      contents: read
     steps:
       - uses: actions/checkout@v7.0.1
         with:
@@ -237,39 +238,21 @@ jobs:
     if: ${{ always() && (needs.dependabot-fix.result == 'skipped' || (needs.dependabot-fix.result == 'success' && !needs.dependabot-fix.outputs.head)) }}
     runs-on: ubuntu-latest
     timeout-minutes: 15
+    permissions:
+      contents: read
     steps:
       - uses: actions/checkout@v7.0.1
         with:
           persist-credentials: false
 
-      - name: Set up uv and just
-        uses: sjktools/repoutils/.github/actions/setup-uv-just@v0.6.5
+      # Installs Chromium, runs `just screenshots` and uploads the screenshots
+      # artifact. It passes the PR's head commit, not the merge commit checked
+      # out, for the admin header to show.
+      - name: Take screenshots
+        uses: sjktools/repoutils/.github/actions/take-screenshots@v0.6.5
         with:
           uv-version: "0.13.7"
           just-version: "1.58.0"
-
-      # No --with-deps: the runner image already has the system libraries
-      # headless Chromium needs. A step of its own so its time shows
-      # separately; just screenshots' `playwright install` is then a no-op.
-      - name: Install Playwright Chromium
-        run: uv run --group screenshots playwright install chromium
-
-      # On a PR, the checkout is a merge commit; show the PR's head commit in
-      # the admin header instead, the one the screenshot comment names.
-      - name: Take screenshots
-        env:
-          NETRECON_COMMIT_ID: ${{ github.event.pull_request.head.sha || github.sha }}
-        run: just screenshots
-
-      # Even if a screenshot test failed, the ones taken may show why.
-      - name: Upload screenshots
-        if: ${{ !cancelled() }}
-        uses: actions/upload-artifact@v7.0.2
-        with:
-          name: screenshots
-          path: screenshots/*.png
-          if-no-files-found: error
-          retention-days: 14
 
   # Posts the screenshots artifact to the PR as a github-actions[bot] comment,
   # or edits the one posted before. Attachment uploads need a user token, so
