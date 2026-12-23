@@ -97,9 +97,9 @@ added-strings *args:
 exolot base='origin/master':
     uv run --locked --group dev exolot --exit-zero --format github-comment --changed-only --diff-base "$1"
 
-# Review prose without failing on suggestions
+# Check Markdown prose for long, clause-heavy sentences, or too many short ones
 prose-check:
-    {{ repoutils }} check-prose --exit-zero
+    {{ repoutils }} check-prose
 
 # Compare workflow secret references with pyproject.toml
 secrets-workflows-check:
@@ -272,7 +272,7 @@ just-fmt-check:
     {{ quote(just_executable()) }} --justfile {{ quote(justfile()) }} --fmt --check
 
 # Run every check (no fixes, no tests)
-check: requirements-check lint-workflows whitespace-check screenshots-dir-check sentence-per-line-check links-check doubled-spaces-check blame-ignore-revs-check lock-platforms-check check-pins actions-lock-check secrets-workflows-check variables-workflows-check check-justfile check-build-hooks check-workflows check-checkout-credentials check-dependabot lint fmt-check mypy templates-lint templates-fmt-check just-fmt-check duplicate-code-check check-agents-md
+check: requirements-check lint-workflows whitespace-check screenshots-dir-check sentence-per-line-check links-check doubled-spaces-check prose-check blame-ignore-revs-check lock-platforms-check check-pins actions-lock-check secrets-workflows-check variables-workflows-check check-justfile check-build-hooks check-workflows check-checkout-credentials check-dependabot lint fmt-check mypy templates-lint templates-fmt-check just-fmt-check duplicate-code-check check-agents-md
 
 # Autofix lint issues and reformat code, templates and the justfile
 fix: requirements-fix doubled-spaces-fix pins-fix actions-lock lint-fix fmt templates-fmt just-fmt

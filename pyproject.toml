@@ -348,8 +348,6 @@ required-status-checks = [
 ]
 
 [tool.repoutils.justfile]
-# Keep prose advisory. See AGENTS.md for the prose assessment.
-omit-dependencies = { check = ["prose-check"] }
 omit = [
     # Strict mypy is the type checker.
     "pyright",

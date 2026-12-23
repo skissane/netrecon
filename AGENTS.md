@@ -22,13 +22,16 @@ If you are handed real output to work from (for example to write a parser), repl
 
 ## Commands
 
-CI (`.github/workflows/ci.yml`) runs the `justfile`'s recipes; `just ci` runs everything CI runs, and `just --list` shows the individual recipes.
+CI (`.github/workflows/ci.yml`) runs the `justfile`'s recipes.
+`just ci` runs everything CI runs, and `just --list` shows the individual recipes.
 When you change the CI workflow's steps, change the `ci` recipe to match.
 
 - `just sync` installs the dependencies, including the dev group.
 - The dev group includes repoutils, which runs the whitespace and sentence checks and makes `just lint` fail on Ruff warnings.
-- `just check` runs every check without fixing anything; `just fix` applies the automatic fixes.
-- `just test` runs the tests; `just coverage` runs them with a coverage report.
+- `just check` runs every check without fixing anything.
+  `just fix` applies the automatic fixes.
+- `just test` runs the tests.
+  `just coverage` runs them with a coverage report.
 - `just run` runs the development server against a database in the repository root.
 - `just docker-build` and `just docker-smoke` build the image and check it answers.
 - `just compose-check` validates `compose/compose.yaml` with the values in `compose/example.env`.
@@ -67,9 +70,11 @@ Use the default rules, except those turned off in `pyproject.toml`'s `[tool.exol
 `just added-strings` reports new suppression comments relative to `origin/master` by default.
 Check matches inside multiline strings manually because the report reads one added line at a time.
 CI runs both in the `long-files` and `added-strings` jobs and posts each report as one PR comment, edited on each push.
-Both reports and `just prose-check` are advisory and run separately from `just check`.
-The default limits flag the module descriptions here, README instructions and the manual checklist.
-Review those passages for clarity separately from automatic formatting.
+Both reports are advisory and run separately from `just check`.
+
+`just check` includes `just prose-check`, which fails when a file has too many long, clause-heavy or very short sentences.
+Reword the sentences it lists and keep every condition and reason they give.
+
 No bulk reformat was needed for these checks.
 After a bulk reformat merges, add its commit's hash on `master` to `.git-blame-ignore-revs`, so `git blame` skips it.
 Running any `just` recipe points Git's `blame.ignoreRevsFile` at that file, and `just blame-ignore-revs-check` checks it.
@@ -86,11 +91,13 @@ Running any `just` recipe points Git's `blame.ignoreRevsFile` at that file, and 
 - `src/netrecon/cloudflare/` is `netrecon-cf`, a workstation command for the Cloudflare configuration netrecon runs behind (#192): `api.py` is the REST client, `credentials.py` finds the token (`CLOUDFLARE_API_TOKEN` or `cf`'s stored OAuth token), `dump.py` fetches and normalizes, `check.py` validates the normalized dump against what netrecon needs, and `apply.py` plans and makes the writes that make the check pass.
   It doesn't use Django, so the Health page's drift check (#196) can reuse it.
 - `tests/fixtures/` holds synthetic tool output for the parser tests.
-- `screenshot_tests/` holds the screenshot tests and their made-up network; `screenshots/` is where they write.
+- `screenshot_tests/` holds the screenshot tests and their made-up network.
+  They write to `screenshots/`.
 - `compose/` holds the static Compose file and an example of the per-host env file.
 - `docs/spike.md` records how Docker behaved on a real host (the Phase 0 spike).
 - `docs/checklist.md` is the manual checklist to run on the real host after each phase.
-- `PLAN.md` is the design; the GitHub issues track the work, labelled by phase.
+- `PLAN.md` is the design.
+  The GitHub issues track the work and are labelled by phase.
 
 ## Conventions
 
