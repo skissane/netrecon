@@ -71,12 +71,13 @@ Use the default rules, except those turned off in `pyproject.toml`'s `[tool.exol
 Check matches inside multiline strings manually because the report reads one added line at a time.
 CI runs both in the `long-files` and `added-strings` jobs and posts each report as one PR comment, edited on each push.
 Both reports are advisory and run separately from `just check`.
-No bulk reformat was needed for these checks.
 
 `just check` includes `just prose-check`, which fails when a file has too many long, clause-heavy or very short sentences.
 Reword the sentences it lists and keep every condition and reason they give.
 
-When a reformat warrants a blame exclusion, add `.git-blame-ignore-revs`, enable its validation and run `repoutils git-config-setup` from the justfile.
+No bulk reformat was needed for these checks.
+After a bulk reformat merges, add its commit's hash on `master` to `.git-blame-ignore-revs`, so `git blame` skips it.
+Running any `just` recipe points Git's `blame.ignoreRevsFile` at that file, and `just blame-ignore-revs-check` checks it.
 
 ## Layout
 

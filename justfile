@@ -2,6 +2,13 @@ set minimum-version := '1.58.0'
 
 repoutils := 'uv run --only-group repoutils repoutils'
 
+# Dummy assignment, so every recipe run sets up the repo's local Git config
+# (see `repoutils git-config-setup`). `eager` makes just evaluate it even though
+# nothing uses it, whether or not `set lazy` is on (casey/just#3759). It's
+# --frozen, unlike `repoutils`, as otherwise it would update a stale uv.lock
+# before `lock-check` could report it.
+eager _ := shell('uv run --frozen --only-group repoutils repoutils git-config-setup')
+
 # List available recipes
 default:
     @just --list
@@ -62,6 +69,10 @@ requirements-check:
 requirements-fix:
     {{ repoutils }} requirements-min-versions fix
     uv lock
+
+# Check that .git-blame-ignore-revs lists only full hashes of commits in the target's history (default: $BLAME_IGNORE_REVS_TARGET, else HEAD; CI passes a PR's base, as a PR's own commits are lost when it's squash-merged)
+blame-ignore-revs-check target=env("BLAME_IGNORE_REVS_TARGET", "HEAD"):
+    {{ repoutils }} check-blame-ignore-revs {{ quote(target) }}
 
 # Check uv, just and GitHub Actions version references
 check-pins:
@@ -261,7 +272,7 @@ just-fmt-check:
     {{ quote(just_executable()) }} --justfile {{ quote(justfile()) }} --fmt --check
 
 # Run every check (no fixes, no tests)
-check: requirements-check lint-workflows whitespace-check screenshots-dir-check sentence-per-line-check links-check doubled-spaces-check prose-check lock-platforms-check check-pins actions-lock-check secrets-workflows-check variables-workflows-check check-justfile check-build-hooks check-workflows check-checkout-credentials check-dependabot lint fmt-check mypy templates-lint templates-fmt-check just-fmt-check duplicate-code-check check-agents-md
+check: requirements-check lint-workflows whitespace-check screenshots-dir-check sentence-per-line-check links-check doubled-spaces-check prose-check blame-ignore-revs-check lock-platforms-check check-pins actions-lock-check secrets-workflows-check variables-workflows-check check-justfile check-build-hooks check-workflows check-checkout-credentials check-dependabot lint fmt-check mypy templates-lint templates-fmt-check just-fmt-check duplicate-code-check check-agents-md
 
 # Autofix lint issues and reformat code, templates and the justfile
 fix: requirements-fix doubled-spaces-fix pins-fix actions-lock lint-fix fmt templates-fmt just-fmt

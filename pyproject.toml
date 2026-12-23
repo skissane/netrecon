@@ -351,8 +351,6 @@ required-status-checks = [
 omit = [
     # Strict mypy is the type checker.
     "pyright",
-    # No mechanical reformat to ignore.
-    "blame-ignore-revs-check",
 ]
 
 [tool.ruff]
