@@ -16,7 +16,8 @@ concurrency:
 permissions: {}
 
 jobs:
-  # Skips a commit dependabot-fix is replacing, as do test and screenshots.
+  # Skips a commit dependabot-fix is replacing, as do test, build, coverage and
+  # screenshots.
   exolot:
     needs: dependabot-fix
     if: ${{ always() && github.event_name == 'pull_request' && (needs.dependabot-fix.result == 'skipped' || (needs.dependabot-fix.result == 'success' && !needs.dependabot-fix.outputs.head)) }}
@@ -149,20 +150,91 @@ jobs:
           path: ${{ runner.temp }}/step-summaries/
           if-no-files-found: ignore
 
-  # Skipped when dependabot-fix commits a fix: the run its push triggers tests
-  # the fixed commit. Its dependents check needs.test.result themselves.
+  # Skipped when dependabot-fix commits a fix, as are build and coverage: the
+  # run its push triggers tests the fixed commit. The jobs run in parallel, and
+  # the main ruleset (see pyproject.toml) requires all three.
   test:
     needs: dependabot-fix
     if: ${{ always() && (needs.dependabot-fix.result == 'skipped' || (needs.dependabot-fix.result == 'success' && !needs.dependabot-fix.outputs.head)) }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Set up uv and just
+        uses: sjktools/repoutils/.github/actions/setup-uv-just@v0.6.5
+        with:
+          uv-version: "0.13.7"
+          just-version: "1.58.0"
+          sync: "true"
+
+      - name: Run tests
+        run: just test
+
+  build:
+    # The ruleset requires this check by name, the same one as in repoutils.
+    name: check-and-build
+    needs: dependabot-fix
+    if: ${{ always() && (needs.dependabot-fix.result == 'skipped' || (needs.dependabot-fix.result == 'success' && !needs.dependabot-fix.outputs.head)) }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+
+      # `just sync` comes after lock-check, as it would update uv.lock.
+      - name: Set up uv and just
+        uses: sjktools/repoutils/.github/actions/setup-uv-just@v0.6.5
+        with:
+          uv-version: "0.13.7"
+          just-version: "1.58.0"
+
+      - name: Check lockfile is up to date
+        run: just lock-check
+
+      - name: Install dependencies
+        run: just sync
+
+      - name: Install gh-actions-lock
+        uses: sjktools/repoutils/.github/actions/install-gh-actions-lock@v0.6.5
+
+      - name: Run repository checks
+        run: just check
+        env:
+          GH_TOKEN: ${{ github.token }}
+
+      - name: Check the Compose file
+        run: just compose-check
+
+      - name: Build Docker image
+        run: just docker-build
+
+      - name: Smoke test Docker image
+        run: just docker-smoke
+
+  # Dependents check this job's outputs themselves, as its ancestor
+  # dependabot-fix is skipped on most runs.
+  coverage:
+    needs: dependabot-fix
+    if: ${{ always() && (needs.dependabot-fix.result == 'skipped' || (needs.dependabot-fix.result == 'success' && !needs.dependabot-fix.outputs.head)) }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
     permissions:
       contents: read
       checks: read
       statuses: read
     outputs:
       reports: ${{ steps.reports.outcome }}
-    runs-on: ubuntu-latest
-    timeout-minutes: 45
     steps:
+      # Full history so diff-cover can find the merge base.
       - uses: actions/checkout@v7.0.1
         with:
           persist-credentials: false
@@ -173,23 +245,7 @@ jobs:
         with:
           uv-version: "0.13.7"
           just-version: "1.58.0"
-
-      - name: Set up Python
-        run: uv python install
-
-      - name: Install gh-actions-lock
-        uses: sjktools/repoutils/.github/actions/install-gh-actions-lock@v0.6.5
-
-      - name: Check lockfile is up to date
-        run: just lock-check
-
-      - name: Install dependencies
-        run: just sync
-
-      - name: Run repository checks
-        run: just check
-        env:
-          GH_TOKEN: ${{ github.token }}
+          sync: "true"
 
       - name: Run tests with coverage
         id: tests
@@ -230,15 +286,6 @@ jobs:
             coverage.xml
             patch-coverage.json
             patch-coverage.md
-
-      - name: Check the Compose file
-        run: just compose-check
-
-      - name: Build Docker image
-        run: just docker-build
-
-      - name: Smoke test Docker image
-        run: just docker-smoke
 
   # Takes light and dark screenshots of admin pages showing a made-up network
   # (screenshot_tests/), for post-screenshots to show on the PR.
@@ -300,9 +347,9 @@ jobs:
           screenshots-token: ${{ secrets.SCREENSHOTS_TOKEN }}
 
   post-patch-coverage:
-    needs: test
+    needs: coverage
     if: >-
-      !cancelled() && needs.test.outputs.reports == 'success' &&
+      !cancelled() && needs.coverage.outputs.reports == 'success' &&
       github.event_name == 'pull_request' &&
       github.event.pull_request.head.repo.full_name == github.repository &&
       github.event.pull_request.user.login != 'dependabot[bot]' &&
@@ -343,9 +390,9 @@ jobs:
             --base "$BASE" --run-url "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID"
 
   post-coverage-status:
-    needs: test
+    needs: coverage
     if: >-
-      !cancelled() && needs.test.outputs.reports == 'success' &&
+      !cancelled() && needs.coverage.outputs.reports == 'success' &&
       (github.event_name == 'push' || (github.event_name == 'pull_request' &&
       github.event.pull_request.head.repo.full_name == github.repository &&
       github.event.pull_request.user.login != 'dependabot[bot]' &&
