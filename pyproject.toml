@@ -518,7 +518,3 @@ message = "Avoid silencing a whole module. Prefer a targeted fix or a line-speci
 regex = '^\s*if (typing\.)?TYPE_CHECKING\b'
 name = "if TYPE_CHECKING:"
 message = "Import at runtime unless that causes an import cycle or a measurable cost."
-
-[tool.repoutils.workflows]
-# CI invokes posting commands directly.
-omit-actions."ci.yml" = ["post-patch-coverage", "post-coverage-status"]
