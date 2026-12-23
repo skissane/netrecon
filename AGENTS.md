@@ -66,6 +66,7 @@ Use the default rules, except those turned off in `pyproject.toml`'s `[tool.exol
 `just long-files` flags Python files over 500 lines outside migrations and allows 1,000 lines under `tests/` so related cases can share fixtures.
 `just added-strings` reports new suppression comments relative to `origin/master` by default.
 Check matches inside multiline strings manually because the report reads one added line at a time.
+CI runs both in the `long-files` and `added-strings` jobs and posts each report as one PR comment, edited on each push.
 Both reports and `just prose-check` are advisory and run separately from `just check`.
 The default limits flag the module descriptions here, README instructions and the manual checklist.
 Review those passages for clarity separately from automatic formatting.
