@@ -346,7 +346,7 @@ required-status-checks = [{ context = "test", app = "github-actions" }]
 # Keep prose advisory. See AGENTS.md for the prose assessment.
 omit-dependencies = { check = ["prose-check"] }
 omit = [
-    # Posting jobs use the trusted base directly, including before this justfile lands.
+    # CI posts coverage with repoutils' actions.
     "patch-coverage-post", "coverage-status-post",
     # Strict mypy is the type checker.
     "pyright",
@@ -519,7 +519,7 @@ name = "if TYPE_CHECKING:"
 message = "Import at runtime unless that causes an import cycle or a measurable cost."
 
 [tool.repoutils.workflows]
-# CI combines build and coverage in test, runs reports as a matrix and
-# invokes posting commands directly.
+# CI combines build and coverage in test, and runs the long-files and
+# added-strings reports as a matrix that invokes repoutils directly.
 omit-jobs."ci.yml" = ["build", "coverage", "long-files", "added-strings"]
-omit-actions."ci.yml" = ["post-patch-coverage", "post-coverage-status", "long-files", "added-strings"]
+omit-actions."ci.yml" = ["long-files", "added-strings"]
