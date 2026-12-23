@@ -340,20 +340,21 @@ required-approving-review-count = 0
 [tool.repoutils.rulesets.main.rules.required-status-checks]
 # Require branches to be up to date, so checks ran against what the PR merges into.
 strict-required-status-checks-policy = true
-required-status-checks = [{ context = "test", app = "github-actions" }]
+# These are ci.yml's build, coverage and test jobs, which always run on a PR's final commit.
+required-status-checks = [
+    { context = "check-and-build", app = "github-actions" },
+    { context = "coverage", app = "github-actions" },
+    { context = "test", app = "github-actions" },
+]
 
 [tool.repoutils.justfile]
 # Keep prose advisory. See AGENTS.md for the prose assessment.
 omit-dependencies = { check = ["prose-check"] }
 omit = [
-    # CI posts coverage with repoutils' actions.
-    "patch-coverage-post", "coverage-status-post",
     # Strict mypy is the type checker.
     "pyright",
     # No mechanical reformat to ignore.
     "blame-ignore-revs-check",
-    # No build hooks.
-    "check-build-hooks",
 ]
 
 [tool.ruff]
@@ -519,7 +520,7 @@ name = "if TYPE_CHECKING:"
 message = "Import at runtime unless that causes an import cycle or a measurable cost."
 
 [tool.repoutils.workflows]
-# CI combines build and coverage in test, and runs the long-files and
-# added-strings reports as a matrix that invokes repoutils directly.
-omit-jobs."ci.yml" = ["build", "coverage", "long-files", "added-strings"]
+# CI runs the long-files and added-strings reports as a matrix that invokes
+# repoutils directly.
+omit-jobs."ci.yml" = ["long-files", "added-strings"]
 omit-actions."ci.yml" = ["long-files", "added-strings"]
