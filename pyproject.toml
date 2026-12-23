@@ -37,7 +37,7 @@ build-backend = "hatchling.build"
 packages = ["src/netrecon"]
 
 [dependency-groups]
-repoutils = ["repoutils>=0.6.5"]
+repoutils = ["repoutils>=0.6.6"]
 dev = [
     { include-group = "repoutils" },
     "coverage>=7.18.0",
@@ -267,6 +267,11 @@ description = "Makes something that already works better"
 name = "type:maintenance"
 color = "5319e7"
 description = "Refactoring, CI and dependency updates"
+
+[[tool.repoutils.labels]]
+name = "upgrade:repoutils"
+color = "ededed"
+description = "Changes the next upgrade of repoutils needs"
 
 [[tool.repoutils.labels]]
 name = "wontfix"
