@@ -4,7 +4,7 @@ Dependabot PRs are corrected in two ways.
 CI's `dependabot-push` job pushes the `pyproject.toml` minimums and `uv.lock` without being asked (see [Dependabot lock corrections](#dependabot-lock-corrections)).
 For formatting or a stale `actions.lock`, comment `/autofix` on the PR (see [PR Fixes](#pr-fixes)).
 
-`dependabot-push`, [PR Fixes](#pr-fixes), [Bump uv](#bump-uv), [Bump just](#bump-just) and [Claude](#claude-workflows) are the only automated pushes, and [Dependabot merge](#dependabot-merge) is the only automated merge.
+`dependabot-push`, [PR Fixes](#pr-fixes), [Bump uv](#bump-uv), [Bump just](#bump-just), [Bump GitHub releases](#bump-github-releases) and [Claude](#claude-workflows) are the only automated pushes, and [Dependabot merge](#dependabot-merge) is the only automated merge.
 
 ## Dependabot lock corrections
 
@@ -102,6 +102,23 @@ Setup:
 2. Create the `just-bump` environment with deployment branches limited to master (`just github-settings-ensure` does this from `pyproject.toml`).
 3. Add the token to that environment as `JUST_BUMP_TOKEN`.
 
+## Bump GitHub releases
+
+**Bump GitHub releases** (`bump-github-releases.yml`) runs Monday at 07:17 UTC, or by manual dispatch on master.
+It opens a PR when awatcher, which `install/aw_setup.py` installs on desktops, has a newer release at least seven days old.
+The PR changes the pins in `install/awatcher-pins.toml` and the download URL and SHA-256 digest in `aw_setup.py`.
+It does nothing if there is no such release or that release's PR is open.
+If you close the PR and keep its branch, later runs fail until there is a newer release; if you delete the branch, the next run opens the PR again.
+CI doesn't download awatcher, so before merging, run the PR's `aw_setup.py` on a desktop.
+It opens the PR with `RELEASES_BUMP_TOKEN` in the `github-releases-bump` environment, which only master can deploy to.
+To bump by hand, run `just github-releases-bump`.
+
+Setup:
+
+1. Create a fine-grained personal access token for this repository with Contents and Pull requests read and write.
+2. Create the `github-releases-bump` environment with deployment branches limited to master (`just github-settings-ensure` does this from `pyproject.toml`).
+3. Add the token to that environment as `RELEASES_BUMP_TOKEN`.
+
 ## Dependabot merge
 
 **Dependabot merge** (`dependabot-merge.yml`) runs only by manual dispatch on master.
@@ -171,10 +188,10 @@ It requires the variable on master and same-repository PRs, and fails there unti
 Every push with a personal access token keeps generation apart from the write: CI's `dependabot-fix` and `dependabot-push`, **Bump uv**'s `bump` and `push`, and [PR Fixes](#pr-fixes)' `fix.yml` and `fix-push.yml`.
 The job that holds the token runs nothing from the branch it writes to.
 The Claude workflows push through the Claude GitHub App instead, and only for users with write access.
-**Dependabot merge** and **Bump just** run no code from the repository, so they need no such split.
+**Dependabot merge**, **Bump just** and **Bump GitHub releases** run no code from the repository, so they need no such split.
 `/autofix` acts only on an explicit comment from the owner on a same-repository PR, and [PR Fixes](#pr-fixes) rejects stale heads and validates the bundle's commits and file list in master's `fix-push.yml` before a leased push.
 `AUTOFIX_TOKEN` needs Workflows write for `actions.lock` alone, so the job refuses any other change under `.github/workflows`.
-Only `UV_BUMP_TOKEN`, `JUST_BUMP_TOKEN` and `DEPENDABOT_MERGE_TOKEN` can open or merge PRs; `AUTOFIX_TOKEN` and `DEPENDABOT_FIX_TOKEN` only push to an open PR's branch.
+Only `UV_BUMP_TOKEN`, `JUST_BUMP_TOKEN`, `RELEASES_BUMP_TOKEN` and `DEPENDABOT_MERGE_TOKEN` can open or merge PRs; `AUTOFIX_TOKEN` and `DEPENDABOT_FIX_TOKEN` only push to an open PR's branch.
 Every push or merge token is a fine-grained personal access token for this repository alone, held in an environment only master can deploy to, except `DEPENDABOT_FIX_TOKEN`, which has to be a Dependabot secret.
 Add any new push or merge automation in its own PR, so its permissions get their own review.
 
@@ -182,7 +199,7 @@ CI runs `just check-workflows`, `just check-checkout-credentials` and `just chec
 See pyproject.toml for the exact omissions.
 Publishing to PyPI is outside scope.
 
-To trial a workflow once its token is set up, trigger it as its section describes: dispatch **Bump uv** or **Bump just** on master, **Dependabot merge** on master with `dry-run` first, `/autofix` on a PR, and wait for a Dependabot PR for `dependabot-push`.
+To trial a workflow once its token is set up, trigger it as its section describes: dispatch **Bump uv**, **Bump just** or **Bump GitHub releases** on master, **Dependabot merge** on master with `dry-run` first, `/autofix` on a PR, and wait for a Dependabot PR for `dependabot-push`.
 Check the `GITHUB_TOKEN` permissions in job setup, the job summary, and that only the expected branch or PR changed.
 `just inspect-secrets` checks that every declared token except `DEPENDABOT_FIX_TOKEN` is valid and not about to expire.
 

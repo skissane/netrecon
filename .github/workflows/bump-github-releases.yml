@@ -1,0 +1,51 @@
+name: Bump GitHub releases
+
+# Opens a PR for each [tool.repoutils.github-releases] table in pyproject.toml
+# whose project has a newer release, with `repoutils github-releases bump --pr`.
+# The only one is awatcher, which install/aw_setup.py installs on desktops. It
+# counts only a release that isn't a draft or a prerelease and was published at
+# least seven days ago. It takes the asset's digest from GitHub's releases API
+# and downloads nothing. It does nothing if there's no such release, or if that
+# release's PR is already open.
+#
+# It runs weekly. Run it by hand from master to bump sooner.
+#
+# One job, which runs the github-releases-bump action (see
+# docs/maintenance.md). It runs only repoutils, from the action's commit, with
+# the runner's python3, installing nothing and running nothing from the branch
+# or from the pinned projects, so unlike Bump uv it needs no job without the
+# token. The action is the job's only step, as it checks out master with the
+# token. It doesn't check the branch, so the job's `if` does.
+#
+# RELEASES_BUMP_TOKEN lives in the github-releases-bump environment,
+# which only master can deploy to. It needs Contents and Pull requests write.
+# It's a token rather than the GITHUB_TOKEN as a PR a GITHUB_TOKEN opens starts
+# no CI.
+on:
+  schedule:
+    - cron: "17 7 * * 1"
+  workflow_dispatch:
+
+concurrency:
+  group: bump-github-releases
+
+permissions: {}
+
+env:
+  PYTHONUNBUFFERED: "1"
+
+jobs:
+  bump:
+    if: github.ref == format('refs/heads/{0}', github.event.repository.default_branch)
+    runs-on: ubuntu-latest
+    environment: github-releases-bump
+    # RELEASES_BUMP_TOKEN does the writing.
+    permissions:
+      contents: read
+    timeout-minutes: 5
+
+    steps:
+      - name: Open the pull requests
+        uses: sjktools/repoutils/.github/actions/github-releases-bump@v0.6.9
+        with:
+          token: ${{ secrets.RELEASES_BUMP_TOKEN }}

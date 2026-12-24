@@ -41,6 +41,7 @@ import sys
 import tempfile
 import tomllib
 import urllib.error
+import urllib.parse
 import urllib.request
 from collections.abc import Callable, Collection, Sequence
 from datetime import UTC, datetime
@@ -51,7 +52,7 @@ SSH_USER = "netrecon-aw"
 DEFAULT_PORT = 5601
 NOLOGIN = "/usr/sbin/nologin"
 
-AWATCHER_VERSION = "0.4.0-1"
+# `repoutils github-releases bump` rewrites the URL and digest (see awatcher-pins.toml): keep each one string literal.
 AWATCHER_URL = "https://github.com/2e3s/awatcher/releases/download/v0.4.0/awatcher_0.4.0-1_amd64.deb"
 AWATCHER_SHA256 = "6c746f19cb10da55d6da0511acecbea8c5dd53cfc860ae54e9246957ec7d7fe8"
 AWATCHER_BINARY = "/usr/bin/awatcher"
@@ -113,6 +114,18 @@ KEY_RE = re.compile(r"^(ssh-ed25519|ecdsa-sha2-nistp(?:256|384|521)|ssh-rsa) ([A
 
 class SetupError(Exception):
     pass
+
+
+def deb_version(url: str) -> str:
+    """The package version in the name of the amd64 .deb that url downloads."""
+    name = urllib.parse.unquote(url.rpartition("/")[2])
+    match = re.fullmatch(r"[^_]+_([^_]+)_amd64\.deb", name)
+    if match is None:
+        raise ValueError(f"{url}: no version in the file name")
+    return match[1]
+
+
+AWATCHER_VERSION = deb_version(AWATCHER_URL)
 
 
 @dataclasses.dataclass(frozen=True)
