@@ -14,10 +14,7 @@ import http.client
 import json
 import logging
 import os
-import socket
-import ssl
 import tempfile
-import threading
 import time
 import urllib.parse
 from datetime import datetime, timedelta
@@ -28,7 +25,7 @@ from typing import Protocol
 from django.db import transaction
 from django.utils import timezone
 
-from netrecon.collector import events, ingest
+from netrecon.collector import events, httpclient, ingest
 from netrecon.collector.packets import DHCP_SOURCE
 from netrecon.inventory.models import Fact, FingerbankCache, FingerbankState, ScanRun
 
@@ -36,10 +33,8 @@ logger = logging.getLogger(__name__)
 
 SOURCE = "fingerbank"
 API_URL = "https://api.fingerbank.org/api/v2/combinations/interrogate"
-USER_AGENT = "netrecon"
 
 MAX_RESPONSE_BYTES = 64 * 1024
-_READ_CHUNK_BYTES = 16 * 1024
 REQUEST_TIMEOUT = 10.0
 
 CACHE_TTL = timedelta(days=30)
@@ -260,12 +255,8 @@ def interrogate(
     deadline = time.monotonic() + timeout
     try:
         parsed = urllib.parse.urlsplit(api_url)
-        port = parsed.port
+        conn = httpclient.open_url(parsed, timeout=timeout)
     except ValueError:
-        return ApiResponse(ApiStatus.ERROR, error="invalid API URL")
-
-    scheme = parsed.scheme.lower()
-    if scheme not in ("https", "http") or not parsed.hostname:
         return ApiResponse(ApiStatus.ERROR, error="invalid API URL")
 
     query = urllib.parse.urlencode({"key": api_key})
@@ -277,100 +268,50 @@ def interrogate(
         payload["dhcp_vendor"] = vendor_class
     body = json.dumps(payload).encode("utf-8")
 
-    conn: http.client.HTTPConnection
-    if scheme == "https":
-        conn = http.client.HTTPSConnection(
-            parsed.hostname,
-            port or 443,
-            timeout=timeout,
-            context=ssl.create_default_context(),
-        )
-    else:
-        conn = http.client.HTTPConnection(parsed.hostname, port or 80, timeout=timeout)
-
-    expired = threading.Event()
-    watchdog: threading.Timer | None = None
     try:
-        conn.connect()
-        sock = conn.sock
+        with httpclient.connected(conn, deadline) as expired:
+            conn.request(
+                "POST",
+                path,
+                body=body,
+                headers={
+                    "Content-Type": "application/json",
+                    "Accept": "application/json",
+                    "User-Agent": httpclient.USER_AGENT,
+                    "Connection": "close",
+                },
+            )
+            response = conn.getresponse()
 
-        def abort() -> None:
-            expired.set()
-            with contextlib.suppress(OSError):
-                sock.shutdown(socket.SHUT_RDWR)
+            if response.status == 404:
+                # A real "no match" carries a JSON "errors" object; anything else
+                # (a wrong path, a proxy's page) must not be cached for 30 days.
+                body_404 = response.read(max_bytes + 1)
+                if len(body_404) <= max_bytes and _is_no_match(body_404):
+                    return ApiResponse(ApiStatus.NOT_FOUND)
+                return ApiResponse(ApiStatus.ERROR, error="HTTP 404")
+            if response.status == 429:
+                return ApiResponse(ApiStatus.RATE_LIMITED, error="HTTP 429 rate limited")
+            if response.status in (401, 403):
+                return ApiResponse(ApiStatus.AUTH_ERROR, error=f"HTTP {response.status} authentication failed")
+            if response.status != 200:
+                return ApiResponse(ApiStatus.ERROR, error=f"HTTP {response.status}")
 
-        remaining = deadline - time.monotonic()
-        if remaining <= 0:
-            return ApiResponse(ApiStatus.ERROR, error="timed out")
-        watchdog = threading.Timer(remaining, abort)
-        watchdog.daemon = True
-        watchdog.start()
-
-        conn.request(
-            "POST",
-            path,
-            body=body,
-            headers={
-                "Content-Type": "application/json",
-                "Accept": "application/json",
-                "User-Agent": USER_AGENT,
-                "Connection": "close",
-            },
-        )
-        response = conn.getresponse()
-
-        if response.status == 404:
-            # A real "no match" carries a JSON "errors" object; anything else
-            # (a wrong path, a proxy's page) must not be cached for 30 days.
-            body_404 = response.read(max_bytes + 1)
-            if len(body_404) <= max_bytes and _is_no_match(body_404):
-                return ApiResponse(ApiStatus.NOT_FOUND)
-            return ApiResponse(ApiStatus.ERROR, error="HTTP 404")
-        if response.status == 429:
-            return ApiResponse(ApiStatus.RATE_LIMITED, error="HTTP 429 rate limited")
-        if response.status in (401, 403):
-            return ApiResponse(ApiStatus.AUTH_ERROR, error=f"HTTP {response.status} authentication failed")
-        if response.status != 200:
-            return ApiResponse(ApiStatus.ERROR, error=f"HTTP {response.status}")
-
-        raw_length = response.getheader("Content-Length")
-        if raw_length is not None:
-            try:
-                content_length = int(raw_length)
-            except ValueError:
-                content_length = -1
-            if content_length > max_bytes:
-                return ApiResponse(ApiStatus.ERROR, error=f"response exceeds {max_bytes} bytes")
-
-        chunks = bytearray()
-        while chunk := response.read1(_READ_CHUNK_BYTES):
-            chunks.extend(chunk)
-            if len(chunks) > max_bytes:
-                return ApiResponse(ApiStatus.ERROR, error=f"response exceeds {max_bytes} bytes")
-        if expired.is_set():
-            return ApiResponse(ApiStatus.ERROR, error="timed out")
-
-        charset = response.headers.get_content_charset() or "utf-8"
-        try:
-            text = chunks.decode(charset, errors="replace")
-        except LookupError:
-            text = chunks.decode("utf-8", errors="replace")
-
-        match = parse_response(text)
-        if match is None:
-            return ApiResponse(ApiStatus.ERROR, error="invalid JSON response")
-        return ApiResponse(ApiStatus.OK, match=match)
+            text = httpclient.decode_body(
+                response, httpclient.read_body(response, max_bytes=max_bytes, expired=expired)
+            )
+    except httpclient.ResponseTooLarge as error:
+        return ApiResponse(ApiStatus.ERROR, error=str(error))
     except (OSError, http.client.HTTPException) as error:
-        if expired.is_set():
-            return ApiResponse(ApiStatus.ERROR, error="timed out")
         return ApiResponse(
             ApiStatus.ERROR,
             error=_sanitize_error(str(error) or type(error).__name__, api_key),
         )
-    finally:
-        if watchdog is not None:
-            watchdog.cancel()
-        conn.close()
+
+    match = parse_response(text)
+    if match is None:
+        return ApiResponse(ApiStatus.ERROR, error="invalid JSON response")
+    return ApiResponse(ApiStatus.OK, match=match)
 
 
 def _error_backoff(consecutive_errors: int) -> timedelta:

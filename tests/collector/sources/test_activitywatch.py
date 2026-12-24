@@ -3,7 +3,6 @@ import ipaddress
 import json
 import socket
 import stat
-import threading
 import time
 from collections.abc import Callable, Iterator
 from datetime import UTC, datetime, timedelta
@@ -19,6 +18,7 @@ from django.utils import timezone
 from netrecon.collector import sshkey
 from netrecon.collector.sources import activitywatch as aw
 from netrecon.inventory.models import Activity, ActivityWatchTarget, Device, Owner, ScanRun
+from tests.collector.fakes import SshServer
 from tests.fixtures import read_fixture
 from tests.inventory.factories import T0, make_activity, make_fact, make_interface, make_owner, make_sighting
 
@@ -445,30 +445,13 @@ def aw_http(request: bytes) -> bytes:
     return b"HTTP/1.1 200 OK\r\nContent-Length: %d\r\nConnection: close\r\n\r\n%s" % (len(body), body)
 
 
-class SshFixture:
+class SshFixture(SshServer[FakeSshServer]):
     def __init__(self, host_key: paramiko.PKey, client_key: paramiko.PKey) -> None:
-        self.host_key = host_key
         self.client_key = client_key
-        self.listener = socket.create_server(("127.0.0.1", 0))
-        self.port = self.listener.getsockname()[1]
-        self.server = FakeSshServer(client_key, 5601, aw_http)
-        self.thread = threading.Thread(target=self._serve, daemon=True)
-        self.transports: list[paramiko.Transport] = []
-        self.thread.start()
+        super().__init__(host_key, FakeSshServer(client_key, 5601, aw_http))
 
-    def _serve(self) -> None:
-        self.listener.settimeout(10)
-        try:
-            conn, _ = self.listener.accept()
-        except OSError:
-            return
-        transport = paramiko.Transport(conn)
-        self.transports.append(transport)
-        transport.add_server_key(self.host_key)
-        try:
-            transport.start_server(server=self.server)
-        except paramiko.SSHException, EOFError, OSError:
-            return
+    @override
+    def serve(self, transport: paramiko.Transport) -> None:
         while transport.is_active():
             channel = transport.accept(timeout=0.2)
             if channel is None:
@@ -481,12 +464,6 @@ class SshFixture:
                 data += chunk
             channel.sendall(self.server.respond(data))
             channel.close()
-
-    def close(self) -> None:
-        self.listener.close()
-        for transport in self.transports:
-            transport.close()
-        self.thread.join(5)
 
 
 @pytest.fixture

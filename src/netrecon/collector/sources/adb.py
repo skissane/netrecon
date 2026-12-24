@@ -28,7 +28,7 @@ from django.conf import settings
 from django.db.models import F
 from django.utils import timezone
 
-from netrecon.collector import events, ingest, lan
+from netrecon.collector import ingest, lan, scans
 from netrecon.collector.sources import activitywatch, mdns
 from netrecon.collector.tools import ToolError
 from netrecon.inventory.addresses import IPAddress
@@ -418,25 +418,13 @@ def run(adb: Adb, *, timeout: float, gap: timedelta, discover: Discover) -> bool
             adb.stop()
         return True
     started = timezone.now()
-    scan = ScanRun.objects.create(source=SOURCE, started=started)
     deadline = time.monotonic() + timeout
     lines: list[str] = []
-    try:
+    with scans.recorded(SOURCE, started, lines=lines) as scan:
         results = _check_targets(adb, targets, pairing, discover, deadline)
-        lines, observations = store(targets, results)
+        outcome, observations = store(targets, results)
+        lines += outcome
         ingested = ingest.ingest(observations, gap=gap)
-    except Exception as exc:
-        logger.exception("Source %s failed", SOURCE)
-        scan.status = ScanRun.Status.FAILED
-        scan.error = str(exc) or type(exc).__name__
-    else:
-        scan.status = ScanRun.Status.OK
         scan.observation_count = ingested.observations
         scan.interfaces.set(ingested.interface_ids)
-        logger.info("Source %s: %s", SOURCE, "; ".join(lines))
-    scan.set_raw_output("\n".join(lines))
-    scan.finished = timezone.now()
-    scan.save()
-    if scan.status == ScanRun.Status.FAILED:
-        events.check_source_failures(SOURCE)
     return scan.status == ScanRun.Status.OK

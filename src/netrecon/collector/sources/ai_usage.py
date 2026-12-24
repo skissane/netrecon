@@ -28,7 +28,7 @@ import paramiko
 from django.db import transaction
 from django.utils import timezone
 
-from netrecon.collector import events, sshkey
+from netrecon.collector import scans, sshkey
 from netrecon.collector.sources import activitywatch
 from netrecon.collector.sources.activitywatch import PullError
 from netrecon.inventory.addresses import IPAddress
@@ -101,15 +101,7 @@ def _number(value: object) -> float | None:
 
 def parse_time(value: object) -> datetime | None:
     """An ISO 8601 time with an offset, in UTC; the Unix epoch (Antigravity's "no reset") is None."""
-    if not isinstance(value, str):
-        return None
-    try:
-        parsed = datetime.fromisoformat(value)
-    except ValueError:
-        return None
-    if parsed.tzinfo is None:
-        return None
-    parsed = parsed.astimezone(UTC)
+    parsed = activitywatch.parse_time(value)
     return None if parsed == datetime(1970, 1, 1, tzinfo=UTC) else parsed
 
 
@@ -467,12 +459,11 @@ def run(*, timeout: float, prober: Prober) -> bool:
     if not targets:
         return True
     started = timezone.now()
-    scan = ScanRun.objects.create(source=SOURCE, started=started)
     deadline = time.monotonic() + timeout
+    # Versions and counts only: logins stay out of the scan log.
     lines: list[str] = []
     errors: list[str] = []
-    count = 0
-    try:
+    with scans.recorded(SOURCE, started, lines=lines, errors=errors) as scan:
         for target in targets:
             label = f"{target.tool} {target.os_user}@{target.device.pk}"
             if not target.device.is_online(started):
@@ -496,25 +487,10 @@ def run(*, timeout: float, prober: Prober) -> bool:
             with transaction.atomic():
                 store(target, probe, now)
                 _record(target, now, "")
-            count += len(probe.limits)
+            scan.observation_count += len(probe.limits)
             parts = [probe.cli_version or "no version", f"{len(probe.limits)} limits"]
             note = credentials_note(probe.credentials)
             if note:
                 parts.append(note)
             lines.append(f"{label}: {', '.join(parts)}")
-    except Exception as exc:
-        logger.exception("Source %s failed", SOURCE)
-        scan.status = ScanRun.Status.FAILED
-        scan.error = str(exc) or type(exc).__name__
-    else:
-        scan.status = ScanRun.Status.FAILED if errors else ScanRun.Status.OK
-        scan.error = "; ".join(errors)
-        scan.observation_count = count
-        logger.info("Source %s: %s", SOURCE, "; ".join(lines))
-    # Versions and counts only: logins stay out of the scan log.
-    scan.set_raw_output("\n".join(lines))
-    scan.finished = timezone.now()
-    scan.save()
-    if scan.status == ScanRun.Status.FAILED:
-        events.check_source_failures(SOURCE)
     return scan.status == ScanRun.Status.OK

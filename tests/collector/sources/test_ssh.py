@@ -6,13 +6,14 @@ import socket
 import struct
 import threading
 import time
-from collections.abc import Callable, Iterator
+from collections.abc import Iterator
 from datetime import UTC, datetime
 
 import pytest
 
 from netrecon.collector import lan
 from netrecon.collector.sources import neigh, ssh
+from tests.collector.fakes import StartServer, tcp_servers
 from tests.fixtures import read_fixture
 
 SEEN = datetime(2026, 1, 1, 12, 0, tzinfo=UTC)
@@ -311,43 +312,10 @@ def test_filter_targets(monkeypatch: pytest.MonkeyPatch) -> None:
     ]
 
 
-Handler = Callable[[socket.socket], None]
-
-
 @pytest.fixture
-def server(monkeypatch: pytest.MonkeyPatch) -> Iterator[Callable[[Handler], ipaddress.IPv4Address]]:
-    """Start a one-connection TCP server on loopback and point ssh.SSH_PORT at it."""
-    listeners: list[socket.socket] = []
-    threads: list[threading.Thread] = []
-
-    def start(handler: Handler) -> ipaddress.IPv4Address:
-        listener = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
-        listener.bind(("127.0.0.2", 0))
-        listener.listen(1)
-        listeners.append(listener)
-        monkeypatch.setattr(ssh, "SSH_PORT", listener.getsockname()[1])
-
-        def serve() -> None:
-            try:
-                conn, _ = listener.accept()
-            except OSError:
-                return
-            with conn:
-                try:
-                    handler(conn)
-                except OSError:
-                    pass
-
-        thread = threading.Thread(target=serve, daemon=True)
-        thread.start()
-        threads.append(thread)
-        return ipaddress.IPv4Address("127.0.0.2")
-
-    yield start
-    for listener in listeners:
-        listener.close()
-    for thread in threads:
-        thread.join(5)
+def server(monkeypatch: pytest.MonkeyPatch) -> Iterator[StartServer]:
+    with tcp_servers(lambda port: monkeypatch.setattr(ssh, "SSH_PORT", port)) as start:
+        yield start
 
 
 def read_packet(conn: socket.socket, buf: bytearray) -> bytes:
@@ -371,7 +339,7 @@ def read_banner(conn: socket.socket, buf: bytearray) -> bytes:
     return line + b"\n"
 
 
-def test_probe_banner_kexinit_and_host_key(server: Callable[[Handler], ipaddress.IPv4Address]) -> None:
+def test_probe_banner_kexinit_and_host_key(server: StartServer) -> None:
     received: list[bytes] = []
     kex_payload = build_kexinit_payload(
         kex="curve25519-sha256,ecdh-sha2-nistp256", host_keys="rsa-sha2-512,ssh-ed25519"
@@ -404,7 +372,7 @@ def test_probe_banner_kexinit_and_host_key(server: Callable[[Handler], ipaddress
     assert len(client_init) == 1 + 4 + 32
 
 
-def test_probe_group_exchange(server: Callable[[Handler], ipaddress.IPv4Address]) -> None:
+def test_probe_group_exchange(server: StartServer) -> None:
     received: list[bytes] = []
     kex_payload = build_kexinit_payload(kex="diffie-hellman-group-exchange-sha256", host_keys="ssh-rsa")
     rsa_blob = ssh_string(b"ssh-rsa") + ssh_string(b"\x01\x00\x01") + ssh_string(b"\x33" * 16)
@@ -431,7 +399,7 @@ def test_probe_group_exchange(server: Callable[[Handler], ipaddress.IPv4Address]
     assert init[0] == ssh.SSH_MSG_KEX_DH_GEX_INIT
 
 
-def test_probe_keeps_kexinit_if_server_disconnects(server: Callable[[Handler], ipaddress.IPv4Address]) -> None:
+def test_probe_keeps_kexinit_if_server_disconnects(server: StartServer) -> None:
     kex_payload = build_kexinit_payload()
 
     def handle(conn: socket.socket) -> None:
@@ -448,7 +416,7 @@ def test_probe_keeps_kexinit_if_server_disconnects(server: Callable[[Handler], i
     assert result == ssh.RawReply(b"SSH-2.0-OpenSSH_9.9\r\n", kex_payload, None)
 
 
-def test_probe_keeps_banner_if_server_closes_before_kexinit(server: Callable[[Handler], ipaddress.IPv4Address]) -> None:
+def test_probe_keeps_banner_if_server_closes_before_kexinit(server: StartServer) -> None:
     def handle(conn: socket.socket) -> None:
         conn.sendall(b"SSH-2.0-OpenSSH_9.9\r\n")
 
@@ -457,7 +425,7 @@ def test_probe_keeps_banner_if_server_closes_before_kexinit(server: Callable[[Ha
     assert result == ssh.RawReply(b"SSH-2.0-OpenSSH_9.9\r\n")
 
 
-def test_probe_ssh1_does_not_send_client_banner(server: Callable[[Handler], ipaddress.IPv4Address]) -> None:
+def test_probe_ssh1_does_not_send_client_banner(server: StartServer) -> None:
     def handle(conn: socket.socket) -> None:
         conn.sendall(b"SSH-1.5-Legacy\r\n")
 
@@ -466,7 +434,7 @@ def test_probe_ssh1_does_not_send_client_banner(server: Callable[[Handler], ipad
     assert result == ssh.RawReply(b"SSH-1.5-Legacy\r\n")
 
 
-def test_probe_handles_oversized_kexinit_packet(server: Callable[[Handler], ipaddress.IPv4Address]) -> None:
+def test_probe_handles_oversized_kexinit_packet(server: StartServer) -> None:
     def handle(conn: socket.socket) -> None:
         conn.sendall(b"SSH-2.0-OpenSSH_9.9\r\n")
         conn.recv(256)
@@ -477,7 +445,7 @@ def test_probe_handles_oversized_kexinit_packet(server: Callable[[Handler], ipad
     assert result == ssh.RawReply(b"SSH-2.0-OpenSSH_9.9\r\n")
 
 
-def test_probe_rejects_non_ssh_and_respects_deadline(server: Callable[[Handler], ipaddress.IPv4Address]) -> None:
+def test_probe_rejects_non_ssh_and_respects_deadline(server: StartServer) -> None:
     def http_server(conn: socket.socket) -> None:
         conn.sendall(b"HTTP/1.1 400 Bad Request\r\n\r\n")
 
@@ -486,7 +454,7 @@ def test_probe_rejects_non_ssh_and_respects_deadline(server: Callable[[Handler],
     assert ssh.probe(address, time.monotonic() - 1) is None
 
 
-def test_probe_enforces_timeout_on_silent_peer(server: Callable[[Handler], ipaddress.IPv4Address]) -> None:
+def test_probe_enforces_timeout_on_silent_peer(server: StartServer) -> None:
     release = threading.Event()
 
     def silent(conn: socket.socket) -> None:

@@ -71,6 +71,12 @@ files = ["AGENTS.md", "PLAN.md", "README.md", "docs/**/*.md"]
 [tool.repoutils.doubled-spaces]
 files = ["AGENTS.md", "PLAN.md", "README.md", "docs/**/*.md"]
 
+[tool.repoutils.duplicate-code]
+# A ratchet: lower it as duplicates go, and never raise it to let a new copy in.
+min-similarity-lines = 10
+# install/ is left out: its scripts run standalone, so they can't share a module.
+paths = ["src", "tests"]
+
 [tool.repoutils.lock-platforms]
 # Match tool.uv.environments plus portable wheels.
 supported = ["any", "linux:x86_64", "linux:aarch64", "macosx"]

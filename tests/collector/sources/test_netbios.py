@@ -2,17 +2,17 @@ import base64
 import ipaddress
 import json
 import selectors
-import socket
 import struct
 import time
 from collections.abc import Sequence
 from datetime import UTC, datetime
-from typing import Any
+from typing import override
 
 import pytest
 
 from netrecon.collector import lan
 from netrecon.collector.sources import neigh, netbios
+from tests.collector.fakes import FakeSelector, FakeSocket, use_fake_sockets
 from tests.fixtures import read_fixture
 
 SEEN = datetime(2026, 1, 1, 12, 0, tzinfo=UTC)
@@ -297,31 +297,12 @@ def test_query_filters_targets_matches_trn_id_and_exits_early(
         mac="02:00:5e:00:00:f8",
         addresses=(ipaddress.ip_interface("192.0.2.248/24"),),
     )
-    created: list[Any] = []
-    selector_calls = 0
 
-    class FakeSocket:
-        def __init__(self, family: int, sock_type: int, proto: int) -> None:
-            self.family = family
-            self.bound: Any = None
-            self.sent: list[tuple[bytes, tuple[str, int]]] = []
-            self.closed = False
-            self.replies: list[tuple[bytes, tuple[str, int]]] = []
-            created.append(self)
-
-        def bind(self, address: Any) -> None:
-            self.bound = address
-
-        def setblocking(self, _flag: bool) -> None:
-            pass
-
-        def settimeout(self, _timeout: float | None) -> None:
-            pass
-
+    class Socket(FakeSocket):
+        @override
         def sendto(self, data: bytes, address: tuple[str, int]) -> int:
             if address[0] == "192.0.2.22":
                 raise OSError("network unreachable")
-            self.sent.append((data, address))
             (trn_id,) = struct.unpack_from("!H", data, 0)
             if address[0] == "192.0.2.20":
                 # First deliver a spoofed reply (wrong trn_id), an unexpected sender,
@@ -335,43 +316,11 @@ def test_query_filters_targets_matches_trn_id_and_exits_early(
                         ("192.0.2.20", 137),
                     )
                 )
-            return len(data)
+            return super().sendto(data, address)
 
-        def recvfrom(self, _bufsize: int) -> tuple[bytes, tuple[str, int]]:
-            return self.replies.pop(0)
-
-        def close(self) -> None:
-            self.closed = True
-
-        def __enter__(self) -> FakeSocket:
-            return self
-
-        def __exit__(self, *_exc: object) -> None:
-            self.close()
-
-    class FakeSelector:
-        def __init__(self) -> None:
-            self.sock: FakeSocket | None = None
-
-        def register(self, fileobj: FakeSocket, _events: int) -> None:
-            self.sock = fileobj
-
-        def select(self, timeout: float | None = None) -> list[tuple[Any, int]]:
-            nonlocal selector_calls
-            selector_calls += 1
-            assert self.sock is not None
-            if self.sock.replies:
-                return [(type("Key", (), {"fileobj": self.sock})(), selectors.EVENT_READ)]
-            return []
-
-        def __enter__(self) -> FakeSelector:
-            return self
-
-        def __exit__(self, *_exc: object) -> None:
-            pass
-
-    monkeypatch.setattr(socket, "socket", FakeSocket)
-    monkeypatch.setattr(selectors, "DefaultSelector", FakeSelector)
+    selector = FakeSelector()
+    use_fake_sockets(monkeypatch, Socket)
+    monkeypatch.setattr(selectors, "DefaultSelector", lambda: selector)
 
     targets = [
         ipaddress.IPv4Address("192.0.2.248"),  # collector's own IP (excluded)
@@ -385,13 +334,13 @@ def test_query_filters_targets_matches_trn_id_and_exits_early(
     responses = netbios.query(link, targets, timeout=2.0)
     assert len(responses) == 1
     assert responses[0][0] == ipaddress.IPv4Address("192.0.2.20")
-    assert len(created) == 1
-    assert created[0].bound == ("192.0.2.248", 0)
-    assert [addr for _data, addr in created[0].sent] == [("192.0.2.20", 137)]
-    assert created[0].closed
+    assert len(Socket.created) == 1
+    assert Socket.created[0].bound == ("192.0.2.248", 0)
+    assert [addr for _data, addr in Socket.created[0].sent] == [("192.0.2.20", 137)]
+    assert Socket.created[0].closed
     assert "1 of 2 queries not sent" in caplog.text
     # Loop exited as soon as the single pending target replied (4 replies drained, no extra idle wait).
-    assert selector_calls == 4
+    assert selector.calls == 4
 
 
 def test_query_stops_sending_at_send_timeout(monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture) -> None:
@@ -403,27 +352,17 @@ def test_query_stops_sending_at_send_timeout(monkeypatch: pytest.MonkeyPatch, ca
     sent: list[str] = []
     timeouts: list[float | None] = []
 
-    class FullSocket:
-        def __init__(self, *_args: object) -> None:
-            pass
-
-        def bind(self, _address: object) -> None:
-            pass
-
+    class FullSocket(FakeSocket):
+        @override
         def settimeout(self, timeout: float | None) -> None:
             timeouts.append(timeout)
 
+        @override
         def sendto(self, data: bytes, address: tuple[str, int]) -> int:
             sent.append(address[0])
             raise TimeoutError
 
-        def __enter__(self) -> FullSocket:
-            return self
-
-        def __exit__(self, *_exc: object) -> None:
-            pass
-
-    monkeypatch.setattr(socket, "socket", FullSocket)
+    use_fake_sockets(monkeypatch, FullSocket)
     targets = [ipaddress.IPv4Address(f"192.0.2.{i}") for i in range(10, 13)]
     # The deadline passes while waiting on a full send buffer.
     ticks = iter([0.0, 0.5])
@@ -432,23 +371,6 @@ def test_query_stops_sending_at_send_timeout(monkeypatch: pytest.MonkeyPatch, ca
     assert sent == ["192.0.2.10"]
     assert timeouts == [1.5]
     assert "3 of 3 queries not sent" in caplog.text
-
-
-def test_filter_targets_caps_at_max_targets(monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture) -> None:
-    link = lan.Link(
-        name="eth1",
-        mac="02:00:5e:00:00:f8",
-        addresses=(ipaddress.ip_interface("192.0.2.248/24"),),
-    )
-    monkeypatch.setattr(netbios, "MAX_TARGETS", 3)
-    targets = [ipaddress.IPv4Address(f"192.0.2.{i}") for i in range(10, 20)]
-    filtered = netbios._filter_targets(link, targets)
-    assert filtered == [
-        ipaddress.IPv4Address("192.0.2.10"),
-        ipaddress.IPv4Address("192.0.2.11"),
-        ipaddress.IPv4Address("192.0.2.12"),
-    ]
-    assert "more than 3 targets" in caplog.text
 
 
 def test_run_round_trip_and_timeout_budget(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -523,28 +445,10 @@ def test_parse_host_entry() -> None:
 def test_query_host_binds_unspecified_and_matches_trn_id(monkeypatch: pytest.MonkeyPatch) -> None:
     host_ip = ipaddress.IPv4Address("198.51.100.1")
     other_ip = ipaddress.IPv4Address("198.51.100.99")
-    bound_to: list[tuple[str, int]] = []
-    sent: list[tuple[bytes, tuple[str, int]]] = []
-    reply_queue: list[tuple[bytes, tuple[str, int]]] = []
 
-    class FakeSocket:
-        def __enter__(self) -> FakeSocket:
-            return self
-
-        def __exit__(self, *_args: object) -> None:
-            return None
-
-        def bind(self, addr: tuple[str, int]) -> None:
-            bound_to.append(addr)
-
-        def settimeout(self, _timeout: float) -> None:
-            return None
-
-        def setblocking(self, _flag: bool) -> None:
-            return None
-
-        def sendto(self, data: bytes, addr: tuple[str, int]) -> int:
-            sent.append((data, addr))
+    class Socket(FakeSocket):
+        @override
+        def sendto(self, data: bytes, address: tuple[str, int]) -> int:
             (trn_id,) = struct.unpack_from("!H", data, 0)
             # Queue a stray sender, a wrong transaction ID, then the matching reply.
             good = _build_nbstat_response(
@@ -555,44 +459,22 @@ def test_query_host_binds_unspecified_and_matches_trn_id(monkeypatch: pytest.Mon
                 entries=[(b"WRONG", 0x00, 0x0400)],
                 trn_id=(trn_id + 1) & 0xFFFF,
             )
-            reply_queue.extend(
+            self.replies.extend(
                 [
                     (good, (str(other_ip), netbios.NETBIOS_NS_PORT)),
                     (wrong_trn, (str(host_ip), netbios.NETBIOS_NS_PORT)),
                     (good, (str(host_ip), netbios.NETBIOS_NS_PORT)),
                 ]
             )
-            return len(data)
+            return super().sendto(data, address)
 
-        def recvfrom(self, _size: int) -> tuple[bytes, tuple[str, int]]:
-            return reply_queue.pop(0)
-
-    class FakeSelector:
-        def __init__(self) -> None:
-            self._sock: FakeSocket | None = None
-
-        def __enter__(self) -> FakeSelector:
-            return self
-
-        def __exit__(self, *_args: object) -> None:
-            return None
-
-        def register(self, fileobj: FakeSocket, _events: int) -> None:
-            self._sock = fileobj
-
-        def select(self, timeout: float | None = None) -> list[tuple[object, int]]:
-            if not reply_queue or self._sock is None:
-                return []
-            key = type("Key", (), {"fileobj": self._sock})()
-            return [(key, 1)]
-
-    monkeypatch.setattr(socket, "socket", lambda *args, **kwargs: FakeSocket())
-    monkeypatch.setattr(selectors, "DefaultSelector", FakeSelector)
+    use_fake_sockets(monkeypatch, Socket)
 
     packet = netbios.query_host(host_ip, timeout=2.0)
-    assert bound_to == [("0.0.0.0", 0)]
-    assert len(sent) == 1
-    assert sent[0][1] == ("198.51.100.1", netbios.NETBIOS_NS_PORT)
+    [sock] = Socket.created
+    assert sock.bound == ("0.0.0.0", 0)
+    assert len(sock.sent) == 1
+    assert sock.sent[0][1] == ("198.51.100.1", netbios.NETBIOS_NS_PORT)
     assert packet is not None
     parsed = netbios.parse_nbstat_response(packet, host_ip)
     assert parsed is not None

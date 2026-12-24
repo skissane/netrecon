@@ -22,7 +22,7 @@ from collections.abc import Mapping, Sequence
 from datetime import datetime
 from typing import Any
 
-from netrecon.collector import lan
+from netrecon.collector import lan, probing
 from netrecon.collector.ingest import Observation
 from netrecon.inventory.addresses import IPAddress
 
@@ -264,23 +264,10 @@ def _parse_ip(text: str) -> IPAddress | None:
 def parse(text: str, seen: datetime, known: Mapping[IPAddress, str] | None = None) -> list[Observation]:
     """Parse ``run``'s JSON output into observations using ``known`` IP-to-MAC
     mappings."""
-    if not text.strip():
-        return []
-    try:
-        payload = json.loads(text)
-    except json.JSONDecodeError:
-        logger.warning("Skipping rDNS output: invalid JSON")
-        return []
-    if not isinstance(payload, dict):
-        logger.warning("Skipping rDNS output: expected a JSON object")
-        return []
-    raw_responses = payload.get("responses", [])
-    if not isinstance(raw_responses, list):
-        logger.warning("Skipping rDNS output: 'responses' is not a list")
-        return []
+    payload = probing.load_output(text, "rDNS", {"responses": list})
 
     parsed_responses: list[RdnsResponse] = []
-    for entry in raw_responses:
+    for entry in payload["responses"]:
         if not isinstance(entry, dict):
             logger.warning("Skipping malformed rDNS response %r: expected an object", entry)
             continue

@@ -1,12 +1,11 @@
 import json
 import stat
-import threading
 import time
 import urllib.parse
 from collections.abc import Iterator
 from contextlib import contextmanager
 from datetime import UTC, datetime, timedelta
-from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from http.server import BaseHTTPRequestHandler
 from pathlib import Path
 from typing import Any, override
 
@@ -16,6 +15,7 @@ from django.test import Client
 
 from netrecon.collector.sources import fingerbank
 from netrecon.inventory.models import Device, Fact, FingerbankCache, FingerbankState, Interface, ScanRun
+from tests.collector.fakes import http_server
 from tests.fixtures import read_fixture
 
 T0 = datetime(2026, 6, 1, 12, 0, tzinfo=UTC)
@@ -148,15 +148,8 @@ def _fake_api_server(
         def log_message(self, format: str, *args: object) -> None:
             return
 
-    server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
-    thread = threading.Thread(target=server.serve_forever, daemon=True)
-    thread.start()
-    try:
-        yield f"http://127.0.0.1:{server.server_port}/api/v2/combinations/interrogate", requests_seen
-    finally:
-        server.shutdown()
-        server.server_close()
-        thread.join(timeout=5)
+    with http_server(Handler) as url:
+        yield f"{url}/api/v2/combinations/interrogate", requests_seen
 
 
 def test_interrogate_success_and_privacy_payload() -> None:

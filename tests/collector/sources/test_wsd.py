@@ -1,15 +1,15 @@
 import ipaddress
 import json
-import selectors
 import socket
 import time
 from datetime import UTC, datetime
-from typing import Any
+from typing import Any, override
 
 import pytest
 
 from netrecon.collector import lan, xmlfetch
 from netrecon.collector.sources import neigh, wsd
+from tests.collector.fakes import AlwaysReady, FakeSocket, OnceSelector, use_fake_sockets
 from tests.fixtures import read_fixture
 
 SEEN = datetime(2026, 1, 1, 12, 0, tzinfo=UTC)
@@ -405,78 +405,22 @@ def test_discover_sends_multicast_and_collects_responses(monkeypatch: pytest.Mon
         mac="02:00:5e:00:00:f8",
         addresses=(ipaddress.ip_interface("192.0.2.248/24"), ipaddress.ip_interface("2001:db8:0:1::f8/64")),
     )
-    created: list[Any] = []
 
-    class FakeSocket:
-        def __init__(self, family: int, sock_type: int, proto: int) -> None:
-            self.family = family
-            self.options: list[tuple[int, int, Any]] = []
-            self.bound: Any = None
-            self.sent: list[tuple[bytes, Any]] = []
-            self.closed = False
-            created.append(self)
-
-        def setsockopt(self, level: int, optname: int, value: Any) -> None:
-            self.options.append((level, optname, value))
-
-        def bind(self, address: Any) -> None:
-            self.bound = address
-
-        def setblocking(self, flag: bool) -> None:
-            pass
-
-        def sendto(self, data: bytes, address: Any) -> int:
-            self.sent.append((data, address))
-            return len(data)
-
+    class Socket(FakeSocket):
+        @override
         def recvfrom(self, _bufsize: int) -> tuple[bytes, tuple[Any, ...]]:
             if self.family == socket.AF_INET:
                 return b"<Envelope/>", ("192.0.2.20", 3702)
             return b"<Envelope/>", ("fe80::14%eth1", 3702, 0, 7)
 
-        def close(self) -> None:
-            self.closed = True
-
-        def __enter__(self) -> FakeSocket:
-            return self
-
-        def __exit__(self, *_exc: object) -> None:
-            self.close()
-
-    class FakeSelector:
-        def __init__(self) -> None:
-            self.registered: list[FakeSocket] = []
-            self.calls = 0
-            self.closed = False
-
-        def register(self, fileobj: FakeSocket, _events: int) -> None:
-            self.registered.append(fileobj)
-
-        def select(self, timeout: float | None = None) -> list[tuple[Any, int]]:
-            self.calls += 1
-            if self.calls == 1:
-                return [(type("Key", (), {"fileobj": sock})(), selectors.EVENT_READ) for sock in self.registered]
-            return []
-
-        def close(self) -> None:
-            self.closed = True
-
-        def __enter__(self) -> FakeSelector:
-            return self
-
-        def __exit__(self, *_exc: object) -> None:
-            self.close()
-
-    monkeypatch.setattr(socket, "socket", FakeSocket)
-    monkeypatch.setattr(socket, "if_nametoindex", lambda _name: 7)
-    monkeypatch.setattr(selectors, "DefaultSelector", FakeSelector)
+    use_fake_sockets(monkeypatch, Socket, OnceSelector)
 
     responses = wsd.discover(link, timeout=2.0)
     assert len(responses) == 2
     assert responses[0][0] == ipaddress.ip_address("192.0.2.20")
     assert responses[1][0] == ipaddress.ip_address("fe80::14")
-    assert all(sock.closed for sock in created)
-    sock4, sock6 = created
+    assert all(sock.closed for sock in Socket.created)
+    sock4, sock6 = Socket.created
     assert (socket.IPPROTO_IP, socket.IP_MULTICAST_IF, socket.inet_aton("192.0.2.248")) in sock4.options
     assert (socket.IPPROTO_IP, socket.IP_MULTICAST_TTL, 2) in sock4.options
     assert (socket.IPPROTO_IPV6, socket.IPV6_MULTICAST_IF, 7) in sock6.options
@@ -491,49 +435,12 @@ def test_discover_sends_multicast_and_collects_responses(monkeypatch: pytest.Mon
 def test_discover_stops_at_max_responses(monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture) -> None:
     link = lan.Link(name="eth1", mac="02:00:5e:00:00:f8", addresses=(ipaddress.ip_interface("192.0.2.248/24"),))
 
-    class FloodSocket:
-        def __init__(self, *_args: object) -> None:
-            pass
-
-        def setsockopt(self, *_args: object) -> None:
-            pass
-
-        def bind(self, _address: object) -> None:
-            pass
-
-        def setblocking(self, _flag: bool) -> None:
-            pass
-
-        def sendto(self, data: bytes, _address: object) -> int:
-            return len(data)
-
+    class FloodSocket(FakeSocket):
+        @override
         def recvfrom(self, _bufsize: int) -> tuple[bytes, tuple[str, int]]:
             return b"<Envelope/>", ("192.0.2.20", 3702)
 
-        def __enter__(self) -> FloodSocket:
-            return self
-
-        def __exit__(self, *_exc: object) -> None:
-            pass
-
-    class AlwaysReady:
-        def __init__(self) -> None:
-            self.sock: Any = None
-
-        def register(self, fileobj: Any, _events: int) -> None:
-            self.sock = fileobj
-
-        def select(self, timeout: float | None = None) -> list[tuple[Any, int]]:
-            return [(type("Key", (), {"fileobj": self.sock})(), selectors.EVENT_READ)]
-
-        def __enter__(self) -> AlwaysReady:
-            return self
-
-        def __exit__(self, *_exc: object) -> None:
-            pass
-
-    monkeypatch.setattr(socket, "socket", FloodSocket)
-    monkeypatch.setattr(selectors, "DefaultSelector", AlwaysReady)
+    use_fake_sockets(monkeypatch, FloodSocket, AlwaysReady)
     monkeypatch.setattr(wsd, "MAX_RESPONSES", 5)
 
     assert len(wsd.discover(link, timeout=60.0)) == 5

@@ -7,13 +7,14 @@ import struct
 import time
 from collections.abc import Sequence
 from datetime import UTC, datetime
-from typing import Any
+from typing import Any, override
 
 import pytest
 
 from netrecon.collector import lan
 from netrecon.collector.sources import rdns
 from netrecon.inventory.addresses import IPAddress
+from tests.collector.fakes import FakeSelector, FakeSocket, use_fake_sockets
 from tests.fixtures import read_fixture
 
 SEEN = datetime(2026, 1, 1, 12, 0, tzinfo=UTC)
@@ -334,26 +335,10 @@ def test_query_sliding_window_validates_sender_and_handles_nxdomain(
         mac="02:00:5e:00:00:f8",
         addresses=(ipaddress.ip_interface("192.0.2.248/24"),),
     )
-    created: list[Any] = []
-    selector_calls = 0
 
-    class FakeSocket:
-        def __init__(self, family: int, sock_type: int, proto: int) -> None:
-            self.family = family
-            self.bound: Any = None
-            self.sent: list[tuple[bytes, tuple[str, int]]] = []
-            self.closed = False
-            self.replies: list[tuple[bytes, tuple[str, int]]] = []
-            created.append(self)
-
-        def bind(self, address: Any) -> None:
-            self.bound = address
-
-        def setblocking(self, _flag: bool) -> None:
-            pass
-
+    class Socket(FakeSocket):
+        @override
         def sendto(self, data: bytes, address: tuple[str, int]) -> int:
-            self.sent.append((data, address))
             (query_id,) = struct.unpack_from("!H", data, 0)
             decoded = rdns.decode_dns_name(data, 12)
             assert decoded is not None
@@ -381,54 +366,22 @@ def test_query_sliding_window_validates_sender_and_handles_nxdomain(
                 self.replies.append(
                     (_build_ptr_response(ADDR6, query_id=query_id, hostnames=["ipv6host.lan"]), ("192.0.2.1", 53))
                 )
-            return len(data)
+            return super().sendto(data, address)
 
-        def recvfrom(self, _bufsize: int) -> tuple[bytes, tuple[str, int]]:
-            return self.replies.pop(0)
-
-        def close(self) -> None:
-            self.closed = True
-
-        def __enter__(self) -> FakeSocket:
-            return self
-
-        def __exit__(self, *_exc: object) -> None:
-            self.close()
-
-    class FakeSelector:
-        def __init__(self) -> None:
-            self.sock: FakeSocket | None = None
-
-        def register(self, fileobj: FakeSocket, _events: int) -> None:
-            self.sock = fileobj
-
-        def select(self, timeout: float | None = None) -> list[tuple[Any, int]]:
-            nonlocal selector_calls
-            selector_calls += 1
-            assert self.sock is not None
-            if self.sock.replies:
-                return [(type("Key", (), {"fileobj": self.sock})(), selectors.EVENT_READ)]
-            return []
-
-        def __enter__(self) -> FakeSelector:
-            return self
-
-        def __exit__(self, *_exc: object) -> None:
-            pass
-
-    monkeypatch.setattr(socket, "socket", FakeSocket)
-    monkeypatch.setattr(selectors, "DefaultSelector", FakeSelector)
+    selector = FakeSelector()
+    use_fake_sockets(monkeypatch, Socket)
+    monkeypatch.setattr(selectors, "DefaultSelector", lambda: selector)
 
     targets: list[IPAddress] = [ADDR4, ipaddress.IPv4Address("192.0.2.21"), ADDR6]
     responses = rdns.query(link, RESOLVER4, targets, timeout=5.0)
     assert len(responses) == 3
     assert [addr for addr, _pkt in responses] == [ADDR4, ipaddress.IPv4Address("192.0.2.21"), ADDR6]
-    assert created[0].family == socket.AF_INET
-    assert created[0].bound == ("192.0.2.248", 0)
-    assert len(created[0].sent) == 3
-    assert created[0].closed
+    assert Socket.created[0].family == socket.AF_INET
+    assert Socket.created[0].bound == ("192.0.2.248", 0)
+    assert len(Socket.created[0].sent) == 3
+    assert Socket.created[0].closed
     # 4 invalid packets + 3 valid replies = 7 select calls, exited immediately without idle timeout.
-    assert selector_calls == 7
+    assert selector.calls == 7
 
 
 def test_query_ipv6_and_off_lan_resolver_binding(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -440,55 +393,22 @@ def test_query_ipv6_and_off_lan_resolver_binding(monkeypatch: pytest.MonkeyPatch
             ipaddress.ip_interface("2001:db8:0:1::f8/64"),
         ),
     )
-    created: list[Any] = []
 
-    class FakeSocket:
-        def __init__(self, family: int, sock_type: int, proto: int) -> None:
-            self.family = family
-            self.bound: Any = None
-            created.append(self)
+    class Socket(FakeSocket):
+        pass
 
-        def bind(self, address: Any) -> None:
-            self.bound = address
-
-        def setblocking(self, _flag: bool) -> None:
-            pass
-
-        def sendto(self, data: bytes, _address: tuple[str, int]) -> int:
-            return len(data)
-
-        def __enter__(self) -> FakeSocket:
-            return self
-
-        def __exit__(self, *_exc: object) -> None:
-            pass
-
-    class EmptySelector:
-        def register(self, _fileobj: object, _events: int) -> None:
-            pass
-
-        def select(self, timeout: float | None = None) -> list[tuple[Any, int]]:
-            return []
-
-        def __enter__(self) -> EmptySelector:
-            return self
-
-        def __exit__(self, *_exc: object) -> None:
-            pass
-
-    monkeypatch.setattr(socket, "socket", FakeSocket)
-    monkeypatch.setattr(selectors, "DefaultSelector", EmptySelector)
+    use_fake_sockets(monkeypatch, Socket)
 
     # On-LAN IPv6 resolver binds to the LAN's IPv6 address.
     assert rdns.query(link, RESOLVER6, [ADDR4], timeout=1.0) == []
-    assert created[0].family == socket.AF_INET6
-    assert created[0].bound == ("2001:db8:0:1::f8", 0)
+    assert Socket.created[0].family == socket.AF_INET6
+    assert Socket.created[0].bound == ("2001:db8:0:1::f8", 0)
 
     # Off-LAN IPv4 resolver leaves the socket unbound so the kernel routes it.
     off_lan = ipaddress.IPv4Address("198.51.100.53")
     assert rdns.query(link, off_lan, [ADDR4], timeout=1.0) == []
-    assert created[1].family == socket.AF_INET
-    assert created[1].bound is None
+    assert Socket.created[1].family == socket.AF_INET
+    assert Socket.created[1].bound is None
 
 
 def test_query_handles_send_errors_and_deadline(
@@ -500,40 +420,12 @@ def test_query_handles_send_errors_and_deadline(
         addresses=(ipaddress.ip_interface("192.0.2.248/24"),),
     )
 
-    class FailingSocket:
-        def __init__(self, *_args: object) -> None:
-            pass
-
-        def bind(self, _address: object) -> None:
-            pass
-
-        def setblocking(self, _flag: bool) -> None:
-            pass
-
+    class FailingSocket(FakeSocket):
+        @override
         def sendto(self, _data: bytes, _address: tuple[str, int]) -> int:
             raise OSError("network unreachable")
 
-        def __enter__(self) -> FailingSocket:
-            return self
-
-        def __exit__(self, *_exc: object) -> None:
-            pass
-
-    class EmptySelector:
-        def register(self, _fileobj: object, _events: int) -> None:
-            pass
-
-        def select(self, timeout: float | None = None) -> list[tuple[Any, int]]:
-            return []
-
-        def __enter__(self) -> EmptySelector:
-            return self
-
-        def __exit__(self, *_exc: object) -> None:
-            pass
-
-    monkeypatch.setattr(socket, "socket", FailingSocket)
-    monkeypatch.setattr(selectors, "DefaultSelector", EmptySelector)
+    use_fake_sockets(monkeypatch, FailingSocket)
     ticks = iter([0.0, 0.5, 5.0])
     monkeypatch.setattr(time, "monotonic", lambda: next(ticks))
 
@@ -552,57 +444,28 @@ def test_query_frees_slots_of_unanswered_queries(monkeypatch: pytest.MonkeyPatch
     clock = 0.0
     waits: list[float] = []
 
-    class FakeSocket:
-        def __init__(self, *_args: object) -> None:
-            self.replies: list[tuple[bytes, tuple[str, int]]] = []
-
-        def bind(self, _address: object) -> None:
-            pass
-
-        def setblocking(self, _flag: bool) -> None:
-            pass
-
-        def sendto(self, data: bytes, _address: tuple[str, int]) -> int:
+    class Socket(FakeSocket):
+        @override
+        def sendto(self, data: bytes, address: tuple[str, int]) -> int:
             (query_id,) = struct.unpack_from("!H", data, 0)
             decoded = rdns.decode_dns_name(data, 12)
             assert decoded is not None
             if decoded[0] == ADDR4.reverse_pointer:
                 self.replies.append((_build_ptr_response(ADDR4, query_id=query_id), ("192.0.2.1", 53)))
-            return len(data)
+            return super().sendto(data, address)
 
-        def recvfrom(self, _bufsize: int) -> tuple[bytes, tuple[str, int]]:
-            return self.replies.pop(0)
-
-        def __enter__(self) -> FakeSocket:
-            return self
-
-        def __exit__(self, *_exc: object) -> None:
-            pass
-
-    class FakeSelector:
-        def __init__(self) -> None:
-            self.sock: FakeSocket | None = None
-
-        def register(self, fileobj: FakeSocket, _events: int) -> None:
-            self.sock = fileobj
-
+    class Selector(FakeSelector):
+        @override
         def select(self, timeout: float | None = None) -> list[tuple[Any, int]]:
             nonlocal clock
-            assert self.sock is not None and timeout is not None
-            if self.sock.replies:
-                return [(type("Key", (), {"fileobj": self.sock})(), selectors.EVENT_READ)]
-            waits.append(timeout)
-            clock += timeout
-            return []
+            assert timeout is not None
+            ready = super().select(timeout)
+            if not ready:
+                waits.append(timeout)
+                clock += timeout
+            return ready
 
-        def __enter__(self) -> FakeSelector:
-            return self
-
-        def __exit__(self, *_exc: object) -> None:
-            pass
-
-    monkeypatch.setattr(socket, "socket", FakeSocket)
-    monkeypatch.setattr(selectors, "DefaultSelector", FakeSelector)
+    use_fake_sockets(monkeypatch, Socket, Selector)
     monkeypatch.setattr(time, "monotonic", lambda: clock)
 
     responses = rdns.query(link, RESOLVER4, [lost, ADDR4], timeout=10.0)

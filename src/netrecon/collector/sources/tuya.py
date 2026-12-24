@@ -23,8 +23,6 @@ I/O, tested directly against synthetic bytes and fixtures.
 """
 
 import base64
-import binascii
-import concurrent.futures
 import dataclasses
 import hashlib
 import ipaddress
@@ -42,8 +40,9 @@ from cryptography.hazmat.primitives import padding
 from cryptography.hazmat.primitives.ciphers import Cipher, algorithms, modes
 from cryptography.hazmat.primitives.ciphers.aead import AESGCM
 
-from netrecon.collector import lan
+from netrecon.collector import correlate, lan, probing
 from netrecon.collector.ingest import Observation
+from netrecon.collector.probing import ProtocolError
 from netrecon.collector.sources import neigh
 from netrecon.inventory.addresses import IPAddress
 
@@ -83,10 +82,6 @@ HOST_TIMEOUT = 3.0
 _PROBE_WINDOW = 20.0
 _NEIGH_RESERVE = 5.0
 _MAX_VALUE_CHARS = 128
-
-
-class ProtocolError(Exception):
-    """A TCP 6668 peer sent something that isn't a bounded Tuya frame."""
 
 
 @dataclasses.dataclass(frozen=True)
@@ -382,76 +377,25 @@ def observations(
 ) -> list[Observation]:
     """Correlate TCP probe replies with neighbour-table entries and recent sightings.
     Replies from addresses with no known MAC are dropped."""
-    ip_to_mac: dict[IPAddress, str] = dict(known or {})
-    for neighbour in neighbours:
-        if neighbour.address is not None:
-            ip_to_mac[neighbour.address] = neighbour.mac
-
-    result: list[Observation] = []
-    unmapped = 0
-    for reply in replies:
-        mac = ip_to_mac.get(reply.address)
-        if mac is None:
-            unmapped += 1
-            continue
-        result.append(
-            Observation(
-                mac=mac,
-                source=SOURCE,
-                seen=seen,
-                address=reply.address,
-                facts=probe_facts(reply),
-            )
-        )
-    if unmapped:
-        logger.info("tuya: %d of %d replies have no known MAC", unmapped, len(replies))
-    return result
-
-
-def _parse_ipv4(text: object) -> ipaddress.IPv4Address | None:
-    if not isinstance(text, str):
-        return None
-    try:
-        address = ipaddress.ip_address(text.strip())
-    except ValueError:
-        return None
-    return address if isinstance(address, ipaddress.IPv4Address) else None
-
-
-def _b64(value: object) -> bytes | None:
-    if not isinstance(value, str):
-        return None
-    try:
-        return base64.b64decode(value, validate=True)
-    except binascii.Error, ValueError:
-        return None
+    return correlate.observe_each(
+        [(reply.address, probe_facts(reply)) for reply in replies],
+        correlate.macs_by_address(neighbours, known),
+        source=SOURCE,
+        seen=seen,
+    )
 
 
 def parse(text: str, seen: datetime, known: Mapping[IPAddress, str] | None = None) -> list[Observation]:
     """Parse ``run``'s JSON output into observations. ``known`` maps addresses
     to MACs for those not in the neighbour table."""
-    if not text.strip():
-        return []
-    try:
-        payload = json.loads(text)
-    except json.JSONDecodeError:
-        logger.warning("tuya: invalid JSON output")
-        return []
-    if not isinstance(payload, dict):
-        logger.warning("tuya: output is not a JSON object")
-        return []
-    raw_replies = payload.get("replies", [])
-    raw_neighbours = payload.get("neighbours", [])
-    if not isinstance(raw_replies, list) or not isinstance(raw_neighbours, list):
-        logger.warning("tuya: malformed output")
-        return []
+    payload = probing.load_output(text, "tuya", {"replies": list, "neighbours": list})
 
     replies: list[TuyaProbeReply] = []
-    for entry in raw_replies:
+    for entry in payload["replies"]:
         if not isinstance(entry, dict):
             continue
-        address = _parse_ipv4(entry.get("address"))
-        raw_frame = _b64(entry.get("frame"))
+        address = probing.parse_ipv4(entry.get("address"))
+        raw_frame = probing.decode_base64(entry.get("frame"))
         if address is None or raw_frame is None:
             logger.warning("tuya: skipping malformed reply %r", entry)
             continue
@@ -459,44 +403,28 @@ def parse(text: str, seen: datetime, known: Mapping[IPAddress, str] | None = Non
         if reply is not None:
             replies.append(reply)
 
-    neighbours = neigh.parse(json.dumps(raw_neighbours), seen)
+    neighbours = neigh.parse(json.dumps(payload["neighbours"]), seen)
     return observations(replies, neighbours, seen, known)
-
-
-def _recv_exact(sock: socket.socket, length: int, deadline: float) -> bytes:
-    """Read exactly ``length`` bytes by ``deadline``, so a slow peer cannot
-    hold the probe open."""
-    data = bytearray()
-    while len(data) < length:
-        remaining = deadline - time.monotonic()
-        if remaining <= 0:
-            raise TimeoutError("timed out")
-        sock.settimeout(remaining)
-        chunk = sock.recv(min(length - len(data), 4096))
-        if not chunk:
-            raise ProtocolError("closed mid-frame")
-        data.extend(chunk)
-    return bytes(data)
 
 
 def _read_frame(sock: socket.socket, deadline: float) -> bytes:
     """Read one length-bounded ``55AA`` or ``6699`` frame from ``sock``."""
-    prefix_bytes = _recv_exact(sock, 4, deadline)
+    prefix_bytes = probing.recv_exact(sock, 4, deadline)
     (prefix,) = struct.unpack(">I", prefix_bytes)
     if prefix == PREFIX_55AA:
-        rest_header = _recv_exact(sock, _HEADER_55AA_LEN - 4, deadline)
+        rest_header = probing.recv_exact(sock, _HEADER_55AA_LEN - 4, deadline)
         header = prefix_bytes + rest_header
         _prefix, _seqno, _cmd, length = struct.unpack(">4I", header)
         if length < _MIN_55AA_LENGTH_FIELD or _HEADER_55AA_LEN + length > MAX_FRAME_BYTES:
             raise ProtocolError(f"55AA frame length {length}")
-        return header + _recv_exact(sock, length, deadline)
+        return header + probing.recv_exact(sock, length, deadline)
     if prefix == PREFIX_6699:
-        rest_header = _recv_exact(sock, _HEADER_6699_LEN - 4, deadline)
+        rest_header = probing.recv_exact(sock, _HEADER_6699_LEN - 4, deadline)
         header = prefix_bytes + rest_header
         _prefix, _reserved, _seqno, _cmd, length = struct.unpack(">IHIII", header)
         if length < _MIN_6699_LENGTH_FIELD or _HEADER_6699_LEN + length + 4 > MAX_FRAME_BYTES:
             raise ProtocolError(f"6699 frame length {length}")
-        return header + _recv_exact(sock, length + 4, deadline)
+        return header + probing.recv_exact(sock, length + 4, deadline)
     raise ProtocolError(f"unexpected frame prefix 0x{prefix:08x}")
 
 
@@ -515,11 +443,7 @@ def probe(
     request = pack_55aa(CMD_DP_QUERY, bytes(32), seqno=0)
     try:
         with socket.create_connection((str(address), PROBE_PORT), timeout=remaining, source_address=bind) as sock:
-            send_remaining = host_deadline - time.monotonic()
-            if send_remaining <= 0:
-                return None
-            sock.settimeout(send_remaining)
-            sock.sendall(request)
+            probing.send(sock, request, host_deadline)
             raw_frame = _read_frame(sock, host_deadline)
     except (OSError, ProtocolError) as error:
         logger.debug("tuya: %s: %s", address, error)
@@ -529,25 +453,6 @@ def probe(
     return raw_frame
 
 
-def _filter_targets(interface: lan.Link, targets: Sequence[ipaddress.IPv4Address]) -> list[ipaddress.IPv4Address]:
-    """Deduplicated targets within ``interface``'s IPv4 subnets, without its own
-    addresses or the network and broadcast addresses, capped at ``MAX_TARGETS``."""
-    v4 = [addr for addr in interface.addresses if isinstance(addr.ip, ipaddress.IPv4Address)]
-    own = {addr.ip for addr in v4}
-    networks = [addr.network for addr in v4]
-    result: list[ipaddress.IPv4Address] = []
-    for target in dict.fromkeys(targets):
-        if target in own:
-            continue
-        if not any(target in net and target not in (net.network_address, net.broadcast_address) for net in networks):
-            continue
-        if len(result) >= MAX_TARGETS:
-            logger.warning("tuya: over %d targets; probing the first %d", MAX_TARGETS, MAX_TARGETS)
-            break
-        result.append(target)
-    return result
-
-
 def query(
     interface: lan.Link,
     targets: Sequence[ipaddress.IPv4Address],
@@ -555,26 +460,16 @@ def query(
     timeout: float = _PROBE_WINDOW,
 ) -> list[tuple[ipaddress.IPv4Address, bytes]]:
     """Probe ``targets`` on ``interface`` concurrently, all within ``timeout`` seconds."""
-    source = next((addr.ip for addr in interface.addresses if isinstance(addr.ip, ipaddress.IPv4Address)), None)
+    source = probing.ipv4_address(interface)
     if source is None:
         return []
-    filtered = _filter_targets(interface, targets)
+    filtered = probing.ipv4_targets(interface, targets, limit=MAX_TARGETS, label="tuya")
     if not filtered:
         return []
     deadline = time.monotonic() + timeout
-    results: list[tuple[ipaddress.IPv4Address, bytes]] = []
-    # Every probe ends by ``deadline``, so the pool's shutdown can't outlast it.
-    with concurrent.futures.ThreadPoolExecutor(max_workers=MAX_WORKERS, thread_name_prefix="tuya") as pool:
-        futures = {pool.submit(probe, target, deadline, source): target for target in filtered}
-        for future, target in futures.items():
-            raw_frame = future.result()
-            if raw_frame is not None:
-                results.append((target, raw_frame))
-    return results
-
-
-def _remaining(deadline: float, reserve: float = 0.0) -> float:
-    return max(0.0, deadline - time.monotonic() - reserve)
+    return probing.probe_all(
+        lambda target: probe(target, deadline, source), filtered, max_workers=MAX_WORKERS, name="tuya"
+    )
 
 
 def run(
@@ -586,10 +481,10 @@ def run(
     """Probe ``targets`` within ``timeout``, read the neighbour table, and
     return both as JSON."""
     deadline = time.monotonic() + timeout
-    budget = min(_PROBE_WINDOW, _remaining(deadline, _NEIGH_RESERVE))
+    budget = min(_PROBE_WINDOW, probing.remaining(deadline, _NEIGH_RESERVE))
     replies = query(interface, targets, timeout=budget) if budget > 0 else []
 
-    neigh_raw = neigh.run(interface.name, timeout=max(1.0, _remaining(deadline)))
+    neighbours = neigh.table(interface.name, timeout=max(1.0, probing.remaining(deadline)))
     payload = {
         "replies": [
             {
@@ -598,6 +493,6 @@ def run(
             }
             for address, raw_frame in replies
         ],
-        "neighbours": json.loads(neigh_raw) if neigh_raw.strip() else [],
+        "neighbours": neighbours,
     }
     return json.dumps(payload, indent=2) + "\n"

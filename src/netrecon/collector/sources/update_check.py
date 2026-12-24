@@ -10,15 +10,11 @@ Three layers:
   ``UpdateCheckState`` row and recording a ``ScanRun``.
 """
 
-import contextlib
 import dataclasses
 import http.client
 import json
 import logging
 import re
-import socket
-import ssl
-import threading
 import time
 import urllib.parse
 from datetime import UTC, datetime, timedelta
@@ -27,13 +23,13 @@ from typing import Protocol
 
 from django.utils import timezone
 
+from netrecon.collector import httpclient
 from netrecon.core import version
 from netrecon.inventory.models import ScanRun, UpdateCheckState
 
 logger = logging.getLogger(__name__)
 
 SOURCE = "update_check"
-USER_AGENT = "netrecon"
 GITHUB_API_BASE = "https://api.github.com"
 GITHUB_API_VERSION = "2022-11-28"
 GHCR_BASE = "https://ghcr.io"
@@ -41,7 +37,6 @@ GHCR_BASE = "https://ghcr.io"
 MAX_SHA_BYTES = 1024
 MAX_COMPARE_BYTES = 2 * 1024 * 1024
 MAX_TOKEN_BYTES = 64 * 1024
-_READ_CHUNK_BYTES = 16 * 1024
 
 DEFAULT_RATE_LIMIT_COOLDOWN = timedelta(hours=1)
 
@@ -215,82 +210,31 @@ def _http_request(
     deadline = time.monotonic() + timeout
     try:
         parsed = urllib.parse.urlsplit(url)
-        port = parsed.port
+        conn = httpclient.open_url(parsed, timeout=timeout)
     except ValueError:
-        return _HttpResult(status=None, error="invalid URL")
-
-    scheme = parsed.scheme.lower()
-    if scheme not in ("https", "http") or not parsed.hostname:
         return _HttpResult(status=None, error="invalid URL")
 
     path = parsed.path or "/"
     if parsed.query:
         path = f"{path}?{parsed.query}"
 
-    conn: http.client.HTTPConnection
-    if scheme == "https":
-        conn = http.client.HTTPSConnection(
-            parsed.hostname,
-            port or 443,
-            timeout=timeout,
-            context=ssl.create_default_context(),
-        )
-    else:
-        conn = http.client.HTTPConnection(parsed.hostname, port or 80, timeout=timeout)
-
-    expired = threading.Event()
-    watchdog: threading.Timer | None = None
+    request_headers = {"User-Agent": httpclient.USER_AGENT, "Connection": "close", **headers}
     try:
-        conn.connect()
-        sock = conn.sock
-
-        def abort() -> None:
-            expired.set()
-            with contextlib.suppress(OSError):
-                sock.shutdown(socket.SHUT_RDWR)
-
-        remaining = deadline - time.monotonic()
-        if remaining <= 0:
-            return _HttpResult(status=None, error="timed out")
-        watchdog = threading.Timer(remaining, abort)
-        watchdog.daemon = True
-        watchdog.start()
-
-        request_headers = {"User-Agent": USER_AGENT, "Connection": "close", **headers}
-        conn.request(method, path, headers=request_headers)
-        response = conn.getresponse()
-
-        if method == "HEAD":
-            if expired.is_set():
-                return _HttpResult(status=None, error="timed out")
-            return _HttpResult(status=response.status, headers=response.msg)
-
-        raw_length = response.getheader("Content-Length")
-        if raw_length is not None:
-            try:
-                content_length = int(raw_length)
-            except ValueError:
-                content_length = -1
-            if content_length > max_bytes:
-                return _HttpResult(status=None, error=f"response exceeds {max_bytes} bytes")
-
-        chunks = bytearray()
-        while chunk := response.read1(_READ_CHUNK_BYTES):
-            chunks.extend(chunk)
-            if len(chunks) > max_bytes:
-                return _HttpResult(status=None, error=f"response exceeds {max_bytes} bytes")
-        if expired.is_set():
-            return _HttpResult(status=None, error="timed out")
-        return _HttpResult(status=response.status, headers=response.msg, body=bytes(chunks))
+        with httpclient.connected(conn, deadline) as expired:
+            conn.request(method, path, headers=request_headers)
+            response = conn.getresponse()
+            if method != "HEAD":
+                body = httpclient.read_body(response, max_bytes=max_bytes, expired=expired)
+            elif expired.is_set():
+                # The shutdown can look like the end of the headers.
+                raise TimeoutError("timed out")
+            else:
+                body = b""
+            return _HttpResult(status=response.status, headers=response.msg, body=body)
+    except httpclient.ResponseTooLarge as error:
+        return _HttpResult(status=None, error=str(error))
     except (OSError, http.client.HTTPException) as error:
-        if expired.is_set():
-            return _HttpResult(status=None, error="timed out")
         return _HttpResult(status=None, error=str(error) or type(error).__name__)
-    finally:
-        if watchdog is not None:
-            watchdog.cancel()
-        with contextlib.suppress(OSError):
-            conn.close()
 
 
 def fetch_master_sha(

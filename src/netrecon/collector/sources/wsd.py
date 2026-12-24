@@ -18,7 +18,7 @@ from collections.abc import Mapping, Sequence
 from datetime import datetime
 from xml.sax.saxutils import escape as xml_escape
 
-from netrecon.collector import lan, multicast, xmlfetch
+from netrecon.collector import correlate, lan, multicast, probing, xmlfetch
 from netrecon.collector.ingest import Observation
 from netrecon.collector.sources import neigh
 from netrecon.inventory.addresses import IPAddress
@@ -282,89 +282,30 @@ def observations(
     metadata to produce observations with MACs, addresses, and deduplicated
     facts per MAC. ``known`` maps addresses to MACs for those not in the
     neighbour table."""
-    ip_to_mac: dict[IPAddress, str] = dict(known or {})
-    for neighbour in neighbours:
-        if neighbour.address is not None:
-            ip_to_mac[neighbour.address] = neighbour.mac
-
-    addresses_by_mac: dict[str, list[IPAddress]] = {}
-    facts_by_mac: dict[str, set[tuple[str, str]]] = {}
-    unmapped = 0
+    replies = []
     for match in matches:
-        mac = ip_to_mac.get(match.address)
-        if mac is None:
-            unmapped += 1
-            continue
-        mac_addresses = addresses_by_mac.setdefault(mac, [])
-        if match.address not in mac_addresses:
-            mac_addresses.append(match.address)
         device_metadata = metadata.get(match.endpoint_address) if match.endpoint_address else None
-        if device_metadata is not None:
-            facts_by_mac.setdefault(mac, set()).update(metadata_facts(device_metadata))
-
-    if unmapped:
-        logger.info("%d of %d WSD responses have no known MAC", unmapped, len(matches))
-
-    result: list[Observation] = []
-    for mac, mac_addresses in addresses_by_mac.items():
-        mac_facts = tuple(sorted(facts_by_mac.get(mac, ())))
-        for index, address in enumerate(mac_addresses):
-            result.append(
-                Observation(
-                    mac=mac,
-                    source=SOURCE,
-                    seen=seen,
-                    address=address,
-                    facts=mac_facts if index == 0 else (),
-                )
-            )
-    return result
+        replies.append(((match.address,), metadata_facts(device_metadata) if device_metadata is not None else ()))
+    return correlate.observe_by_mac(
+        replies,
+        correlate.macs_by_address(neighbours, known),
+        source=SOURCE,
+        seen=seen,
+        label="WSD responses",
+    )
 
 
 def parse(text: str, seen: datetime, known: Mapping[IPAddress, str] | None = None) -> list[Observation]:
     """Parse ``run``'s JSON output into observations. ``known`` maps addresses
     to MACs for those not in the neighbour table."""
-    if not text.strip():
-        return []
-    try:
-        payload = json.loads(text)
-    except json.JSONDecodeError:
-        logger.warning("Skipping WSD output: invalid JSON")
-        return []
-    if not isinstance(payload, dict):
-        logger.warning("Skipping WSD output: expected a JSON object")
-        return []
-    raw_responses = payload.get("responses", [])
-    raw_metadata = payload.get("metadata", {})
-    raw_neighbours = payload.get("neighbours", [])
-    if not isinstance(raw_responses, list):
-        logger.warning("Skipping WSD output: 'responses' is not a list")
-        return []
-    if not isinstance(raw_metadata, dict):
-        logger.warning("Skipping WSD output: 'metadata' is not an object")
-        return []
-    if not isinstance(raw_neighbours, list):
-        logger.warning("Skipping WSD output: 'neighbours' is not a list")
-        return []
+    payload = probing.load_output(text, "WSD", {"responses": list, "metadata": dict, "neighbours": list})
 
     parsed_matches: list[ProbeMatch] = []
-    for entry in raw_responses:
-        if not isinstance(entry, dict):
-            logger.warning("Skipping malformed WSD response %r: expected an object", entry)
-            continue
-        raw_address = entry.get("address")
-        raw_text = entry.get("raw")
-        if not isinstance(raw_address, str) or not isinstance(raw_text, str):
-            logger.warning("Skipping malformed WSD response %r: wrong field types", entry)
-            continue
-        address = xmlfetch.parse_address(raw_address)
-        if address is None:
-            logger.warning("Skipping unparseable WSD responder address %r", raw_address)
-            continue
+    for address, raw_text in multicast.parse_replies(payload["responses"], "WSD"):
         parsed_matches.extend(parse_probe_matches(raw_text, address))
 
     parsed_metadata: dict[str, DeviceMetadata] = {}
-    for endpoint, xml_text in raw_metadata.items():
+    for endpoint, xml_text in payload["metadata"].items():
         if not isinstance(endpoint, str) or not isinstance(xml_text, str):
             logger.warning("Skipping malformed WSD metadata entry for %r", endpoint)
             continue
@@ -372,7 +313,7 @@ def parse(text: str, seen: datetime, known: Mapping[IPAddress, str] | None = Non
         if device_metadata is not None:
             parsed_metadata[endpoint] = device_metadata
 
-    neighbours = neigh.parse(json.dumps(raw_neighbours), seen)
+    neighbours = neigh.parse(json.dumps(payload["neighbours"]), seen)
     return observations(parsed_matches, parsed_metadata, neighbours, seen, known)
 
 
@@ -398,10 +339,6 @@ def discover(interface: lan.Link, *, timeout: float = _PROBE_WINDOW) -> list[tup
     )
 
 
-def _remaining(deadline: float, reserve: float = 0.0) -> float:
-    return max(0.0, deadline - time.monotonic() - reserve)
-
-
 def _valid_endpoint_address(address: str) -> str | None:
     cleaned = address.strip()
     if not cleaned or len(cleaned) > _MAX_ENDPOINT_ADDRESS_LEN:
@@ -418,7 +355,7 @@ def run(interface: lan.Link, *, timeout: float = 60.0) -> str:
     deadline = time.monotonic() + timeout
     allowed_networks = tuple(addr.network for addr in interface.addresses)
 
-    discover_budget = min(_PROBE_WINDOW, _remaining(deadline, _NEIGH_RESERVE))
+    discover_budget = min(_PROBE_WINDOW, probing.remaining(deadline, _NEIGH_RESERVE))
     raw_responses = discover(interface, timeout=discover_budget) if discover_budget > 0 else []
 
     endpoints_to_fetch: dict[str, list[str]] = {}
@@ -451,7 +388,7 @@ def run(interface: lan.Link, *, timeout: float = 60.0) -> str:
     for endpoint, urls in endpoints_to_fetch.items():
         body = build_get_request(endpoint)
         for url in urls:
-            budget = _remaining(deadline, _NEIGH_RESERVE)
+            budget = probing.remaining(deadline, _NEIGH_RESERVE)
             if budget <= 0:
                 logger.warning("WSD: out of time; %d of %d endpoints fetched", len(metadata), len(endpoints_to_fetch))
                 out_of_time = True
@@ -470,12 +407,10 @@ def run(interface: lan.Link, *, timeout: float = 60.0) -> str:
         if out_of_time:
             break
 
-    neigh_timeout = max(1.0, _remaining(deadline))
-    neigh_raw = neigh.run(interface.name, timeout=neigh_timeout)
-    neighbours_data = json.loads(neigh_raw) if neigh_raw.strip() else []
+    neighbours = neigh.table(interface.name, timeout=max(1.0, probing.remaining(deadline)))
     payload = {
         "responses": [{"address": str(address), "raw": raw_text} for address, raw_text in raw_responses],
         "metadata": metadata,
-        "neighbours": neighbours_data,
+        "neighbours": neighbours,
     }
     return json.dumps(payload, indent=2) + "\n"

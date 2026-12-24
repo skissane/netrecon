@@ -10,8 +10,6 @@ and show nothing on the device.
 """
 
 import base64
-import binascii
-import concurrent.futures
 import dataclasses
 import ipaddress
 import json
@@ -24,8 +22,9 @@ from collections.abc import Mapping, Sequence
 from datetime import datetime
 from typing import Any
 
-from netrecon.collector import lan
+from netrecon.collector import correlate, lan, probing
 from netrecon.collector.ingest import Observation
+from netrecon.collector.probing import ProtocolError
 from netrecon.collector.sources import neigh
 from netrecon.inventory.addresses import IPAddress
 
@@ -55,10 +54,6 @@ _VALUE_FACTS: tuple[tuple[str, str], ...] = (
     ("DeviceClass", "device_class"),
     ("BuildVersion", "os_build"),
 )
-
-
-class ProtocolError(Exception):
-    """A lockdownd peer sent something that isn't a length-prefixed plist."""
 
 
 @dataclasses.dataclass(frozen=True)
@@ -137,77 +132,26 @@ def observations(
 ) -> list[Observation]:
     """Correlate responses with neighbour-table entries and recent sightings.
     Responses from addresses with no known MAC are dropped."""
-    ip_to_mac: dict[IPAddress, str] = dict(known or {})
-    for neighbour in neighbours:
-        if neighbour.address is not None:
-            ip_to_mac[neighbour.address] = neighbour.mac
-
-    result: list[Observation] = []
-    unmapped = 0
-    for response in responses:
-        mac = ip_to_mac.get(response.address)
-        if mac is None:
-            unmapped += 1
-            continue
-        result.append(
-            Observation(
-                mac=mac,
-                source=SOURCE,
-                seen=seen,
-                address=response.address,
-                facts=response_facts(response.values),
-            )
-        )
-    if unmapped:
-        logger.info("lockdownd: %d of %d replies have no known MAC", unmapped, len(responses))
-    return result
-
-
-def _parse_ipv4(text: object) -> ipaddress.IPv4Address | None:
-    if not isinstance(text, str):
-        return None
-    try:
-        address = ipaddress.ip_address(text.strip())
-    except ValueError:
-        return None
-    return address if isinstance(address, ipaddress.IPv4Address) else None
-
-
-def _b64(value: object) -> bytes | None:
-    if not isinstance(value, str):
-        return None
-    try:
-        return base64.b64decode(value, validate=True)
-    except binascii.Error, ValueError:
-        return None
+    return correlate.observe_each(
+        [(response.address, response_facts(response.values)) for response in responses],
+        correlate.macs_by_address(neighbours, known),
+        source=SOURCE,
+        seen=seen,
+    )
 
 
 def parse(text: str, seen: datetime, known: Mapping[IPAddress, str] | None = None) -> list[Observation]:
     """Parse ``run``'s JSON output into observations. ``known`` maps addresses
     to MACs for those not in the neighbour table."""
-    if not text.strip():
-        return []
-    try:
-        payload = json.loads(text)
-    except json.JSONDecodeError:
-        logger.warning("lockdownd: invalid JSON output")
-        return []
-    if not isinstance(payload, dict):
-        logger.warning("lockdownd: output is not a JSON object")
-        return []
-    raw_replies = payload.get("replies", [])
-    raw_neighbours = payload.get("neighbours", [])
-    if not isinstance(raw_replies, list) or not isinstance(raw_neighbours, list):
-        logger.warning("lockdownd: malformed output")
-        return []
+    payload = probing.load_output(text, "lockdownd", {"replies": list, "neighbours": list})
 
     responses: list[LockdownResponse] = []
-    for entry in raw_replies:
+    for entry in payload["replies"]:
         if not isinstance(entry, dict):
             continue
-        address = _parse_ipv4(entry.get("address"))
-        query_type = _b64(entry.get("query_type"))
-        get_value = _b64(entry.get("get_value")) if entry.get("get_value") is not None else None
+        address = probing.parse_ipv4(entry.get("address"))
+        query_type = probing.decode_base64(entry.get("query_type"))
+        get_value = probing.decode_base64(entry.get("get_value")) if entry.get("get_value") is not None else None
         if address is None or query_type is None:
             logger.warning("lockdownd: skipping malformed reply %r", entry)
             continue
@@ -215,37 +159,17 @@ def parse(text: str, seen: datetime, known: Mapping[IPAddress, str] | None = Non
         if response is not None:
             responses.append(response)
 
-    neighbours = neigh.parse(json.dumps(raw_neighbours), seen)
+    neighbours = neigh.parse(json.dumps(payload["neighbours"]), seen)
     return observations(responses, neighbours, seen, known)
-
-
-def _recv_exact(sock: socket.socket, length: int, deadline: float) -> bytes:
-    """Read exactly ``length`` bytes by ``deadline``, so a peer that trickles
-    bytes can't hold the probe open."""
-    data = bytearray()
-    while len(data) < length:
-        remaining = deadline - time.monotonic()
-        if remaining <= 0:
-            raise TimeoutError("timed out")
-        sock.settimeout(remaining)
-        chunk = sock.recv(min(length - len(data), 16384))
-        if not chunk:
-            raise ProtocolError("closed mid-message")
-        data.extend(chunk)
-    return bytes(data)
 
 
 def exchange(sock: socket.socket, message: bytes, deadline: float) -> bytes:
     """Send one framed request and read one framed reply body by ``deadline``."""
-    remaining = deadline - time.monotonic()
-    if remaining <= 0:
-        raise TimeoutError("timed out")
-    sock.settimeout(remaining)
-    sock.sendall(message)
-    (length,) = struct.unpack(">I", _recv_exact(sock, 4, deadline))
+    probing.send(sock, message, deadline)
+    (length,) = struct.unpack(">I", probing.recv_exact(sock, 4, deadline))
     if length == 0 or length > MAX_REPLY_BYTES:
         raise ProtocolError(f"reply length {length}")
-    return _recv_exact(sock, length, deadline)
+    return probing.recv_exact(sock, length, deadline)
 
 
 def probe(
@@ -276,25 +200,6 @@ def probe(
         return None
 
 
-def _filter_targets(interface: lan.Link, targets: Sequence[ipaddress.IPv4Address]) -> list[ipaddress.IPv4Address]:
-    """Deduplicated targets within ``interface``'s IPv4 subnets, without its own
-    addresses or the network and broadcast addresses, capped at ``MAX_TARGETS``."""
-    v4 = [addr for addr in interface.addresses if isinstance(addr.ip, ipaddress.IPv4Address)]
-    own = {addr.ip for addr in v4}
-    networks = [addr.network for addr in v4]
-    result: list[ipaddress.IPv4Address] = []
-    for target in dict.fromkeys(targets):
-        if target in own:
-            continue
-        if not any(target in net and target not in (net.network_address, net.broadcast_address) for net in networks):
-            continue
-        if len(result) >= MAX_TARGETS:
-            logger.warning("lockdownd: over %d targets; probing the first %d", MAX_TARGETS, MAX_TARGETS)
-            break
-        result.append(target)
-    return result
-
-
 def query(
     interface: lan.Link,
     targets: Sequence[ipaddress.IPv4Address],
@@ -302,26 +207,17 @@ def query(
     timeout: float = _PROBE_WINDOW,
 ) -> list[tuple[ipaddress.IPv4Address, bytes, bytes | None]]:
     """Probe ``targets`` on ``interface`` concurrently, all within ``timeout`` seconds."""
-    source = next((addr.ip for addr in interface.addresses if isinstance(addr.ip, ipaddress.IPv4Address)), None)
+    source = probing.ipv4_address(interface)
     if source is None:
         return []
-    filtered = _filter_targets(interface, targets)
+    filtered = probing.ipv4_targets(interface, targets, limit=MAX_TARGETS, label="lockdownd")
     if not filtered:
         return []
     deadline = time.monotonic() + timeout
-    results: list[tuple[ipaddress.IPv4Address, bytes, bytes | None]] = []
-    # Every probe ends by ``deadline``, so the pool's shutdown can't outlast it.
-    with concurrent.futures.ThreadPoolExecutor(max_workers=MAX_WORKERS, thread_name_prefix="lockdownd") as pool:
-        futures = {pool.submit(probe, target, deadline, source): target for target in filtered}
-        for future, target in futures.items():
-            reply = future.result()
-            if reply is not None:
-                results.append((target, *reply))
-    return results
-
-
-def _remaining(deadline: float, reserve: float = 0.0) -> float:
-    return max(0.0, deadline - time.monotonic() - reserve)
+    replies = probing.probe_all(
+        lambda target: probe(target, deadline, source), filtered, max_workers=MAX_WORKERS, name="lockdownd"
+    )
+    return [(target, *reply) for target, reply in replies]
 
 
 def run(
@@ -333,10 +229,10 @@ def run(
     """Probe ``targets`` within ``timeout``, read the neighbour table, and
     return both as JSON."""
     deadline = time.monotonic() + timeout
-    budget = min(_PROBE_WINDOW, _remaining(deadline, _NEIGH_RESERVE))
+    budget = min(_PROBE_WINDOW, probing.remaining(deadline, _NEIGH_RESERVE))
     replies = query(interface, targets, timeout=budget) if budget > 0 else []
 
-    neigh_raw = neigh.run(interface.name, timeout=max(1.0, _remaining(deadline)))
+    neighbours = neigh.table(interface.name, timeout=max(1.0, probing.remaining(deadline)))
     payload = {
         "replies": [
             {
@@ -346,6 +242,6 @@ def run(
             }
             for address, query_type, get_value in replies
         ],
-        "neighbours": json.loads(neigh_raw) if neigh_raw.strip() else [],
+        "neighbours": neighbours,
     }
     return json.dumps(payload, indent=2) + "\n"
