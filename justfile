@@ -72,7 +72,7 @@ requirements-fix:
 
 # Check that .git-blame-ignore-revs lists only full hashes of commits in the target's history (default: $BLAME_IGNORE_REVS_TARGET, else a PR's base, as a PR's own commits are lost when it's squash-merged, else HEAD)
 blame-ignore-revs-check target="":
-    uv run repoutils check-blame-ignore-revs {{ if target == "" { "" } else { quote(target) } }}
+    {{ repoutils }} check-blame-ignore-revs {{ if target == "" { "" } else { quote(target) } }}
 
 # Check uv, just and GitHub Actions version references
 check-pins:
@@ -124,15 +124,15 @@ check-justfile:
 
 # Check that pyproject.toml enables and configures repoutils' hatchling build hooks
 check-build-hooks:
-    uv run repoutils check-build-hooks
+    {{ repoutils }} check-build-hooks
 
 # Check that pyproject.toml has a repoutils dependency group, holding only repoutils, that dev includes
 check-repoutils-group:
-    uv run repoutils check-repoutils-group
+    {{ repoutils }} check-repoutils-group
 
 # Check that pyproject.toml defines the labels that a repoutils project needs
 check-labels:
-    uv run repoutils check-labels
+    {{ repoutils }} check-labels
 
 # Check that .github/dependabot.yml has the standard updates, with their labels and ignores
 check-dependabot:
@@ -140,7 +140,7 @@ check-dependabot:
 
 # Check that AGENTS.md is no larger than the 32 KiB that Codex reads
 check-agents-md:
-    uv run repoutils check-agents-md
+    {{ repoutils }} check-agents-md
 
 # Check workflows against the configured repoutils standard
 check-workflows:
