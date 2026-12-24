@@ -9,7 +9,7 @@ on:
   pull_request_review_comment:
     types: [created]
   issues:
-    types: [opened]
+    types: [opened, assigned]
   pull_request_review:
     types: [submitted]
   # Self-test: a PR that changes this workflow runs its own copy of it, so the
@@ -124,6 +124,7 @@ jobs:
           # Claude gets AGENTS.md's privacy rules whatever it's asked to do.
           append-system-prompt: ${{ env.PRIVACY_PROMPT }}
 
+      # Reads Claude's report, or says it gave none, under a heading.
       - name: Extract self-test report
         id: self-test-report
         if: always() && github.event_name == 'pull_request'
