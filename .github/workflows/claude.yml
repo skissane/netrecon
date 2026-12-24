@@ -8,8 +8,10 @@ on:
     types: [created]
   pull_request_review_comment:
     types: [created]
+  # Not `assigned`: claude-code-action checks an issue's body for `@claude`
+  # only when the issue is opened, so assigning one runs nothing.
   issues:
-    types: [opened, assigned]
+    types: [opened]
   pull_request_review:
     types: [submitted]
   # Self-test: a PR that changes this workflow runs its own copy of it, so the
