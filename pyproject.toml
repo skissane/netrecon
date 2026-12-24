@@ -101,6 +101,9 @@ environments.uv-bump = ["UV_BUMP_TOKEN"]
 # bump-just.yml opens its PR, which changes workflows, with this; only master
 # can deploy to the just-bump environment.
 environments.just-bump = ["JUST_BUMP_TOKEN"]
+# bump-github-releases.yml opens its PRs with this; only master can deploy to
+# the github-releases-bump environment.
+environments.github-releases-bump = ["RELEASES_BUMP_TOKEN"]
 # dependabot-merge.yml syncs and squash-merges Dependabot's PRs with this; only
 # master can deploy to the dependabot-merge environment.
 environments.dependabot-merge = ["DEPENDABOT_MERGE_TOKEN"]
@@ -111,6 +114,15 @@ environments.dependabot-merge = ["DEPENDABOT_MERGE_TOKEN"]
 # USER/SHA256:FINGERPRINT.
 [tool.repoutils.variables]
 actions = ["SECRETS_EXPORT_KEY"]
+
+# The awatcher release that install/aw_setup.py installs. That script is copied
+# to the desktop on its own, so it can't read the pins file: `bump` rewrites the
+# URL and digest in it too.
+[tool.repoutils.github-releases.awatcher]
+repo = "2e3s/awatcher"
+file = "install/awatcher-pins.toml"
+assets = ["awatcher_*_amd64.deb"]
+rewrite = ["install/aw_setup.py"]
 
 [[tool.repoutils.labels]]
 name = "accessibility"
@@ -334,6 +346,14 @@ allowed-tags = []
 # Only master can deploy to just-bump, which holds JUST_BUMP_TOKEN for
 # bump-just.yml, so a branch's own copy of a workflow can't read it.
 [tool.repoutils.environments.just-bump]
+deployment-branches = "selected"
+allowed-branches = ["master"]
+allowed-tags = []
+
+# Only master can deploy to github-releases-bump, which holds
+# RELEASES_BUMP_TOKEN for bump-github-releases.yml, so a branch's own copy
+# of a workflow can't read it.
+[tool.repoutils.environments.github-releases-bump]
 deployment-branches = "selected"
 allowed-branches = ["master"]
 allowed-tags = []
