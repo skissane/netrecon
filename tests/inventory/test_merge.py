@@ -353,7 +353,8 @@ def test_this_machine_is_the_merge_target_and_keeps_its_own_macs(settings: Setti
     assert order_devices_for_merge([phone.device, host.device])[0] == host.device
     with pytest.raises(ValueError, match="Cannot merge this machine into another device"):
         merge_devices(phone.device, [host.device])
-    assert not can_split(host) and not can_split(collector)
+    assert not can_split(host)
+    assert not can_split(collector)
 
     merge_devices(host.device, [phone.device])
     phone.refresh_from_db()

@@ -185,6 +185,85 @@ def _format_summary(host_up: bool, open_ports: Sequence[str], top_os: str) -> st
     return "; ".join(parts)
 
 
+def _host_addresses(host: ET.Element) -> tuple[IPAddress | None, str | None]:
+    """The first IP address and the first MAC address nmap gives for ``host``."""
+    address: IPAddress | None = None
+    mac: str | None = None
+    for elem in host.findall("address"):
+        addrtype = elem.attrib.get("addrtype", "")
+        raw = elem.attrib.get("addr", "")
+        if addrtype in ("ipv4", "ipv6") and address is None:
+            address = xmlfetch.parse_address(raw)
+        elif addrtype == "mac" and mac is None:
+            mac = _valid_mac(raw)
+    return address, mac
+
+
+def _attribute_fact(elem: ET.Element, attribute: str, key: str) -> set[tuple[str, str]]:
+    """``elem``'s attribute as a fact, if it has one."""
+    value = _clean_text(elem.attrib.get(attribute))
+    return {(key, value)} if value else set()
+
+
+def _open_ports(host: ET.Element) -> tuple[list[str], set[tuple[str, str]]]:
+    """The labels of ``host``'s open ports, and facts about the services on them."""
+    labels: list[str] = []
+    facts: set[tuple[str, str]] = set()
+    for port in host.findall("ports/port"):
+        state = port.find("state")
+        portid = _clean_text(port.attrib.get("portid"))
+        if state is None or state.attrib.get("state") != "open" or not portid:
+            continue
+        protocol = _clean_text(port.attrib.get("protocol")) or "tcp"
+        labels.append(f"{portid}/{protocol}")
+        service = port.find("service")
+        facts.add(("service", _format_service(portid, protocol, service)))
+        if service is not None:
+            facts |= _attribute_fact(service, "hostname", "hostname")
+            facts |= _attribute_fact(service, "devicetype", "device_type")
+    return labels, facts
+
+
+def _os_matches(host: ET.Element) -> list[tuple[int, str, ET.Element]]:
+    """The accuracy, label and element of ``host``'s most likely operating systems, best first."""
+    matches: list[tuple[int, str, ET.Element]] = []
+    for osmatch in host.findall("os/osmatch"):
+        name = _clean_text(osmatch.attrib.get("name"))
+        try:
+            accuracy = int(osmatch.attrib.get("accuracy", "0"))
+        except ValueError:
+            continue
+        if name and accuracy >= MIN_OS_ACCURACY:
+            matches.append((accuracy, name, osmatch))
+    matches.sort(key=lambda item: (-item[0], item[1]))
+    return [
+        (accuracy, _clean_text(f"{name} ({accuracy}%)"), osmatch)
+        for accuracy, name, osmatch in matches[:MAX_OS_MATCHES]
+    ]
+
+
+@dataclasses.dataclass(frozen=True)
+class _HostScan:
+    """What nmap found on one host that's up."""
+
+    open_ports: list[str]
+    facts: set[tuple[str, str]]
+    # The likeliest operating system's accuracy and label.
+    best_os: tuple[int, str] | None
+
+
+def _parse_host(host: ET.Element) -> _HostScan:
+    open_ports, facts = _open_ports(host)
+    for hostname in host.findall("hostnames/hostname"):
+        facts |= _attribute_fact(hostname, "name", "hostname")
+    os_matches = _os_matches(host)
+    for _accuracy, os_label, osmatch in os_matches:
+        facts.add(("os", os_label))
+        for osclass in osmatch.findall("osclass"):
+            facts |= _attribute_fact(osclass, "type", "device_type")
+    return _HostScan(open_ports, facts, best_os=os_matches[0][:2] if os_matches else None)
+
+
 def parse(
     xml_text: str,
     seen: datetime,
@@ -211,7 +290,7 @@ def parse(
 
     observations: list[Observation] = []
     any_host_up = False
-    all_open_ports: list[str] = []
+    all_open_ports: set[str] = set()
     best_os_label = ""
     best_os_accuracy = -1
 
@@ -221,79 +300,15 @@ def parse(
             continue
         any_host_up = True
 
-        address: IPAddress | None = None
-        xml_mac: str | None = None
-        for addr_elem in host.findall("address"):
-            addrtype = addr_elem.attrib.get("addrtype", "")
-            raw_addr = addr_elem.attrib.get("addr", "")
-            if addrtype in ("ipv4", "ipv6") and address is None:
-                address = xmlfetch.parse_address(raw_addr)
-            elif addrtype == "mac" and xml_mac is None:
-                xml_mac = _valid_mac(raw_addr)
+        scan = _parse_host(host)
+        all_open_ports.update(scan.open_ports)
+        if scan.best_os is not None and scan.best_os[0] > best_os_accuracy:
+            best_os_accuracy, best_os_label = scan.best_os
 
-        if force_mac is not None:
-            mac = _valid_mac(force_mac)
-        else:
-            mac = xml_mac or _valid_mac(fallback_mac) or (_valid_mac(known_macs.get(address)) if address else None)
-
-        facts_set: set[tuple[str, str]] = set()
-
-        hostnames_elem = host.find("hostnames")
-        if hostnames_elem is not None:
-            for hostname_elem in hostnames_elem.findall("hostname"):
-                hostname = _clean_text(hostname_elem.attrib.get("name"))
-                if hostname:
-                    facts_set.add(("hostname", hostname))
-
-        ports_elem = host.find("ports")
-        if ports_elem is not None:
-            for port_elem in ports_elem.findall("port"):
-                state_elem = port_elem.find("state")
-                if state_elem is None or state_elem.attrib.get("state") != "open":
-                    continue
-                portid = _clean_text(port_elem.attrib.get("portid"))
-                protocol = _clean_text(port_elem.attrib.get("protocol")) or "tcp"
-                if not portid:
-                    continue
-                port_label = f"{portid}/{protocol}"
-                if port_label not in all_open_ports:
-                    all_open_ports.append(port_label)
-
-                service_elem = port_elem.find("service")
-                facts_set.add(("service", _format_service(portid, protocol, service_elem)))
-                if service_elem is not None:
-                    svc_hostname = _clean_text(service_elem.attrib.get("hostname"))
-                    if svc_hostname:
-                        facts_set.add(("hostname", svc_hostname))
-                    svc_devicetype = _clean_text(service_elem.attrib.get("devicetype"))
-                    if svc_devicetype:
-                        facts_set.add(("device_type", svc_devicetype))
-
-        os_elem = host.find("os")
-        if os_elem is not None:
-            os_matches: list[tuple[int, str, ET.Element]] = []
-            for osmatch in os_elem.findall("osmatch"):
-                os_name = _clean_text(osmatch.attrib.get("name"))
-                if not os_name:
-                    continue
-                try:
-                    accuracy = int(osmatch.attrib.get("accuracy", "0"))
-                except ValueError:
-                    continue
-                if accuracy >= MIN_OS_ACCURACY:
-                    os_matches.append((accuracy, os_name, osmatch))
-            os_matches.sort(key=lambda item: (-item[0], item[1]))
-            for accuracy, os_name, osmatch in os_matches[:MAX_OS_MATCHES]:
-                os_label = _clean_text(f"{os_name} ({accuracy}%)")
-                facts_set.add(("os", os_label))
-                if accuracy > best_os_accuracy:
-                    best_os_accuracy = accuracy
-                    best_os_label = os_label
-                for osclass in osmatch.findall("osclass"):
-                    device_type = _clean_text(osclass.attrib.get("type"))
-                    if device_type:
-                        facts_set.add(("device_type", device_type))
-
+        address, xml_mac = _host_addresses(host)
+        known_mac = known_macs.get(address) if address else None
+        candidates = (xml_mac, fallback_mac, known_mac) if force_mac is None else (force_mac,)
+        mac = next((mac for raw_mac in candidates if (mac := _valid_mac(raw_mac)) is not None), None)
         if mac is None:
             logger.warning("Skipping nmap host %s: no known MAC address", address or "(unknown)")
             continue
@@ -304,10 +319,9 @@ def parse(
                 source=SOURCE,
                 seen=seen,
                 address=None if drop_addresses else address,
-                facts=tuple(sorted(facts_set)),
+                facts=tuple(sorted(scan.facts)),
             )
         )
 
-    all_open_ports.sort(key=_port_sort_key)
-    summary = _format_summary(any_host_up, all_open_ports, best_os_label)
+    summary = _format_summary(any_host_up, sorted(all_open_ports, key=_port_sort_key), best_os_label)
     return NmapResult(observations=tuple(observations), summary=summary, host_up=any_host_up)

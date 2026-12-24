@@ -629,34 +629,26 @@ def probe(
         return None
 
 
+def _is_on_link(target: IPAddress, networks: Sequence[lan.IPNetwork]) -> bool:
+    """Whether ``target`` is a unicast address reachable directly on an interface in ``networks``."""
+    same_family = [net for net in networks if net.version == target.version]
+    if target.version == 4:
+        return any(target in net and target not in (net.network_address, net.broadcast_address) for net in same_family)
+    if not same_family or target.is_multicast or target.is_loopback or target.is_unspecified:
+        return False
+    return target.is_link_local or any(target in net for net in same_family)
+
+
 def _filter_targets(interface: lan.Link, targets: Sequence[IPAddress]) -> list[IPAddress]:
     """Deduplicated IPv4 and IPv6 targets reachable on ``interface``, without
     its own addresses, network/broadcast or non-unicast addresses, capped at
     ``MAX_TARGETS``."""
-    v4 = [addr for addr in interface.addresses if isinstance(addr.ip, ipaddress.IPv4Address)]
-    v6 = [addr for addr in interface.addresses if isinstance(addr.ip, ipaddress.IPv6Address)]
-    own: set[IPAddress] = {addr.ip for addr in interface.addresses}
-    v4_nets = [addr.network for addr in v4]
-    v6_nets = [addr.network for addr in v6]
-    has_v6 = bool(v6_nets)
-
-    result: list[IPAddress] = []
-    for target in dict.fromkeys(targets):
-        if target in own:
-            continue
-        if isinstance(target, ipaddress.IPv4Address):
-            if not any(target in net and target not in (net.network_address, net.broadcast_address) for net in v4_nets):
-                continue
-        else:
-            if not has_v6 or target.is_multicast or target.is_loopback or target.is_unspecified:
-                continue
-            if not target.is_link_local and not any(target in net for net in v6_nets):
-                continue
-        if len(result) >= MAX_TARGETS:
-            logger.warning("ssh: over %d targets; probing the first %d", MAX_TARGETS, MAX_TARGETS)
-            break
-        result.append(target)
-    return result
+    own = {addr.ip for addr in interface.addresses}
+    networks = [addr.network for addr in interface.addresses]
+    result = [target for target in dict.fromkeys(targets) if target not in own and _is_on_link(target, networks)]
+    if len(result) > MAX_TARGETS:
+        logger.warning("ssh: over %d targets; probing the first %d", MAX_TARGETS, MAX_TARGETS)
+    return result[:MAX_TARGETS]
 
 
 def query(

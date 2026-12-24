@@ -42,7 +42,7 @@ import tempfile
 import tomllib
 import urllib.error
 import urllib.request
-from collections.abc import Callable, Sequence
+from collections.abc import Callable, Collection, Sequence
 from datetime import UTC, datetime
 from pathlib import Path
 
@@ -296,7 +296,7 @@ class System:
         try:
             with urllib.request.urlopen(url, timeout=60) as response:
                 data: bytes = response.read(MAX_DOWNLOAD + 1)
-        except (urllib.error.URLError, OSError) as error:
+        except OSError as error:
             raise SetupError(f"{url}: {error}") from None
         if len(data) > MAX_DOWNLOAD:
             raise SetupError(f"{url}: too large")
@@ -309,7 +309,7 @@ class System:
                 return response.status, response.read(MAX_DOWNLOAD)
         except urllib.error.HTTPError as error:
             return error.code, b""
-        except (urllib.error.URLError, OSError) as error:
+        except OSError as error:
             raise SetupError(str(getattr(error, "reason", error))) from None
 
     def as_user(self, user: pwd.struct_passwd, fn: Callable[[], str]) -> str:
@@ -589,6 +589,20 @@ class CheckResult:
     detail: str
 
 
+def authorized_keys_problems(text: str, owner: int, port: int, key: str | None) -> list[str]:
+    found_key, ports, _sources = parse_authorized_keys(text)
+    problems = []
+    if found_key is None:
+        problems.append("no netrecon line")
+    if key is not None and found_key != key:
+        problems.append("different key")
+    if port not in ports:
+        problems.append(f"port {port} not permitted")
+    if owner != 0:
+        problems.append("not owned by root")
+    return problems
+
+
 def check_ssh_user(system: System, paths: Paths, ssh_user: str, port: int, key: str | None) -> list[CheckResult]:
     results = []
     entry = system.user(ssh_user)
@@ -604,22 +618,10 @@ def check_ssh_user(system: System, paths: Paths, ssh_user: str, port: int, key: 
         owner = system.owner(path)
     except FileNotFoundError:
         return [*results, CheckResult("authorized_keys", FAILED, f"{path} not found")]
-    found_key, ports, sources = parse_authorized_keys(text)
-    problems = []
-    if found_key is None:
-        problems.append("no netrecon line")
-    if key is not None and found_key != key:
-        problems.append("different key")
-    if port not in ports:
-        problems.append(f"port {port} not permitted")
-    if owner != 0:
-        problems.append("not owned by root")
-    if problems:
-        results.append(CheckResult("authorized_keys", FAILED, "; ".join(problems)))
-    else:
-        results.append(
-            CheckResult("authorized_keys", OK, f"ports {','.join(map(str, ports))}; from {','.join(sources)}")
-        )
+    _key, ports, sources = parse_authorized_keys(text)
+    problems = authorized_keys_problems(text, owner, port, key)
+    allowed = f"ports {','.join(map(str, ports))}; from {','.join(sources)}"
+    results.append(CheckResult("authorized_keys", FAILED if problems else OK, "; ".join(problems) or allowed))
     try:
         addr = sources[0].split("/")[0] if sources else "127.0.0.1"
         output = system.run(["sshd", "-T", "-C", f"user={ssh_user},host=netrecon,addr={addr}"])
@@ -635,32 +637,35 @@ def check_ssh_user(system: System, paths: Paths, ssh_user: str, port: int, key: 
     return results
 
 
-def check_packages(system: System, paths: Paths) -> list[CheckResult]:
-    results = []
+def check_awatcher(system: System) -> CheckResult:
     try:
         version = system.run(["dpkg-query", "--show", "--showformat=${Version}", "awatcher"]).strip()
     except SetupError:
         version = ""
     if version == AWATCHER_VERSION:
-        results.append(CheckResult("awatcher", OK, version))
-    else:
-        results.append(CheckResult("awatcher", FAILED, f"{version or 'not installed'}, expected {AWATCHER_VERSION}"))
+        return CheckResult("awatcher", OK, version)
+    return CheckResult("awatcher", FAILED, f"{version or 'not installed'}, expected {AWATCHER_VERSION}")
+
+
+def check_extension(system: System, paths: Paths) -> CheckResult:
     try:
         major = shell_major(system.run(["gnome-shell", "--version"]))
         pin = extension_pin(major)
     except SetupError as error:
-        results.append(CheckResult("extension", FAILED, str(error)))
-    else:
-        bad = []
-        for name, digest in pin.files.items():
-            try:
-                if sha256((paths.extension_dir / name).read_bytes()) != digest:
-                    bad.append(f"{name} differs")
-            except FileNotFoundError:
-                bad.append(f"{name} missing")
-        detail = "; ".join(bad) or f"{EXTENSION_UUID} (GNOME Shell {major})"
-        results.append(CheckResult("extension", FAILED if bad else OK, detail))
-    return results
+        return CheckResult("extension", FAILED, str(error))
+    bad = []
+    for name, digest in pin.files.items():
+        try:
+            if sha256((paths.extension_dir / name).read_bytes()) != digest:
+                bad.append(f"{name} differs")
+        except FileNotFoundError:
+            bad.append(f"{name} missing")
+    detail = "; ".join(bad) or f"{EXTENSION_UUID} (GNOME Shell {major})"
+    return CheckResult("extension", FAILED if bad else OK, detail)
+
+
+def check_packages(system: System, paths: Paths) -> list[CheckResult]:
+    return [check_awatcher(system), check_extension(system, paths)]
 
 
 def read_user_state(home: Path, port: int, unit: Path) -> str:
@@ -673,6 +678,24 @@ def read_user_state(home: Path, port: int, unit: Path) -> str:
     link = user_unit_link(home, port)
     enabled = link.is_symlink() and os.readlink(link) == str(unit)
     return json.dumps({"api_key": api_key, "port_ok": port_ok, "enabled": enabled})
+
+
+def check_window_watcher(system: System, base: str, api_key: str, buckets: Collection[str]) -> CheckResult:
+    """Check that aw-server's latest window event is there and has a title."""
+    bucket = f"aw-watcher-window_{system.hostname()}"
+    if bucket not in buckets:
+        return CheckResult("window watcher", FAILED, f"no {bucket} bucket")
+    status, body = system.http_get(f"{base}/buckets/{bucket}/events?limit=1", {"Authorization": f"Bearer {api_key}"})
+    events = json.loads(body or b"[]") if status == 200 else []
+    if not events:
+        return CheckResult("window watcher", FAILED, "no events")
+    event = events[0]
+    started = datetime.fromisoformat(event["timestamp"])
+    age = int((system.now() - started).total_seconds() - float(event.get("duration", 0)))
+    title = str(event.get("data", {}).get("title", "")).strip()
+    if not title:
+        return CheckResult("window watcher", FAILED, f"last event {age}s ago has no title; extension loaded?")
+    return CheckResult("window watcher", OK, f"last event {age}s ago")
 
 
 def check_watcher(system: System, paths: Paths, user: pwd.struct_passwd, port: int) -> list[CheckResult]:
@@ -708,25 +731,7 @@ def check_watcher(system: System, paths: Paths, user: pwd.struct_passwd, port: i
         results.append(CheckResult("server", FAILED, f"api key not enforced (HTTP {anonymous}, {authorized})"))
         return results
     results.append(CheckResult("server", OK, "listening, api key enforced"))
-    bucket = f"aw-watcher-window_{system.hostname()}"
-    if bucket not in json.loads(body or b"{}"):
-        results.append(CheckResult("window watcher", FAILED, f"no {bucket} bucket"))
-        return results
-    status, body = system.http_get(
-        f"{base}/buckets/{bucket}/events?limit=1", {"Authorization": f"Bearer {state['api_key']}"}
-    )
-    events = json.loads(body or b"[]") if status == 200 else []
-    if not events:
-        results.append(CheckResult("window watcher", FAILED, "no events"))
-        return results
-    event = events[0]
-    started = datetime.fromisoformat(event["timestamp"])
-    age = int((system.now() - started).total_seconds() - float(event.get("duration", 0)))
-    title = str(event.get("data", {}).get("title", "")).strip()
-    if not title:
-        results.append(CheckResult("window watcher", FAILED, f"last event {age}s ago has no title; extension loaded?"))
-    else:
-        results.append(CheckResult("window watcher", OK, f"last event {age}s ago"))
+    results.append(check_window_watcher(system, base, state["api_key"], json.loads(body or b"{}")))
     return results
 
 

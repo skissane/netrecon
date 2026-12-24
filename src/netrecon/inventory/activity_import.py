@@ -130,6 +130,64 @@ def _extract_raw_fields(obj: Mapping[str, Any]) -> tuple[Any, Any, Any, bool]:
     return None, obj.get("by"), obj.get("note"), False
 
 
+class _RowError(ValueError):
+    """What's wrong with one uploaded row, as shown to the user."""
+
+
+def _parse_by(raw_by: object, *, nested: bool) -> str:
+    if raw_by is None:
+        return Activity.AttributedBy.AI.value
+    if not isinstance(raw_by, str):
+        raise _RowError("by must be 'ai' or 'human'")
+    by = raw_by.strip().lower()
+    if not by:
+        return Activity.AttributedBy.AI.value
+    if by in _ALLOWED_UPLOAD_BY or (nested and by == Activity.AttributedBy.RULE):
+        return by
+    raise _RowError(f"invalid by {raw_by!r} (expected 'ai' or 'human')")
+
+
+def _parse_note(raw_note: object) -> dict[str, Any] | None:
+    if raw_note is None or isinstance(raw_note, dict):
+        return raw_note
+    if not isinstance(raw_note, str):
+        raise _RowError("note must be a string, JSON object, or null")
+    reason = raw_note.strip()
+    return {"reason": reason} if reason else None
+
+
+def _parse_line(line: str, line_number: int, seen_ids: dict[int, int]) -> ParsedAttributionRow | None:
+    """The row on a line, or None for a header. Adds its ID to ``seen_ids``. Raises ``_RowError``."""
+    try:
+        obj = json.loads(line)
+    except json.JSONDecodeError as exc:
+        raise _RowError(f"invalid JSON: {exc.msg}") from None
+    if not isinstance(obj, dict):
+        raise _RowError("line must be a JSON object")
+    if obj.get("type") == "header":
+        return None
+
+    raw_id = obj.get("id")
+    if not isinstance(raw_id, int) or isinstance(raw_id, bool) or raw_id <= 0:
+        raise _RowError("id must be a positive integer")
+    if raw_id in seen_ids:
+        raise _RowError(f"duplicate activity id {raw_id} (first seen on line {seen_ids[raw_id]})")
+    seen_ids[raw_id] = line_number
+
+    raw_owner, raw_by, raw_note, nested_by = _extract_raw_fields(obj)
+    if raw_owner is _UNATTRIBUTED:
+        return ParsedAttributionRow(line_number, raw_id, None, Activity.AttributedBy.AI.value, None)
+    if not isinstance(raw_owner, str) or not raw_owner.strip():
+        raise _RowError("owner must be a non-empty string")
+    return ParsedAttributionRow(
+        line_number=line_number,
+        activity_id=raw_id,
+        owner_name=raw_owner.strip(),
+        by=_parse_by(raw_by, nested=nested_by),
+        note=_parse_note(raw_note),
+    )
+
+
 def parse_attribution_jsonl(text: str) -> tuple[list[ParsedAttributionRow], list[ImportErrorItem]]:
     """Parse JSONL text into attribution rows and line-numbered errors."""
     rows: list[ParsedAttributionRow] = []
@@ -143,74 +201,42 @@ def parse_attribution_jsonl(text: str) -> tuple[list[ParsedAttributionRow], list
         if not line:
             continue
         try:
-            obj = json.loads(line)
-        except json.JSONDecodeError as exc:
-            errors.append(ImportErrorItem(line_number, f"invalid JSON: {exc.msg}"))
+            row = _parse_line(line, line_number, seen_ids)
+        except _RowError as exc:
+            errors.append(ImportErrorItem(line_number, str(exc)))
             continue
-        if not isinstance(obj, dict):
-            errors.append(ImportErrorItem(line_number, "line must be a JSON object"))
-            continue
-        if obj.get("type") == "header":
-            continue
-
-        raw_id = obj.get("id")
-        if not isinstance(raw_id, int) or isinstance(raw_id, bool) or raw_id <= 0:
-            errors.append(ImportErrorItem(line_number, "id must be a positive integer"))
-            continue
-        if raw_id in seen_ids:
-            errors.append(
-                ImportErrorItem(line_number, f"duplicate activity id {raw_id} (first seen on line {seen_ids[raw_id]})")
-            )
-            continue
-        seen_ids[raw_id] = line_number
-
-        raw_owner, raw_by, raw_note, nested_by = _extract_raw_fields(obj)
-        if raw_owner is _UNATTRIBUTED:
-            rows.append(ParsedAttributionRow(line_number, raw_id, None, Activity.AttributedBy.AI.value, None))
-            continue
-        if not isinstance(raw_owner, str) or not raw_owner.strip():
-            errors.append(ImportErrorItem(line_number, "owner must be a non-empty string"))
-            continue
-        owner_name = raw_owner.strip()
-
-        if raw_by is None or (isinstance(raw_by, str) and not raw_by.strip()):
-            by = Activity.AttributedBy.AI.value
-        elif isinstance(raw_by, str):
-            by_norm = raw_by.strip().lower()
-            if nested_by and by_norm == Activity.AttributedBy.RULE:
-                by = by_norm
-            elif by_norm not in _ALLOWED_UPLOAD_BY:
-                errors.append(ImportErrorItem(line_number, f"invalid by {raw_by!r} (expected 'ai' or 'human')"))
-                continue
-            else:
-                by = by_norm
-        else:
-            errors.append(ImportErrorItem(line_number, "by must be 'ai' or 'human'"))
-            continue
-
-        note: dict[str, Any] | None
-        if raw_note is None:
-            note = None
-        elif isinstance(raw_note, str):
-            stripped_note = raw_note.strip()
-            note = {"reason": stripped_note} if stripped_note else None
-        elif isinstance(raw_note, dict):
-            note = raw_note
-        else:
-            errors.append(ImportErrorItem(line_number, "note must be a string, JSON object, or null"))
-            continue
-
-        rows.append(
-            ParsedAttributionRow(
-                line_number=line_number,
-                activity_id=raw_id,
-                owner_name=owner_name,
-                by=by,
-                note=note,
-            )
-        )
+        if row is not None:
+            rows.append(row)
 
     return rows, errors
+
+
+def _find_owner(name: str, owners: Sequence[Owner]) -> Owner | None:
+    """The person or household called ``name``, exactly or else ignoring case, or None for "unknown".
+
+    Raises ``_RowError``."""
+    if name.casefold() == Activity.Attribution.UNKNOWN.value:
+        return None
+    matches = [owner for owner in owners if owner.name == name]
+    if not matches:
+        matches = [owner for owner in owners if owner.name.casefold() == name.casefold()]
+    if not matches:
+        raise _RowError(f"unknown owner {name!r}")
+    if len(matches) > 1:
+        raise _RowError(f"ambiguous owner name {name!r}")
+    owner = matches[0]
+    if owner.kind not in (Owner.Kind.PERSON, Owner.Kind.HOUSEHOLD):
+        raise _RowError(f"owner {owner.name!r} is a room")
+    return owner
+
+
+def _load_activities(activity_ids: Sequence[int]) -> dict[int, Activity]:
+    activities: dict[int, Activity] = {}
+    for start in range(0, len(activity_ids), _CHUNK_SIZE):
+        chunk = activity_ids[start : start + _CHUNK_SIZE]
+        for activity in Activity.objects.filter(pk__in=chunk).select_related("device", "attributed_to"):
+            activities[activity.pk] = activity
+    return activities
 
 
 def plan_attribution_import(
@@ -219,17 +245,7 @@ def plan_attribution_import(
 ) -> ImportPlan:
     """Validate ``rows`` against the database and classify each row."""
     owners = list(Owner.objects.all())
-    owners_by_exact: dict[str, Owner] = {owner.name: owner for owner in owners}
-    owners_by_fold: dict[str, list[Owner]] = {}
-    for owner in owners:
-        owners_by_fold.setdefault(owner.name.casefold(), []).append(owner)
-
-    activity_ids = [row.activity_id for row in rows]
-    activities_by_id: dict[int, Activity] = {}
-    for start in range(0, len(activity_ids), _CHUNK_SIZE):
-        chunk = activity_ids[start : start + _CHUNK_SIZE]
-        for activity in Activity.objects.filter(pk__in=chunk).select_related("device", "attributed_to"):
-            activities_by_id[activity.pk] = activity
+    activities_by_id = _load_activities([row.activity_id for row in rows])
 
     updates: list[PlannedUpdate] = []
     unchanged = 0
@@ -237,66 +253,40 @@ def plan_attribution_import(
     errors: list[ImportErrorItem] = list(parse_errors)
 
     for row in rows:
-        matched_activity = activities_by_id.get(row.activity_id)
-        if matched_activity is None:
+        activity = activities_by_id.get(row.activity_id)
+        if activity is None:
             errors.append(ImportErrorItem(row.line_number, f"unknown activity id {row.activity_id}"))
             continue
         if row.owner_name is None:
             unchanged += 1
             continue
 
-        target_owner: Owner | None
-        if row.owner_name.casefold() == Activity.Attribution.UNKNOWN.value:
-            target_attribution = Activity.Attribution.UNKNOWN.value
-            target_owner = None
-        else:
-            matched_owner = owners_by_exact.get(row.owner_name)
-            if matched_owner is None:
-                matches = owners_by_fold.get(row.owner_name.casefold(), [])
-                if len(matches) == 1:
-                    matched_owner = matches[0]
-                elif len(matches) > 1:
-                    errors.append(ImportErrorItem(row.line_number, f"ambiguous owner name {row.owner_name!r}"))
-                    continue
-                else:
-                    errors.append(ImportErrorItem(row.line_number, f"unknown owner {row.owner_name!r}"))
-                    continue
-            if matched_owner.kind not in (Owner.Kind.PERSON, Owner.Kind.HOUSEHOLD):
-                errors.append(ImportErrorItem(row.line_number, f"owner {matched_owner.name!r} is a room"))
-                continue
-            target_attribution = Activity.Attribution.OWNER.value
-            target_owner = matched_owner
+        try:
+            target_owner = _find_owner(row.owner_name, owners)
+        except _RowError as exc:
+            errors.append(ImportErrorItem(row.line_number, str(exc)))
+            continue
+        target_attribution = (Activity.Attribution.OWNER if target_owner else Activity.Attribution.UNKNOWN).value
 
-        target_owner_id = target_owner.pk if target_owner is not None else None
-        by = row.by
-        if by == Activity.AttributedBy.RULE:
-            # An exported rule attribution left as it was; if it was edited, the edit isn't the rule's.
-            if (
-                matched_activity.attributed_by == Activity.AttributedBy.RULE
-                and matched_activity.attribution == target_attribution
-                and matched_activity.attributed_to_id == target_owner_id
-            ):
-                unchanged += 1
-                continue
-            by = Activity.AttributedBy.AI.value
+        same_owner = activity.attribution == target_attribution and activity.attributed_to == target_owner
+        # An exported rule attribution left as it was; if it was edited, the edit isn't the rule's.
+        if row.by == activity.attributed_by == Activity.AttributedBy.RULE and same_owner:
+            unchanged += 1
+            continue
+        by = Activity.AttributedBy.AI.value if row.by == Activity.AttributedBy.RULE else row.by
 
-        if matched_activity.attributed_by == Activity.AttributedBy.HUMAN and by != Activity.AttributedBy.HUMAN:
+        if activity.attributed_by == Activity.AttributedBy.HUMAN and by != Activity.AttributedBy.HUMAN:
             skipped_human += 1
             continue
 
-        if (
-            matched_activity.attribution == target_attribution
-            and matched_activity.attributed_to_id == target_owner_id
-            and matched_activity.attributed_by == by
-            and matched_activity.attribution_note == row.note
-        ):
+        if same_owner and activity.attributed_by == by and activity.attribution_note == row.note:
             unchanged += 1
             continue
 
         updates.append(
             PlannedUpdate(
                 line_number=row.line_number,
-                activity=matched_activity,
+                activity=activity,
                 target_attribution=target_attribution,
                 target_owner=target_owner,
                 target_by=by,

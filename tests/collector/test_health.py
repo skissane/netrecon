@@ -986,7 +986,8 @@ def test_cloudflare_health(settings: Settings, monkeypatch: pytest.MonkeyPatch) 
     policies = next(v for k, v in fake.responses.items() if k.endswith("/app-1/policies"))
     policies[0]["include"].append({"email": {"email": "partner@example.com"}})
     result = health.check_cloudflare()
-    assert result.status == Status.OK and "match" in result.detail
+    assert result.status == Status.OK
+    assert "match" in result.detail
     assert not any("/zones" in path or "/organizations" in path for path in fake.requests)
 
     settings.NETRECON_CF_ACCESS_AUD = "changed"
@@ -1023,7 +1024,8 @@ def test_cloudflare_health(settings: Settings, monkeypatch: pytest.MonkeyPatch) 
 
     fake.responses.clear()
     result = health.check_cloudflare()
-    assert result.status == Status.OK and "skipped" in result.detail
+    assert result.status == Status.OK
+    assert "skipped" in result.detail
     assert TOKEN not in result.detail
 
 

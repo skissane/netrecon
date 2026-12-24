@@ -209,6 +209,12 @@ def test_parse_computer(text: str, expected: tuple[str, str, str]) -> None:
             "</Relationship></MetadataSection></Metadata></Body></Envelope>",
             wsd.DeviceMetadata(computer_name="HOSTED-PC", domain="corp.example"),
         ),
+        # Neither names a computer.
+        (
+            "<Envelope><Body><Metadata><MetadataSection><Relationship><Host><Computer/></Host><Hosted/>"
+            "</Relationship></MetadataSection></Metadata></Body></Envelope>",
+            wsd.DeviceMetadata(),
+        ),
         # Printer with only ThisDevice and ThisModel (bytes input).
         (
             b"<Envelope><Body><Metadata>"

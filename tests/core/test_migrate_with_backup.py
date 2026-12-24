@@ -92,7 +92,8 @@ def test_pending_migrations_are_backed_up_first() -> None:
     output = _run()
 
     [path] = _backups()
-    assert path.name.startswith("pre-migrate-") and path.name.endswith("-unknown.sqlite3")
+    assert path.name.startswith("pre-migrate-")
+    assert path.name.endswith("-unknown.sqlite3")
     assert f"Backed up the database to {path}." in output
     # The copy is the database as it was: users, but no inventory tables yet.
     with contextlib.closing(sqlite3.connect(path)) as backup:

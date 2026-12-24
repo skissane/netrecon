@@ -6,6 +6,7 @@ inventory, recording a ScanRun. The scheduler updates the heartbeat on every
 pass and stops cleanly on SIGTERM or SIGINT (as ``docker compose down`` sends).
 """
 
+import dataclasses
 import ipaddress
 import logging
 import math
@@ -744,61 +745,69 @@ def _fail_nmap_request(req: ScanRequest, summary: str) -> None:
     req.save(update_fields=["status", "finished", "result_summary"])
 
 
-def _run_nmap_request(req: ScanRequest, now: datetime, timeout: float) -> None:
-    """Scan ``req``'s target and record the outcome on ``req``."""
-    force_mac: str | None = None
-    drop_addresses = False
-    if req.target == nmap.HOST_TARGET:
-        host_mac = ingest.host_primary_mac(settings.NETRECON_HOST_MACS)
-        if host_mac is None:
-            _fail_nmap_request(req, "NETRECON_HOST_MACS not set")
-            return
-        interface = find_lan_interface()
-        if interface is None:
-            _fail_nmap_request(req, "no LAN interface")
-            return
-        host = find_host_gateway(interface)
-        if host is None:
-            _fail_nmap_request(req, "no bridge gateway to this machine")
-            return
-        scan_interface = host.interface
-        target: IPAddress = host.address
-        force_mac = host_mac
-        drop_addresses = True
-    else:
+@dataclasses.dataclass(frozen=True)
+class _NmapTarget:
+    """What to scan and from which interface."""
+
+    lan_interface: lan.Link
+    scan_interface: str
+    address: IPAddress
+    # Set when scanning the host through its bridge, whose MAC and address aren't the host's own.
+    host_mac: str | None = None
+
+
+def _resolve_nmap_target(raw_target: str) -> _NmapTarget | str:
+    """What ``ScanRequest.target`` asks to scan, or why it can't be."""
+    if raw_target != nmap.HOST_TARGET:
         try:
-            target = nmap.validate_target(
-                req.target,
+            address = nmap.validate_target(
+                raw_target,
                 settings.NETRECON_LAN_SUBNETS,
                 host_ips=settings.NETRECON_HOST_IPS,
             )
         except ValueError as e:
-            _fail_nmap_request(req, str(e))
-            return
-
+            return str(e)
         interface = find_lan_interface()
         if interface is None:
-            _fail_nmap_request(req, "no LAN interface")
-            return
-        scan_interface = interface.name
+            return "no LAN interface"
+        return _NmapTarget(interface, interface.name, address)
+
+    host_mac = ingest.host_primary_mac(settings.NETRECON_HOST_MACS)
+    if host_mac is None:
+        return "NETRECON_HOST_MACS not set"
+    interface = find_lan_interface()
+    if interface is None:
+        return "no LAN interface"
+    host = find_host_gateway(interface)
+    if host is None:
+        return "no bridge gateway to this machine"
+    return _NmapTarget(interface, host.interface, host.address, host_mac)
+
+
+def _run_nmap_request(req: ScanRequest, now: datetime, timeout: float) -> None:
+    """Scan ``req``'s target and record the outcome on ``req``."""
+    target = _resolve_nmap_target(req.target)
+    if isinstance(target, str):
+        _fail_nmap_request(req, target)
+        return
 
     scan_run = ScanRun.objects.create(source=nmap.SOURCE, started=now)
     profile = req.profile or nmap.PROFILE_STANDARD
     fallback_mac = req.interface.mac if req.interface is not None else None
     try:
-        raw = nmap.run(scan_interface, target, profile=profile, timeout=timeout)
+        raw = nmap.run(target.scan_interface, target.address, profile=profile, timeout=timeout)
         scan_run.set_raw_output(raw)
         parsed = nmap.parse(
             raw,
             scan_run.started,
             fallback_mac=fallback_mac,
             known_macs=ingest.recent_macs(online_since(scan_run.started)),
-            force_mac=force_mac,
-            drop_addresses=drop_addresses,
+            force_mac=target.host_mac,
+            drop_addresses=target.host_mac is not None,
         )
         self_macs = set(settings.NETRECON_HOST_MACS)
-        if interface.mac:
-            self_macs.add(interface.mac)
+        if target.lan_interface.mac:
+            self_macs.add(target.lan_interface.mac)
         result = ingest.ingest(
             parsed.observations,
             gap=settings.NETRECON_ONLINE_WINDOW,

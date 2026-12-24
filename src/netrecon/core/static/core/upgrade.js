@@ -25,8 +25,8 @@
 
     var healthzUrl = live.dataset.healthzUrl || "/healthz/";
     var statusUrl = live.dataset.statusUrl || "/admin/upgrade/status/";
-    var downThreshold = parseInt(live.dataset.downThreshold || "180", 10);
-    var pollSeconds = Math.max(1, parseInt(live.dataset.pollSeconds || "2", 10));
+    var downThreshold = Number.parseInt(live.dataset.downThreshold || "180", 10);
+    var pollSeconds = Math.max(1, Number.parseInt(live.dataset.pollSeconds || "2", 10));
 
     var downSince = null;
     var downTimer = null;
@@ -43,7 +43,7 @@
 
     function isActive() {
       var el = statusEl();
-      return Boolean(el && el.dataset.active === "1");
+      return el?.dataset.active === "1";
     }
 
     function setUiState(state, message) {
@@ -105,31 +105,25 @@
       }
     }
 
-    function fetchHealthz() {
-      return fetch(healthzUrl, { cache: "no-store", credentials: "same-origin" })
-        .then(function (response) {
-          if (response.status === 502 || response.status === 503 || response.status === 504) {
-            return { down: true, ok: false, commit: "" };
-          }
-          if (!response.ok) {
-            return { down: false, ok: false, commit: "" };
-          }
-          return response.json().then(
-            function (data) {
-              return {
-                down: false,
-                ok: data && data.status === "ok",
-                commit: data && typeof data.commit === "string" ? data.commit.trim().toLowerCase() : "",
-              };
-            },
-            function () {
-              return { down: true, ok: false, commit: "" };
-            }
-          );
-        })
-        .catch(function () {
+    // Never rejects: any failure counts as down.
+    async function fetchHealthz() {
+      try {
+        var response = await fetch(healthzUrl, { cache: "no-store", credentials: "same-origin" });
+        if (response.status === 502 || response.status === 503 || response.status === 504) {
           return { down: true, ok: false, commit: "" };
-        });
+        }
+        if (!response.ok) {
+          return { down: false, ok: false, commit: "" };
+        }
+        var data = await response.json();
+        return {
+          down: false,
+          ok: data?.status === "ok",
+          commit: typeof data?.commit === "string" ? data.commit.trim().toLowerCase() : "",
+        };
+      } catch {
+        return { down: true, ok: false, commit: "" };
+      }
     }
 
     function triggerStatusRefresh() {
@@ -253,7 +247,7 @@
     });
 
     live.addEventListener("htmx:responseError", function (event) {
-      var status = event.detail && event.detail.xhr ? event.detail.xhr.status : 0;
+      var status = event.detail?.xhr?.status ?? 0;
       if (status === 401 || status === 403) {
         location.reload();
         return;

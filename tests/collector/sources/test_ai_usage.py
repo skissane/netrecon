@@ -132,6 +132,12 @@ def test_parse_version() -> None:
     assert ai_usage.parse_version(None) == ""
 
 
+def test_parse_version_of_a_long_run_of_digits_is_quick() -> None:
+    started = time.monotonic()
+    assert ai_usage.parse_version("1" * 100_000) == "1" * 100
+    assert time.monotonic() - started < 5
+
+
 def test_credentials_note() -> None:
     assert ai_usage.credentials_note(None) == ""
     assert ai_usage.credentials_note({"refreshed": False}) == ""
@@ -198,7 +204,8 @@ def test_run_records_failures() -> None:
     assert not AiUsageSample.objects.exists()
     offline.refresh_from_db()
     disabled.refresh_from_db()
-    assert offline.last_attempt_at is None and disabled.last_attempt_at is None
+    assert offline.last_attempt_at is None
+    assert disabled.last_attempt_at is None
     scan = ScanRun.objects.get(source=ai_usage.SOURCE)
     assert scan.status == ScanRun.Status.FAILED
     assert f"claude alice@{failing.device.pk}: auth failed" in scan.error
@@ -417,3 +424,11 @@ def test_codex_fallback() -> None:
 def test_codex_invalid_duration() -> None:
     window = {"usedPercent": 1, "windowDurationMins": True}
     assert ai_usage.codex_limits({"rateLimits": {"primary": window}})[0].name == "Primary"
+
+
+@pytest.mark.parametrize(
+    ("tokens", "expected"),
+    [(0, 0), (123, 123), (-1, None), (2**63, None), (True, None), ("123", None), (None, None)],
+)
+def test_codex_lifetime_tokens(tokens: object, expected: int | None) -> None:
+    assert ai_usage.codex_lifetime_tokens({"summary": {"lifetimeTokens": tokens}}) == expected

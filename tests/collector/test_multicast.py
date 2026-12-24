@@ -6,7 +6,7 @@ from typing import Any, override
 import pytest
 
 from netrecon.collector import lan, multicast
-from tests.collector.fakes import FakeSocket, OnceSelector, use_fake_sockets
+from tests.collector.fakes import AlwaysReady, FakeSocket, OnceSelector, use_fake_sockets
 
 LINK = lan.Link(
     name="eth1",
@@ -41,7 +41,7 @@ def fake_net(monkeypatch: pytest.MonkeyPatch) -> type[PartialSocket]:
     return PartialSocket
 
 
-def _query() -> list[tuple[Any, str]]:
+def _query(*, timeout: float = 1.0) -> list[tuple[Any, str]]:
     return multicast.query(
         LINK,
         port=9,
@@ -49,7 +49,7 @@ def _query() -> list[tuple[Any, str]]:
         group_v6="ff02::c",
         packets_v4=[b"a", b"b"],
         packets_v6=[b"c"],
-        timeout=1.0,
+        timeout=timeout,
         max_responses=10,
         label="TEST",
     )
@@ -77,3 +77,15 @@ def test_query_raises_when_every_family_fails(fake_net: type[PartialSocket], mon
     with pytest.raises(OSError, match="unreachable"):
         _query()
     assert all(sock.closed for sock in fake_net.created)
+
+
+def test_query_skips_unreadable_replies_until_the_deadline(monkeypatch: pytest.MonkeyPatch) -> None:
+    class BadSocket(FakeSocket):
+        @override
+        def recvfrom(self, _bufsize: int) -> tuple[bytes, tuple[Any, ...]]:
+            if self.family == socket.AF_INET:
+                raise OSError(errno.ECONNREFUSED, "Connection refused")
+            return b"v6", ("not an address", 9, 0, 0)
+
+    use_fake_sockets(monkeypatch, BadSocket, AlwaysReady)
+    assert _query(timeout=0.02) == []

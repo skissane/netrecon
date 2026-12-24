@@ -265,12 +265,11 @@ class _CollectorListener(ServiceListener):
 
     @override
     def update_service(self, zc: Zeroconf, type_: str, name: str) -> None:
-        with self._lock:
-            self._services.add((type_, name))
+        self.add_service(zc, type_, name)
 
     @override
     def remove_service(self, zc: Zeroconf, type_: str, name: str) -> None:
-        pass
+        """Keep it: a service that leaves while we listen was still seen."""
 
     def snapshot(self) -> list[tuple[str, str]]:
         with self._lock:
@@ -291,9 +290,8 @@ def _zeroconf_interfaces(interface: lan.Link) -> tuple[list[str], IPVersion]:
             text = str(ip)
             if text not in v4:
                 v4.append(text)
-        elif isinstance(ip, ipaddress.IPv6Address):
-            if ip not in v6:
-                v6.append(ip)
+        elif ip not in v6:
+            v6.append(ip)
     selected_v6: list[str] = []
     if v6:
         # Prefer a non-link-local address when available, else the first IPv6 address.

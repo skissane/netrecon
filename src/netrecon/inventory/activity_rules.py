@@ -13,12 +13,13 @@ cleared when no rule matches any more.
 """
 
 import dataclasses
-from collections.abc import Collection, Mapping
+from collections import Counter
+from collections.abc import Collection, Iterator, Mapping, Sequence
 from datetime import datetime
 from typing import Any
 
 from django.db import transaction
-from django.db.models import Q
+from django.db.models import Q, QuerySet
 from django.utils import timezone
 
 from netrecon.inventory.models import Activity, ActivityWatchTarget, Owner
@@ -121,6 +122,51 @@ def _load_aw_target_owners(device_ids: Collection[int] | None) -> dict[tuple[int
     return resolved
 
 
+def _batches(activities: QuerySet[Activity], activity_ids: Collection[int] | None) -> Iterator[list[Activity]]:
+    """``activities`` a chunk at a time, limited to ``activity_ids`` if given."""
+    if activity_ids is not None:
+        unique_ids = list(dict.fromkeys(activity_ids))
+        for start in range(0, len(unique_ids), _CHUNK_SIZE):
+            yield list(activities.filter(pk__in=unique_ids[start : start + _CHUNK_SIZE]))
+        return
+    last_pk = 0
+    while batch := list(activities.filter(pk__gt=last_pk).order_by("pk")[:_CHUNK_SIZE]):
+        yield batch
+        last_pk = batch[-1].pk
+
+
+def _apply_to_batch(
+    activities: Sequence[Activity], aw_target_owners: Mapping[tuple[int, str], Owner | None], applied_at: datetime
+) -> Counter[str]:
+    """Attribute each activity a rule matches and clear earlier rule attributions that no longer hold.
+
+    Counts the changes by the rule that made them, or ``cleared``."""
+    changes: Counter[str] = Counter()
+    to_update: list[Activity] = []
+    for activity in activities:
+        match = resolve_owner_rule(activity, aw_target_owners=aw_target_owners)
+        by_rule = activity.attributed_by == Activity.AttributedBy.RULE
+        if match is None:
+            if by_rule:
+                activity.clear_attribution()
+                to_update.append(activity)
+                changes["cleared"] += 1
+            continue
+        if by_rule and activity.attributed_to_id == match.owner.pk and activity.attribution_note == match.note:
+            continue
+        activity.attribute_to(
+            match.owner,
+            by=Activity.AttributedBy.RULE,
+            at=applied_at,
+            note=match.note,
+        )
+        to_update.append(activity)
+        changes[match.note["rule"]] += 1
+    if to_update:
+        Activity.objects.bulk_update(to_update, _ATTRIBUTION_FIELDS, batch_size=_CHUNK_SIZE)
+    return changes
+
+
 def apply_owner_rules(
     *,
     activity_ids: Collection[int] | None = None,
@@ -131,10 +177,7 @@ def apply_owner_rules(
     if (activity_ids is not None and not activity_ids) or (device_ids is not None and not device_ids):
         return RuleAttributionResult(attributed=0, by_device_owner=0, by_aw_target=0)
 
-    by_device_owner = 0
-    by_aw_target = 0
-    cleared = 0
-
+    changes: Counter[str] = Counter()
     with transaction.atomic():
         applied_at = now if now is not None else timezone.now()
         aw_target_owners = _load_aw_target_owners(device_ids)
@@ -144,64 +187,23 @@ def apply_owner_rules(
         if aw_device_ids:
             owner_filter |= Q(source=Activity.Source.AW, device_id__in=aw_device_ids)
 
-        base_qs = (
+        activities = (
             Activity.objects.filter(end__isnull=False)
             .filter((Q(attribution__isnull=True) & owner_filter) | Q(attributed_by=Activity.AttributedBy.RULE))
             .select_related("device", "device__owner")
         )
         if device_ids is not None:
-            base_qs = base_qs.filter(device_id__in=device_ids)
+            activities = activities.filter(device_id__in=device_ids)
+        for batch in _batches(activities, activity_ids):
+            changes += _apply_to_batch(batch, aw_target_owners, applied_at)
 
-        def process_batch(activities: list[Activity]) -> None:
-            nonlocal by_device_owner, by_aw_target, cleared
-            to_update: list[Activity] = []
-            for activity in activities:
-                match = resolve_owner_rule(activity, aw_target_owners=aw_target_owners)
-                if match is None:
-                    if activity.attributed_by == Activity.AttributedBy.RULE:
-                        activity.clear_attribution()
-                        to_update.append(activity)
-                        cleared += 1
-                    continue
-                if (
-                    activity.attributed_by == Activity.AttributedBy.RULE
-                    and activity.attributed_to_id == match.owner.pk
-                    and activity.attribution_note == match.note
-                ):
-                    continue
-                activity.attribute_to(
-                    match.owner,
-                    by=Activity.AttributedBy.RULE,
-                    at=applied_at,
-                    note=match.note,
-                )
-                to_update.append(activity)
-                if match.note.get("rule") == "activitywatch_target":
-                    by_aw_target += 1
-                else:
-                    by_device_owner += 1
-            if to_update:
-                Activity.objects.bulk_update(to_update, _ATTRIBUTION_FIELDS, batch_size=_CHUNK_SIZE)
-
-        if activity_ids is not None:
-            unique_ids = list(dict.fromkeys(activity_ids))
-            for start in range(0, len(unique_ids), _CHUNK_SIZE):
-                chunk = unique_ids[start : start + _CHUNK_SIZE]
-                process_batch(list(base_qs.filter(pk__in=chunk)))
-        else:
-            last_pk = 0
-            while True:
-                batch = list(base_qs.filter(pk__gt=last_pk).order_by("pk")[:_CHUNK_SIZE])
-                if not batch:
-                    break
-                last_pk = batch[-1].pk
-                process_batch(batch)
-
+    by_device_owner = changes["device_owner"]
+    by_aw_target = changes["activitywatch_target"]
     return RuleAttributionResult(
         attributed=by_device_owner + by_aw_target,
         by_device_owner=by_device_owner,
         by_aw_target=by_aw_target,
-        cleared=cleared,
+        cleared=changes["cleared"],
     )
 
 

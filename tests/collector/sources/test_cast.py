@@ -1,13 +1,18 @@
 import ipaddress
 import threading
 import time
+from collections.abc import Callable, Sequence
 from datetime import timedelta
+from types import SimpleNamespace
 
+import pychromecast
 import pytest
 from django.db import connection
 from django.test.utils import CaptureQueriesContext
 from django.utils import timezone
+from pychromecast.controllers.media import MediaStatus
 from pychromecast.error import ChromecastConnectionError, RequestTimeout
+from pychromecast.models import CastInfo
 
 from netrecon.collector import lan
 from netrecon.collector.sources import cast, neigh
@@ -820,3 +825,79 @@ def test_run_attributes_closed_cast_interval_on_person_owned_device(monkeypatch:
     second.refresh_from_db()
     assert second.end == t3
     assert (second.attributed_to, second.attributed_by) == (bob, Activity.AttributedBy.HUMAN)
+
+
+class FakeMediaController:
+    """Becomes active after ``block_until_active`` unless told not to, and has a title once refreshed."""
+
+    namespace = "urn:x-cast:com.google.cast.media"
+
+    def __init__(self, *, activates: bool = True) -> None:
+        self.activates = activates
+        self.is_active = False
+        self.status = MediaStatus()
+
+    def block_until_active(self, timeout: float) -> None:
+        assert 0 < timeout <= 2.0
+        self.is_active = self.activates
+
+    def update_status(self, *, callback_function: Callable[[bool, dict[str, object] | None], None]) -> None:
+        self.status.media_metadata = {"title": "Example Show"}
+        self.status.player_state = "PLAYING"
+        callback_function(True, None)
+
+
+@pytest.mark.parametrize(
+    ("app_id", "activates", "timeout", "title"),
+    [
+        ("CC1AD845", True, 5.0, "Example Show"),
+        # No media session, no app, and no time left.
+        ("CC1AD845", False, 5.0, ""),
+        ("", True, 5.0, ""),
+        ("CC1AD845", True, 0.5, ""),
+    ],
+)
+def test_probe_pychromecast_refreshes_media_status(
+    monkeypatch: pytest.MonkeyPatch, app_id: str, activates: bool, timeout: float, title: str
+) -> None:
+    controller = FakeMediaController(activates=activates)
+    clock = [100.0]
+    disconnected: list[float] = []
+
+    class FakeChromecast:
+        media_controller = controller
+        status = SimpleNamespace(
+            app_id=app_id, display_name="Example App", is_stand_by=False, namespaces=[controller.namespace]
+        )
+
+        def __init__(self, cast_info: CastInfo, **_kwargs: object) -> None:
+            assert (cast_info.host, cast_info.port) == ("192.0.2.71", 8009)
+
+        def wait(self, timeout: float) -> None:
+            clock[0] += 0.45
+
+        def disconnect(self, timeout: float) -> None:
+            disconnected.append(timeout)
+
+    monkeypatch.setattr(pychromecast, "Chromecast", FakeChromecast)
+    monkeypatch.setattr(cast, "time", SimpleNamespace(monotonic=lambda: clock[0]))
+    response = cast.probe_pychromecast(ipaddress.ip_address("192.0.2.71"), timeout=timeout)
+    assert (response.app_id, response.app_name, response.title) == (app_id, "Example App", title)
+    assert len(disconnected) == 1
+
+
+@pytest.mark.django_db
+def test_run_skips_an_interface_deleted_during_the_poll(monkeypatch: pytest.MonkeyPatch) -> None:
+    iface = make_interface("02:00:5e:00:00:71")
+    make_sighting(iface, "192.0.2.71")
+    make_fact(iface, "mdns", "service", cast.CAST_SERVICE)
+    monkeypatch.setattr(neigh, "run", lambda interface, timeout: "[]")
+
+    def delete_then_fail(targets: Sequence[cast.CastTarget], **_kwargs: object) -> dict[IPAddress, cast.CastSnapshot]:
+        iface.delete()
+        return {}
+
+    monkeypatch.setattr(cast, "probe_all", delete_then_fail)
+    monkeypatch.setattr(timezone, "now", lambda: T0)
+    assert cast.run(LAN, timeout=15.0, gap=timedelta(minutes=3), self_macs=set())
+    assert not CastStatus.objects.exists()

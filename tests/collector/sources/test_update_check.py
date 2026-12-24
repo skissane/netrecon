@@ -1,3 +1,4 @@
+import http.client
 import http.server
 import threading
 import time
@@ -458,3 +459,20 @@ def test_run_error_keeps_last_good_result() -> None:
     )
     state = UpdateCheckState.objects.get(pk=1)
     assert (state.running_sha, state.status, state.target_sha, state.image_available) == (SHA_NEW, "", "", False)
+
+
+@pytest.mark.parametrize(
+    ("headers", "expected"),
+    [
+        ({"Retry-After": "60", "X-RateLimit-Reset": "1"}, T0 + timedelta(seconds=60)),
+        ({"X-RateLimit-Reset": str(int(T0.timestamp()) + 90)}, T0 + timedelta(seconds=90)),
+        # Already lifted.
+        ({"X-RateLimit-Reset": "1"}, T0 + timedelta(seconds=1)),
+        ({"Retry-After": "soon"}, T0 + update_check.DEFAULT_RATE_LIMIT_COOLDOWN),
+    ],
+)
+def test_parse_rate_limit_until(headers: dict[str, str], expected: datetime) -> None:
+    message = http.client.HTTPMessage()
+    for name, value in headers.items():
+        message[name] = value
+    assert update_check._parse_rate_limit_until(message, T0) == expected

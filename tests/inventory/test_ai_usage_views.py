@@ -882,3 +882,16 @@ def test_limit_preference_admin(admin_client: Client) -> None:
     content = admin_client.get(reverse("admin:inventory_aiusagelimitpreference_changelist")).content.decode()
     assert "3p-weekly" in content
     assert "Antigravity" in content
+
+
+def test_limit_missing_from_the_latest_sample_keeps_its_history(admin_client: Client) -> None:
+    now = timezone.now()
+    target = make_ai_usage_target(make_interface("02:00:5e:00:00:14").device, last_success_at=now)
+    five_hour = ("five_hour", "", "5-hour", 0.1, now + timedelta(hours=4))
+    old = ("old_limit", "", "Old", 0.2, None)
+    make_ai_usage_sample(target, taken_at=now - timedelta(minutes=20), limits=[five_hour, old])
+    make_ai_usage_sample(target, taken_at=now - timedelta(minutes=10), limits=[five_hour])
+
+    (section,) = admin_client.get("/admin/ai-usage/?range=all&limits=all").context["sections"]
+    assert [row.key for row in section.overview_limits] == ["five_hour"]
+    assert [card.key for card in section.detail_limits] == ["five_hour", "old_limit"]

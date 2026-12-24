@@ -505,3 +505,24 @@ def test_check_server_problems(system: FakeSystem, paths: aw_setup.Paths) -> Non
     results = aw_setup.check_watcher(system, paths, user, 5602)
     assert results[0].detail == "no api_key or port 5602"
     assert results[1].detail == "not enabled"
+
+
+def test_check_bad_authorized_keys_and_gnome_shell(system: FakeSystem, paths: aw_setup.Paths) -> None:
+    assert aw_setup.authorized_keys_problems("", 1000, 5601, None) == [
+        "no netrecon line",
+        "port 5601 not permitted",
+        "not owned by root",
+    ]
+    system.shell_version = "GNOME Shell 3.38\n"
+    result = aw_setup.check_extension(system, paths)
+    assert (result.name, result.status) == ("extension", aw_setup.FAILED)
+
+
+def test_requests_to_a_closed_port() -> None:
+    with socket.socket() as sock:
+        sock.bind(("127.0.0.1", 0))
+        url = f"http://127.0.0.1:{sock.getsockname()[1]}/"
+        with pytest.raises(aw_setup.SetupError, match="refused"):
+            aw_setup.System().download(url)
+        with pytest.raises(aw_setup.SetupError, match="refused"):
+            aw_setup.System().http_get(url, {})

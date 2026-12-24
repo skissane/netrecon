@@ -314,14 +314,16 @@ def test_new_interface_raises_event_once_and_skips_self(settings: Settings) -> N
     assert len(events) == 2
     first, second = events
     assert first.kind == Event.Kind.NEW_INTERFACE
-    assert first.interface is not None and first.interface.mac == "00:00:5e:12:34:56"
+    assert first.interface is not None
+    assert first.interface.mac == "00:00:5e:12:34:56"
     assert first.device == first.interface.device
     assert first.created == T0
     assert "Example MA-S Ltd" in first.detail
     assert "arp-scan" in first.detail
 
     assert second.kind == Event.Kind.NEW_INTERFACE
-    assert second.interface is not None and second.interface.mac == MAC
+    assert second.interface is not None
+    assert second.interface.mac == MAC
     assert "randomised MAC" in second.detail
     assert "neigh" in second.detail
 
@@ -368,7 +370,8 @@ def test_sync_host_creates_and_updates_host_without_events(settings: Settings) -
     device.save()
     later = T0 + timedelta(minutes=1)
     updated = sync_host(["00:00:5e:12:34:56", MAC], [V4, V6], now=later, gap=GAP)
-    assert updated is not None and updated.pk == device.pk
+    assert updated is not None
+    assert updated.pk == device.pk
     device.refresh_from_db()
     assert (device.friendly_name, device.owner, device.first_seen, device.last_seen) == (
         "Home Server",
@@ -397,7 +400,8 @@ def test_sync_host_reuses_existing_interface_and_marks_self() -> None:
     assert not existing.is_self
 
     device = sync_host([MAC, OTHER_MAC], now=T0 + timedelta(minutes=1))
-    assert device is not None and device.pk == existing.device_id
+    assert device is not None
+    assert device.pk == existing.device_id
     assert dict(Interface.objects.values_list("mac", "is_self")) == {MAC: True, OTHER_MAC: True}
     assert set(Interface.objects.values_list("device_id", flat=True)) == {existing.device_id}
 
@@ -413,7 +417,8 @@ def test_sync_host_gathers_its_macs_onto_one_device() -> None:
 
     device = sync_host([MAC, OTHER_MAC], extra_macs=[collector_mac], now=T0 + timedelta(minutes=5))
 
-    assert device is not None and device.pk == host.device_id
+    assert device is not None
+    assert device.pk == host.device_id
     assert set(device.interfaces.values_list("mac", flat=True)) == {MAC, OTHER_MAC, collector_mac}
     assert all(device.interfaces.values_list("is_self", flat=True))
     # The emptied device is gone; the one still holding another MAC stays, with that MAC's events.
@@ -514,3 +519,10 @@ def test_first_key_on_another_interface_respects_split() -> None:
 
     assert Device.objects.count() == 2
     assert Event.objects.filter(kind=Event.Kind.AUTO_MERGED).count() == 1
+
+
+def test_sync_host_again_at_the_same_time_changes_nothing() -> None:
+    device = sync_host([MAC], now=T0)
+    before = Interface.objects.values().get()
+    assert sync_host([MAC], now=T0) == device
+    assert Interface.objects.values().get() == before

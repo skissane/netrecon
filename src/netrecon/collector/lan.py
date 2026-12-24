@@ -12,7 +12,7 @@ bridge's gateway unless told otherwise.
 import dataclasses
 import ipaddress
 import json
-from collections.abc import Iterable, Sequence
+from collections.abc import Iterable, Mapping, Sequence
 from typing import Any
 
 from netrecon.collector.tools import run_tool
@@ -76,6 +76,24 @@ def detect_lan_interface(subnets: Sequence[IPNetwork], *, timeout: float = 10) -
     return find_lan_interface(parse_ip_addr(run_tool(["ip", "-j", "addr", "show"], timeout=timeout)), subnets)
 
 
+def _bridge_gateway(route: object, links: Mapping[str, Link]) -> HostGateway | None:
+    """The gateway of one of ``ip``'s routes, if it's an IPv4 default route
+    through another machine on one of ``links``."""
+    if not isinstance(route, dict) or route.get("dst", "default") != "default":
+        return None
+    dev, raw_gateway = route.get("dev"), route.get("gateway")
+    if not isinstance(dev, str) or not isinstance(raw_gateway, str) or dev not in links:
+        return None
+    try:
+        gateway = ipaddress.IPv4Address(raw_gateway)
+    except ValueError:
+        return None
+    for addr in links[dev].addresses:
+        if addr.version == 4 and gateway in addr.network and gateway != addr.ip:
+            return HostGateway(interface=dev, address=gateway)
+    return None
+
+
 def parse_host_gateway(
     route_json: str,
     links: Iterable[Link],
@@ -92,38 +110,16 @@ def parse_host_gateway(
     """
     if not route_json.strip():
         return None
-    entries: object = json.loads(route_json)
-    if not isinstance(entries, list):
+    routes: object = json.loads(route_json)
+    if not isinstance(routes, list):
         return None
-    links_by_name = {link.name: link for link in links}
-    for entry in entries:
-        if not isinstance(entry, dict):
+    other_links = {link.name: link for link in links if link.name != lan_link.name}
+    for route in routes:
+        gateway = _bridge_gateway(route, other_links)
+        if gateway is None or gateway.address == lan_gateway:
             continue
-        if entry.get("dst", "default") != "default":
-            continue
-        dev = entry.get("dev")
-        raw_gateway = entry.get("gateway")
-        if not isinstance(dev, str) or not isinstance(raw_gateway, str) or dev == lan_link.name:
-            continue
-        try:
-            gateway = ipaddress.ip_address(raw_gateway)
-        except ValueError:
-            continue
-        if not isinstance(gateway, ipaddress.IPv4Address):
-            continue
-        if lan_gateway is not None and gateway == lan_gateway:
-            continue
-        if any(gateway in subnet for subnet in lan_subnets):
-            continue
-        link = links_by_name.get(dev)
-        if link is None:
-            continue
-        if not any(
-            isinstance(addr.ip, ipaddress.IPv4Address) and gateway in addr.network and gateway != addr.ip
-            for addr in link.addresses
-        ):
-            continue
-        return HostGateway(interface=dev, address=gateway)
+        if not any(gateway.address in subnet for subnet in lan_subnets):
+            return gateway
     return None
 
 

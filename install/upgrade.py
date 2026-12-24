@@ -272,16 +272,14 @@ def render_status(
     return json.dumps(payload, indent=2) + "\n"
 
 
-def init_status(system: System, repo_dir: Path, upgrade_dir: Path) -> int:
+def init_status(system: System, repo_dir: Path, upgrade_dir: Path) -> None:
     """Create or refresh ``status.json`` in ``upgrade_dir``, leaving a running upgrade untouched.
 
     A ``running`` status whose lock is free was left by an interrupted upgrade, so it becomes ``failed``.
     """
     with system.try_lock(upgrade_dir / LOCK_FILE) as acquired:
-        if not acquired:
-            return 0
-        _write_init_status(system, repo_dir, upgrade_dir)
-    return 0
+        if acquired:
+            _write_init_status(system, repo_dir, upgrade_dir)
 
 
 def _write_init_status(system: System, repo_dir: Path, upgrade_dir: Path) -> None:
@@ -444,7 +442,8 @@ def main(
         if args.init_status:
             if args.dry_run or rest or args.upgrade_script is not None:
                 raise UpgradeError("--init-status takes only --upgrade-dir")
-            return init_status(host, repo, upgrade_dir)
+            init_status(host, repo, upgrade_dir)
+            return 0
         if args.service:
             if args.dry_run or rest:
                 raise UpgradeError("--service takes only --upgrade-dir and --upgrade-script")

@@ -25,7 +25,7 @@ urlpatterns = [
     path("", RedirectView.as_view(pattern_name="now"), name="root"),
     # Ahead of the admin's own URLs, which would take them for an app's.
     path("admin/now/", htmx_admin_view(now_page), name="now"),
-    path("admin/cast/", admin.site.admin_view(cast_page), name="cast"),
+    path("admin/cast/", htmx_admin_view(cast_page), name="cast"),
     path("admin/ai-usage/", admin.site.admin_view(ai_usage_page), name="ai_usage"),
     path(
         "admin/ai-usage/limit-hidden/",
