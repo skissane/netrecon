@@ -487,8 +487,8 @@ policy = "Consider splitting a file when separate responsibilities change indepe
 
 [tool.exolot]
 preamble = """
-**Advisory only.** These findings on changed lines do not block merging.
-Fix findings when the change improves the code and leave the others visible.
+**Advisory only.** These findings do not block merging.
+Fix findings on changed lines when that improves the code and leave the others visible.
 """
 
 # Only for rules whose findings here are repeatedly false positives.

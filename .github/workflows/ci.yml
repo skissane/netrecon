@@ -16,9 +16,10 @@ concurrency:
 permissions: {}
 
 jobs:
-  # Reports exolot's findings on the lines a PR changes, for information only:
-  # only a failed analysis fails the job. Skips a commit dependabot-fix is
-  # replacing, as do test, build, coverage and screenshots.
+  # Runs exolot on the whole repository and reports the findings on the lines a
+  # PR changes first, for information only: only a failed analysis fails the job.
+  # Skips a commit dependabot-fix is replacing, as do test, build, coverage and
+  # screenshots.
   exolot:
     needs: dependabot-fix
     if: ${{ always() && github.event_name == 'pull_request' && (needs.dependabot-fix.result == 'skipped' || (needs.dependabot-fix.result == 'success' && !needs.dependabot-fix.outputs.head)) }}
@@ -43,8 +44,6 @@ jobs:
       # uploads the report (exolot.md) as the exolot artifact for post-exolot.
       - name: Analyze with exolot
         uses: skissane/exolot/.github/actions/analyze@v0.7.0
-        with:
-          args: --changed-only
 
       # GitHub's API doesn't serve step summaries, so each step that writes one
       # copies it to step-summaries/ for this artifact.
