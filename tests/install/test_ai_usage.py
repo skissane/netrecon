@@ -394,6 +394,7 @@ read -r done
         ),
         ("echo invalid", "Expecting value"),
         ('echo \'{"id":1,"error":{}}\'', "initialize failed"),
+        ('echo \'{"id":1,"error":"no"}\'', "initialize failed"),
         ("while true; do echo '{}'; sleep 0.02; done", "timeout"),
     ],
 )

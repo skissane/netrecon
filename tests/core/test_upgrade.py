@@ -323,3 +323,13 @@ def test_record_completed_run_and_down_timeout() -> None:
     )
     assert upgrade.record_completed_run(running_status) is None
     assert os.fspath(upgrade.STATUS_FILE) == "status.json"
+
+
+def test_build_snapshot_finished_without_times_or_target() -> None:
+    preflight = PreflightStatus(ok=True, branch="master", dirty=False, head=SHA_OLD, reason=None, checked_at=T0)
+    status = HostUpgradeStatus(
+        state="failed", from_sha=None, to_sha=None, started_at=None, finished_at=T0, exit_code=2, preflight=preflight
+    )
+    snap = upgrade.build_snapshot(status, None, running_sha=SHA_OLD, now=T0)
+    assert (snap.state, snap.summary) == (UpgradeState.FAILED, "failed (exit 2)")
+    assert (snap.target_sha, snap.duration_label) == ("", "")

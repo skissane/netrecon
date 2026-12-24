@@ -424,3 +424,11 @@ def test_codex_fallback() -> None:
 def test_codex_invalid_duration() -> None:
     window = {"usedPercent": 1, "windowDurationMins": True}
     assert ai_usage.codex_limits({"rateLimits": {"primary": window}})[0].name == "Primary"
+
+
+@pytest.mark.parametrize(
+    ("tokens", "expected"),
+    [(0, 0), (123, 123), (-1, None), (2**63, None), (True, None), ("123", None), (None, None)],
+)
+def test_codex_lifetime_tokens(tokens: object, expected: int | None) -> None:
+    assert ai_usage.codex_lifetime_tokens({"summary": {"lifetimeTokens": tokens}}) == expected

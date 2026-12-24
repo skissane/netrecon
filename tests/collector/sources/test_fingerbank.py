@@ -496,3 +496,46 @@ def test_fingerbank_facts_render_on_device_detail_page(client: Client, tmp_path:
     assert "fingerbank" in html
     assert "Operating System &gt; Apple iOS &gt; Apple iPhone" in html
     assert "Apple iOS 17" in html
+
+
+@pytest.mark.django_db
+def test_run_keeps_the_cached_answer_when_a_refresh_fails(tmp_path: Path) -> None:
+    key_file = tmp_path / "fingerbank_api_key"
+    fingerbank.write_api_key(key_file, TEST_KEY)
+    _make_interface_with_dhcp(MAC_A, FP_IOS)
+    match = fingerbank.parse_response(_fixture("iphone"))
+    responses = [
+        fingerbank.ApiResponse(fingerbank.ApiStatus.OK, match=match),
+        fingerbank.ApiResponse(fingerbank.ApiStatus.ERROR, error="connection reset"),
+    ]
+
+    def fetch(fp: str, vc: str, key: str, *, timeout: float) -> fingerbank.ApiResponse:
+        return responses.pop(0)
+
+    expired = T0 + timedelta(days=31)
+    for now in (T0, expired):
+        assert fingerbank.run(key_file, timeout=30.0, max_per_hour=500, gap=timedelta(minutes=45), now=now, fetch=fetch)
+    entry = FingerbankCache.objects.get()
+    assert (entry.status, entry.os_name) == (FingerbankCache.Status.OK, "Apple iOS")
+    assert (entry.consecutive_errors, entry.last_error) == (1, "connection reset")
+    assert entry.next_retry_at == expired + timedelta(minutes=15)
+
+
+@pytest.mark.django_db
+def test_run_without_time_or_a_useful_answer(tmp_path: Path) -> None:
+    key_file = tmp_path / "fingerbank_api_key"
+    fingerbank.write_api_key(key_file, TEST_KEY)
+    _make_interface_with_dhcp(MAC_A, FP_IOS)
+    calls: list[str] = []
+
+    def fetch(fp: str, vc: str, key: str, *, timeout: float) -> fingerbank.ApiResponse:
+        calls.append(fp)
+        return fingerbank.ApiResponse(fingerbank.ApiStatus.OK, match=fingerbank.FingerbankMatch(device_name=""))
+
+    for timeout, expected in ((0.0, []), (30.0, [FP_IOS])):
+        assert fingerbank.run(
+            key_file, timeout=timeout, max_per_hour=500, gap=timedelta(minutes=45), now=T0, fetch=fetch
+        )
+        assert calls == expected
+    assert FingerbankCache.objects.get().status == FingerbankCache.Status.OK
+    assert not Fact.objects.filter(source=fingerbank.SOURCE).exists()

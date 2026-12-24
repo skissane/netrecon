@@ -1,4 +1,5 @@
 import base64
+import dataclasses
 import ipaddress
 import json
 import math
@@ -2096,3 +2097,33 @@ def test_nmap_job_host_target_fails_without_bridge_gateway(
     assert req.status == ScanRequest.Status.FAILED
     assert req.result_summary == "no bridge gateway to this machine"
     assert not ScanRun.objects.exists()
+
+
+def _failed_nmap_summary(target: str) -> str:
+    req = ScanRequest.objects.create(source=nmap.SOURCE, target=target, created=timezone.now())
+    assert runner.nmap_job().run(120) is True
+    req.refresh_from_db()
+    assert req.status == ScanRequest.Status.FAILED
+    assert req.scan_run is None
+    return req.result_summary
+
+
+@pytest.mark.django_db
+@pytest.mark.usefixtures("lan_found")
+def test_nmap_job_without_an_interface_or_host_mac(monkeypatch: pytest.MonkeyPatch, settings: Settings) -> None:
+    monkeypatch.setattr(runner, "find_lan_interface", lambda: None)
+    assert _failed_nmap_summary("192.0.2.20") == "no LAN interface"
+    assert _failed_nmap_summary(nmap.HOST_TARGET) == "no LAN interface"
+    settings.NETRECON_HOST_MACS = frozenset()
+    assert _failed_nmap_summary(nmap.HOST_TARGET) == "NETRECON_HOST_MACS not set"
+
+
+@pytest.mark.django_db
+@pytest.mark.usefixtures("lan_found")
+def test_nmap_job_on_an_interface_without_a_mac(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(runner, "find_lan_interface", lambda: dataclasses.replace(LAN, mac=None))
+    monkeypatch.setattr(nmap, "run", lambda interface, target, *, profile, timeout: read_fixture("nmap_no_ports.xml"))
+    req = ScanRequest.objects.create(source=nmap.SOURCE, target="192.0.2.40", created=timezone.now())
+    assert runner.nmap_job().run(120) is True
+    req.refresh_from_db()
+    assert req.status == ScanRequest.Status.OK

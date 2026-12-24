@@ -234,6 +234,11 @@ def test_parse_broadcast_rejects_garbage_bad_crypto_and_control_chars() -> None:
     good_7000 = bytearray(build_6699_frame(struct.pack(">I", 0) + b'{"gwId":"abc"}'))
     good_7000[-6] ^= 0xFF
     assert tuya.parse_broadcast(7000, bytes(good_7000)) is None
+    # Bad CRC on 6666
+    bad_crc = bytearray(tuya.pack_55aa(0x00, b'{"gwId":"abc"}'))
+    assert tuya.parse_broadcast(6666, bytes(bad_crc)) is not None
+    bad_crc[-8] ^= 0xFF
+    assert tuya.parse_broadcast(6666, bytes(bad_crc)) is None
     # Bad PKCS7 padding on 6667
     bad_ecb = tuya.pack_55aa(0x13, struct.pack(">I", 0) + b"\x00" * 16)
     assert tuya.parse_broadcast(6667, bad_ecb) is None

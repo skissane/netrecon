@@ -175,3 +175,10 @@ def test_detect_host_gateway_and_tool_error(monkeypatch: pytest.MonkeyPatch) -> 
     monkeypatch.setattr(lan, "run_tool", failing_run_tool)
     with pytest.raises(ToolError, match="ip failed"):
         lan.detect_host_gateway(lan_link, [SUBNET], LAN_GATEWAY)
+
+
+@pytest.mark.parametrize("route_json", ["{}", '["default"]', '[{"dst": "198.51.100.0/24", "dev": "eth0"}]'])
+def test_parse_host_gateway_ignores_other_json(route_json: str) -> None:
+    links = lan.parse_ip_addr(read_fixture("ip_addr.json"))
+    lan_link = lan.find_lan_interface(links, [SUBNET])
+    assert lan.parse_host_gateway(route_json, links, lan_link, [SUBNET], LAN_GATEWAY) is None

@@ -519,3 +519,10 @@ def test_first_key_on_another_interface_respects_split() -> None:
 
     assert Device.objects.count() == 2
     assert Event.objects.filter(kind=Event.Kind.AUTO_MERGED).count() == 1
+
+
+def test_sync_host_again_at_the_same_time_changes_nothing() -> None:
+    device = sync_host([MAC], now=T0)
+    before = Interface.objects.values().get()
+    assert sync_host([MAC], now=T0) == device
+    assert Interface.objects.values().get() == before

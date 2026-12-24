@@ -645,3 +645,119 @@ def test_tuya_udp_broadcasts_6666_6667_7000() -> None:
         build_ipv4("192.0.2.50", "255.255.255.255", packets.IPPROTO_UDP, build_udp(49155, 6667, b"garbage")),
     )
     assert packets.parse_frame(garbage, T0) == packets.ParseResult()
+
+
+def _ipv6_frame(next_header: int, payload: bytes, *, src: str = "fe80::10", hop_limit: int = 255) -> bytes:
+    packet = build_ipv6(src, "ff02::1", next_header, payload, hop_limit=hop_limit)
+    return build_eth(MAC_A, MAC_MCAST, packets.ETH_P_IPV6, packet)
+
+
+def test_ipv6_extension_header_limits() -> None:
+    hop_by_hop = b"\x00\x00\x05\x02\x00\x00\x01\x00"
+    rs = struct.pack("!BBHI", packets.ICMPV6_NDP_RS, 0, 0, 0)
+
+    def observed(ext_headers: list[tuple[int, bytes]]) -> int:
+        packet = build_ipv6("fe80::10", "ff02::2", 58, rs, ext_headers=ext_headers)
+        frame = build_eth(MAC_A, MAC_MCAST, packets.ETH_P_IPV6, packet)
+        return len(packets.parse_frame(frame, T0).observations)
+
+    assert observed([(packets.IPPROTO_HOPOPTS, hop_by_hop)] * 8) == 1
+    assert observed([(packets.IPPROTO_HOPOPTS, hop_by_hop)] * 9) == 0
+    # Longer than the packet.
+    assert observed([(packets.IPPROTO_HOPOPTS, b"\x00\xff" + hop_by_hop[2:])]) == 0
+
+
+@pytest.mark.parametrize(
+    "frame",
+    [
+        build_eth(MAC_A, MAC_MCAST, packets.ETH_P_IPV6, b"\x40" + b"\x00" * 39),
+        # The IPv6 payload is shorter than its header says.
+        _ipv6_frame(58, b"\x85" + b"\x00" * 7)[:-1],
+        # TCP, and UDP to a port nothing reads.
+        _ipv6_frame(6, b"\x00" * 20),
+        _ipv6_frame(packets.IPPROTO_UDP, build_udp(1000, 1001, b"x")),
+        build_eth(MAC_A, MAC_BCAST, packets.ETH_P_IP, build_ipv4("192.0.2.10", "192.0.2.1", 6, b"\x00" * 20)),
+        build_eth(
+            MAC_A,
+            MAC_BCAST,
+            packets.ETH_P_IP,
+            build_ipv4("192.0.2.10", "192.0.2.1", packets.IPPROTO_UDP, build_udp(1000, 1001, b"x")),
+        ),
+        # An ICMPv6 echo request.
+        _ipv6_frame(58, b"\x80" + b"\x00" * 7),
+        # A neighbour advertisement without a target, and one for a multicast target.
+        _ipv6_frame(58, struct.pack("!BBHI", packets.ICMPV6_NDP_NA, 0, 0, 0)),
+        _ipv6_frame(
+            58,
+            struct.pack("!BBHI16s", packets.ICMPV6_NDP_NA, 0, 0, 0, ipaddress.IPv6Address("ff02::1").packed),
+        ),
+    ],
+)
+def test_frames_that_say_nothing(frame: bytes) -> None:
+    assert packets.parse_frame(frame, T0) == packets.ParseResult()
+
+
+def _dhcp_payload_frame(payload: bytes) -> bytes:
+    udp = build_udp(68, 67, payload)
+    return build_eth(
+        MAC_A, MAC_BCAST, packets.ETH_P_IP, build_ipv4("0.0.0.0", "255.255.255.255", packets.IPPROTO_UDP, udp)
+    )
+
+
+def test_dhcp_rejects_short_non_ethernet_and_multicast_clients() -> None:
+    message = build_dhcp(MAC_A, b"\xff")
+    assert len(packets.parse_frame(_dhcp_payload_frame(message), T0).observations) == 1
+    for payload in (
+        message[:200],
+        message[:1] + b"\x06" + message[2:],
+        build_dhcp(MAC_MCAST, b"\xff"),
+    ):
+        assert packets.parse_frame(_dhcp_payload_frame(payload), T0) == packets.ParseResult()
+
+
+def test_dhcp_keeps_options_before_a_truncated_one() -> None:
+    options = dhcp_opt(12, b"laptop") + b"\x3c\x09MSFT"
+    (observation,) = packets.parse_frame(_dhcp_payload_frame(build_dhcp(MAC_A, options)), T0).observations
+    assert observation.facts == (("hostname", "laptop"),)
+
+
+def test_ndp_skips_unusable_options() -> None:
+    mtu = struct.pack("!BBHI", 5, 1, 0, 1500)
+    rs = struct.pack("!BBHI", packets.ICMPV6_NDP_RS, 0, 0, 0) + ndp_lladdr_opt(1, MAC_MCAST) + mtu
+    (observation,) = packets.parse_frame(_ipv6_frame(58, rs), T0).observations
+    assert observation.mac == MAC_A
+
+
+def test_mldv2_stops_at_a_truncated_record_and_skips_repeats() -> None:
+    group = ipaddress.IPv6Address("ff02::fb")
+    record = struct.pack("!BBH16s", 4, 0, 0, group.packed)
+    unicast = struct.pack("!BBH16s", 4, 0, 0, ipaddress.IPv6Address("2001:db8::1").packed)
+    header = struct.pack("!BBHHH", packets.ICMPV6_MLDV2_REPORT, 0, 0, 0, 4)
+    # A record cut short, and one whose sources are.
+    for rest in (record[:10], struct.pack("!BBH16s", 4, 0, 2, ipaddress.IPv6Address("ff02::fc").packed)):
+        report = packets.parse_mld_report(_ipv6_frame(58, header + record * 2 + unicast + rest, hop_limit=1))
+        assert report is not None
+        assert report.multicast_addresses == (group,)
+
+
+def test_mdns_skips_unusable_records() -> None:
+    host = dns.encode_name("phone.local")
+    address = ipaddress.IPv4Address("192.0.2.25").packed
+    answers = [
+        _dns_rr(host, dns.TYPE_A, 1, 120, address),
+        _dns_rr(host, dns.TYPE_A, 1, 120, address),
+        _dns_rr(host, dns.TYPE_A, 1, 120, ipaddress.IPv4Address("224.0.0.1").packed),
+        _dns_rr(host, dns.TYPE_TXT, 1, 120, b"\x00"),
+        # NSEC, which mDNS responders often add.
+        _dns_rr(host, 47, 1, 120, b"\x00"),
+    ]
+    message = struct.pack("!HHHHHH", 0, 0x8400, 0, len(answers), 0, 0) + b"".join(answers)
+    frame = build_eth(
+        MAC_A,
+        MAC_MCAST,
+        packets.ETH_P_IP,
+        build_ipv4("192.0.2.25", "224.0.0.251", packets.IPPROTO_UDP, build_udp(5353, 5353, message)),
+    )
+    (observation,) = packets.parse_frame(frame, T0).observations
+    assert str(observation.address) == "192.0.2.25"
+    assert observation.facts == (("hostname", "phone.local"),)

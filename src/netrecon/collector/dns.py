@@ -17,7 +17,6 @@ _FLAG_RCODE_MASK = 0x000F
 
 _MAX_NAME_BYTES = 255
 _MAX_LABEL_BYTES = 63
-_MAX_LABELS = 128
 
 # The name at an offset and the offset after it, or None if it's malformed.
 type NameReader = Callable[[bytes, int], tuple[str, int] | None]
@@ -110,9 +109,6 @@ def decode_name(packet: bytes, offset: int) -> tuple[str, int] | None:
 
         label_len = packet[pos]
         if label_len == 0:
-            wire_bytes += 1
-            if wire_bytes > _MAX_NAME_BYTES:
-                return None
             if next_offset is None:
                 next_offset = pos + 1
             return ".".join(labels), next_offset
@@ -137,7 +133,8 @@ def decode_name(packet: bytes, offset: int) -> tuple[str, int] | None:
         if label_end > length:
             return None
         wire_bytes += 1 + label_len
-        if wire_bytes >= _MAX_NAME_BYTES or len(labels) >= _MAX_LABELS:
+        # The terminating zero byte counts too.
+        if wire_bytes >= _MAX_NAME_BYTES:
             return None
         labels.append(packet[label_start:label_end].decode("utf-8", errors="replace"))
         pos = label_end

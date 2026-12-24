@@ -644,16 +644,15 @@ class _MdnsPacket:
             folded_host = _fold_name(hostname)
             covered_hosts.add(folded_host)
             txt = tuple(self._txt.get(folded_instance, ()))
-            if service_type or hostname or txt:
-                records.append(
-                    mdns.MdnsRecord(
-                        service_type=service_type,
-                        instance=instance,
-                        hostname=hostname,
-                        addresses=tuple(self._addresses.get(folded_host, ())),
-                        txt=txt,
-                    )
+            records.append(
+                mdns.MdnsRecord(
+                    service_type=service_type,
+                    instance=instance,
+                    hostname=hostname,
+                    addresses=tuple(self._addresses.get(folded_host, ())),
+                    txt=txt,
                 )
+            )
         for folded_host, addresses in self._addresses.items():
             if folded_host not in covered_hosts:
                 records.append(mdns.MdnsRecord(hostname=self._host_names[folded_host], addresses=tuple(addresses)))
