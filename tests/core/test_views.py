@@ -138,6 +138,7 @@ def test_settings_page_ssh_client_key(client: Client, settings: Settings, tmp_pa
         f"sudo python3 aw_setup.py --user USER --key &#x27;{public}&#x27; --from 192.0.2.250/32,2001:db8:0:1::7"
         in content
     )
+    assert "<code>python3 install/aw_deploy.py ADMIN@DESKTOP --user USER</code>" in content
     assert "<code>python3 install/ai_usage_setup.py</code>" in content
     assert (
         f"python3 install/ai_usage_setup.py --key &#x27;{public}&#x27; --from 192.0.2.250/32,2001:db8:0:1::7" in content

@@ -101,6 +101,24 @@ This stops and removes the `netrecon` service, `netrecon-upgrade.path`, `netreco
 netrecon can pull a Linux desktop's focused windows and AFK status from ActivityWatch over SSH, as a forward-only user that can reach nothing but ActivityWatch's port on the desktop's loopback address.
 This targets Ubuntu GNOME on Wayland (GNOME Shell 45 to 51, amd64).
 
+From netrecon's own host, in the checkout, one command does the setup over SSH:
+
+```
+python3 install/aw_deploy.py ADMIN@DESKTOP --user USER
+```
+
+`ADMIN` is a user on the desktop with sudo, and `USER` is the one whose activity to record.
+The desktop needs `openssh-server`, and must accept your SSH key for `ADMIN`.
+Run the command as yourself, not with sudo, so it uses your SSH key; you need to be in the `docker` group.
+SSH uses key authentication only, so the desktop's sudo password is the only one asked for.
+The command finds the desktop's device in netrecon by its SSH host key, copies `aw_setup.py` over and runs it, then adds the **ActivityWatch target** with the API key.
+For a second user on the same desktop it picks the next free port.
+
+Then have the user log out and in again, so GNOME Shell loads the extension, and run the command again with `--check`.
+To attribute the activity to a person, set the target's owner in the admin.
+
+To set the desktop up by hand instead:
+
 1. Let the SSH source see the desktop's host key: install `openssh-server` on it and wait for its `hostkey_*` facts to appear on its device page (netrecon pins that key, and never trusts one on first use).
 2. Copy `install/aw_setup.py` to the desktop and run the command the **Settings** page shows under **SSH client key**, with the OS user in place of `USER` (and `--port 5602` and so on for a second user).
    It prints an API key.

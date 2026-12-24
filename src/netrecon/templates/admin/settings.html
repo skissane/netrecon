@@ -212,7 +212,9 @@
         </p>
       {% elif ssh_public_key %}
         <pre><code>{{ ssh_public_key }}</code></pre>
-        <p>Desktop setup:</p>
+        <p>Desktop setup (from this machine, over SSH):</p>
+        <pre><code>python3 install/aw_deploy.py ADMIN@DESKTOP --user USER</code></pre>
+        <p>Desktop setup (on the desktop):</p>
         <pre><code>{{ aw_setup_command }}</code></pre>
         <p>AI usage setup (this machine):</p>
         <pre><code>python3 install/ai_usage_setup.py</code></pre>
