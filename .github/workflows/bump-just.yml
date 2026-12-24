@@ -47,6 +47,6 @@ jobs:
 
     steps:
       - name: Open the pull request
-        uses: sjktools/repoutils/.github/actions/just-bump@v0.6.8
+        uses: sjktools/repoutils/.github/actions/just-bump@v0.6.9
         with:
           token: ${{ secrets.JUST_BUMP_TOKEN }}
