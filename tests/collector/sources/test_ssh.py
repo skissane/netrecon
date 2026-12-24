@@ -13,6 +13,7 @@ import pytest
 
 from netrecon.collector import lan
 from netrecon.collector.sources import neigh, ssh
+from netrecon.inventory.addresses import IPAddress
 from tests.collector.fakes import StartServer, tcp_servers
 from tests.fixtures import read_fixture
 
@@ -584,3 +585,26 @@ def test_run_with_host_bypasses_lan_filter(monkeypatch: pytest.MonkeyPatch) -> N
     assert obs.mac == "02:00:5e:00:00:01"
     assert obs.address is None
     assert dict(obs.facts)["banner"] == "SSH-2.0-OpenSSH_9.9"
+
+
+def test_query_probes_filtered_targets(monkeypatch: pytest.MonkeyPatch) -> None:
+    v4, v6, silent = (ipaddress.ip_address(text) for text in ("192.0.2.40", "fe80::42", "192.0.2.41"))
+    calls: dict[IPAddress, tuple[object, int]] = {}
+
+    def fake_probe(
+        address: IPAddress, deadline: float, *, source_v4: ipaddress.IPv4Address | None = None, ifindex: int = 0
+    ) -> ssh.RawReply | None:
+        calls[address] = (source_v4, ifindex)
+        return None if address == silent else ssh.RawReply(str(address).encode())
+
+    monkeypatch.setattr(ssh, "probe", fake_probe)
+    monkeypatch.setattr(socket, "if_nametoindex", lambda _name: 7)
+    interface = link("192.0.2.248/24", "2001:db8:0:1::f8/64")
+
+    outside = ipaddress.ip_address("198.51.100.1")
+    assert ssh.query(interface, [v4, silent, outside, v6]) == [
+        (v4, ssh.RawReply(b"192.0.2.40")),
+        (v6, ssh.RawReply(b"fe80::42")),
+    ]
+    assert calls == dict.fromkeys((v4, silent, v6), (ipaddress.IPv4Address("192.0.2.248"), 7))
+    assert ssh.query(interface, [outside]) == []
