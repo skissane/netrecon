@@ -3,7 +3,6 @@ time budgets, target selection, deadline-bound TCP I/O, and reading the JSON bac
 """
 
 import base64
-import binascii
 import concurrent.futures
 import ipaddress
 import json
@@ -75,7 +74,7 @@ def decode_base64(value: object) -> bytes | None:
         return None
     try:
         return base64.b64decode(value, validate=True)
-    except binascii.Error, ValueError:
+    except ValueError:  # includes binascii.Error
         return None
 
 
