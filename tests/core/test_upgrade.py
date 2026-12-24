@@ -291,7 +291,8 @@ def test_record_completed_run_and_down_timeout() -> None:
     )
     first = upgrade.record_completed_run(ok_status)
     second = upgrade.record_completed_run(ok_status)
-    assert first is not None and second is not None
+    assert first is not None
+    assert second is not None
     assert first.pk == second.pk
     assert UpgradeRun.objects.count() == 1
     assert upgrade.current_down_timeout_seconds() == 200

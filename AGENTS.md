@@ -106,8 +106,8 @@ It downloads the language server, about 250 MB, on the first run, so `just ci` l
 - Don't suppress a single finding with a `NOSONAR` or `noqa` comment.
 - `pyproject.toml`'s `[tool.exolot.rules]` turns off rules or changes their parameters project-wide, each with a comment giving a concrete example.
   Add one only for a rule whose findings in this repo are consistently noise, not to clear one finding.
-  Cognitive complexity (`python:S3776`) keeps Sonar's default threshold of 15.
-  The threshold only picks which functions to look at, so it isn't raised to hide ones that merely score low.
+  Cognitive complexity (`python:S3776`) has a threshold of 20 rather than Sonar's 15, as most functions scoring 16 to 20 here read better left alone.
+  The threshold only picks which functions to look at, so don't raise it to hide ones that merely score low.
 
 ## Layout
 

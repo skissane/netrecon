@@ -266,7 +266,6 @@ def build_burndown(points: Sequence[LimitPoint], *, window: timedelta | None, no
     window_seconds = window.total_seconds()
 
     if now >= resets_at:
-        elapsed_fraction = 1.0
         elapsed_pct = 100.0
         time_remaining_pct = 0.0
         pace_delta_pct = (used - 1.0) * 100.0

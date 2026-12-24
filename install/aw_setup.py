@@ -296,7 +296,7 @@ class System:
         try:
             with urllib.request.urlopen(url, timeout=60) as response:
                 data: bytes = response.read(MAX_DOWNLOAD + 1)
-        except (urllib.error.URLError, OSError) as error:
+        except OSError as error:
             raise SetupError(f"{url}: {error}") from None
         if len(data) > MAX_DOWNLOAD:
             raise SetupError(f"{url}: too large")
@@ -309,7 +309,7 @@ class System:
                 return response.status, response.read(MAX_DOWNLOAD)
         except urllib.error.HTTPError as error:
             return error.code, b""
-        except (urllib.error.URLError, OSError) as error:
+        except OSError as error:
             raise SetupError(str(getattr(error, "reason", error))) from None
 
     def as_user(self, user: pwd.struct_passwd, fn: Callable[[], str]) -> str:

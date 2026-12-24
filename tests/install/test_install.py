@@ -337,7 +337,8 @@ def test_generate_mac() -> None:
     assert install.generate_mac(lambda n: b"\xff" * n) == "fe:ff:ff:ff:ff:ff"
     assert install.generate_mac(lambda n: b"\x00" * n) == "02:00:00:00:00:00"
     first = int(install.generate_mac()[:2], 16)
-    assert first & 0x02 and not first & 0x01
+    assert first & 0x02
+    assert not first & 0x01
 
 
 def test_generate_ip6() -> None:
@@ -346,7 +347,8 @@ def test_generate_ip6() -> None:
     avoid = [ipaddress.IPv6Address("2001:db8:0:1::1234")]
     assert install.generate_ip6(prefix, avoid, lambda bits: next(ids)) == ipaddress.IPv6Address("2001:db8:0:1::5678")
     generated = install.generate_ip6(prefix)
-    assert generated in prefix and generated != ipaddress.IPv6Address("2001:db8:0:1::1")
+    assert generated in prefix
+    assert generated != ipaddress.IPv6Address("2001:db8:0:1::1")
 
 
 # --- ARP ----------------------------------------------------------------------------------------------------------

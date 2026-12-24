@@ -226,9 +226,27 @@ def get_events_banner() -> EventsBanner:
     return EventsBanner(total=sum(count for _, count in by_kind), by_kind=tuple(by_kind))
 
 
+def _live_page(
+    request: HttpRequest, name: str, *, title: str, interval: timedelta, context: dict[str, object]
+) -> HttpResponse:
+    """``admin/<name>.html``, or only its ``_<name>_body.html`` for the htmx polls it makes every ``interval``."""
+    if request.headers.get("HX-Request") == "true":
+        template = f"admin/_{name}_body.html"
+    else:
+        template = f"admin/{name}.html"
+        context = {
+            **admin.site.each_context(request),
+            "title": title,
+            "refresh_seconds": max(1, round(interval.total_seconds())),
+            **context,
+        }
+    response = TemplateResponse(request, template, context)
+    patch_vary_headers(response, ("HX-Request",))
+    return response
+
+
 def now_page(request: HttpRequest) -> HttpResponse:
     now = timezone.now()
-    is_htmx = request.headers.get("HX-Request") == "true"
     group_by = GROUP_BY_CATEGORY if request.GET.get("group") == GROUP_BY_CATEGORY else GROUP_BY_OWNER
     heartbeat_row = CollectorHeartbeat.objects.filter(pk=1).first()
     heartbeat_fresh = heartbeat_row is not None and heartbeat_row.is_fresh(now)
@@ -248,20 +266,8 @@ def now_page(request: HttpRequest) -> HttpResponse:
         "rendered_at": now,
         "rendered_at_iso": format_utc_iso(now),
     }
-    if is_htmx:
-        template = "admin/_now_body.html"
-    else:
-        template = "admin/now.html"
-        context = {
-            **admin.site.each_context(request),
-            "title": "Now",
-            # As often as the neighbour table, the most frequent source.
-            "refresh_seconds": max(1, round(settings.NETRECON_NEIGH_INTERVAL.total_seconds())),
-            **context,
-        }
-    response = TemplateResponse(request, template, context)
-    patch_vary_headers(response, ("HX-Request",))
-    return response
+    # As often as the neighbour table, the most frequent source.
+    return _live_page(request, "now", title="Now", interval=settings.NETRECON_NEIGH_INTERVAL, context=context)
 
 
 @dataclass(frozen=True)
@@ -336,7 +342,8 @@ def cast_rows(now: datetime) -> tuple[list[CastRow], int]:
         )
     rows.sort(
         key=lambda row: (
-            0 if row.is_active else (1 if row.reachable else 2),
+            not row.is_active,
+            not row.reachable,
             "\uffff" if row.is_unnamed else row.name.casefold(),
             row.device_id,
             row.interface_mac,
@@ -436,9 +443,7 @@ def cast_page(request: HttpRequest) -> HttpResponse:
     history = cast_history(rows, now)
     active_count = sum(1 for row in rows if row.is_active)
     unreachable_count = sum(1 for row in rows if not row.reachable)
-    context = {
-        **admin.site.each_context(request),
-        "title": "Cast",
+    context: dict[str, object] = {
         "rows": rows,
         "history": history,
         "device_count": len(rows),
@@ -446,11 +451,10 @@ def cast_page(request: HttpRequest) -> HttpResponse:
         "unreachable_count": unreachable_count,
         "ignored_count": ignored_count,
         "heartbeat": heartbeat,
-        "refresh_seconds": round(settings.NETRECON_CAST_INTERVAL.total_seconds()),
         "rendered_at": now,
         "rendered_at_iso": format_utc_iso(now),
     }
-    return TemplateResponse(request, "admin/cast.html", context)
+    return _live_page(request, "cast", title="Cast", interval=settings.NETRECON_CAST_INTERVAL, context=context)
 
 
 @dataclass(frozen=True)

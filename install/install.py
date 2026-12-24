@@ -665,7 +665,7 @@ class System:
                 return response.status, response.read().decode(errors="replace")
         except urllib.error.HTTPError as error:
             return error.code, error.read().decode(errors="replace")
-        except (urllib.error.URLError, OSError) as error:
+        except OSError as error:
             return 0, str(getattr(error, "reason", error))
 
     def ask(self, prompt: str) -> str:

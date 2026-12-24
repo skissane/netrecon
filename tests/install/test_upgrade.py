@@ -766,7 +766,9 @@ def test_system_lock_write_and_run_logged(tmp_path: Path) -> None:
     rc2 = system.run_logged([sys.executable, "-c", "print('out2')"], log_path, append=True)
     assert rc2 == 0
     content = log_path.read_text()
-    assert "out1\n" in content and "err1\n" in content and "out2\n" in content
+    assert "out1\n" in content
+    assert "err1\n" in content
+    assert "out2\n" in content
 
     rc3 = system.run_logged(["no-such-upgrade-command"], log_path, append=False)
     assert rc3 == 1

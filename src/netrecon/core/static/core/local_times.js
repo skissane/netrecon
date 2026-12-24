@@ -60,7 +60,7 @@
   }
 
   document.addEventListener("htmx:afterSwap", function (event) {
-    if (event.detail && event.detail.target) {
+    if (event.detail?.target) {
       show(event.detail.target);
     }
   });

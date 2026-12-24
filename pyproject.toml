@@ -382,7 +382,7 @@ exclude = ["*/migrations/*.py"]
 per-file-target-version = { "install/*.py" = "py312" }
 
 [tool.ruff.lint]
-select = ["E", "F", "W", "I", "UP", "TID252", "PLC0415", "PGH004", "RUF100", "RUF102", "TC005"]
+select = ["E", "F", "W", "I", "UP", "TID252", "PLC0415", "PT018", "PGH004", "RUF100", "RUF102", "TC005"]
 ignore = []
 
 [tool.ruff.lint.flake8-tidy-imports]
@@ -501,6 +501,28 @@ See [AGENTS.md](https://github.com/skissane/netrecon/blob/master/AGENTS.md) for 
 # from a function declared `-> TargetSection`, or passing it to one that takes a `TargetSection`.
 "python:S5886" = { level = "off" }
 "python:S5655" = { level = "off" }
+# Cognitive complexity, up from 15: of the 33 functions scoring 16 to 20 when this was set, 22 read better left
+# alone, such as `build_env` in `install.py`, a flat `match` with one case per setting.
+"python:S3776" = { parameters = { threshold = "20" } }
+# Repeated strings, up from 3: error messages and check names used three or four times in a file, such as
+# `raise TimeoutError("timed out")`, are clearer in place than as a `TIMED_OUT` constant.
+"python:S1192" = { parameters = { threshold = "5" } }
+# Local variable names: also allow PascalCase for model classes, such as `Device = apps.get_model(...)` in migrations.
+"python:S117" = { parameters = { format = "^([_a-z][a-z0-9_]*|[A-Z][a-zA-Z0-9]*)$" } }
+# One call inside `pytest.raises`: it reports harmless arguments, such as `ipaddress.ip_network("203.0.113.0/24")`.
+"python:S5778" = { level = "off" }
+# Hardcoded IP addresses: here they're protocol constants, such as mDNS's `ff02::fb`.
+"python:S1313" = { level = "off" }
+# `\d` for `[0-9]`: `\d` matches other scripts' digits too, which a port number or pairing code mustn't have.
+"python:S6353" = { level = "off" }
+# `null=True` on text fields: NULL has a meaning, such as `Activity.source_key`'s, which its unique constraint skips.
+"python:S6553" = { level = "off" }
+# `<output>` for `role="status"`: it's for a form's or calculation's result, not a banner such as `now-banner`.
+"Web:S6819" = { level = "off" }
+# `<li>` outside a list: the list is in Django's parent template for blocks such as `object-tools-items`.
+"Web:ItemTagNotWithinContainerTagCheck" = { level = "off" }
+# Unhandled promises: it doesn't see that `fetchHealthz()` in `upgrade.js` ends in its own error handling.
+"javascript:S9383" = { level = "off" }
 
 [tool.repoutils.added-strings]
 include = ["*.py"]

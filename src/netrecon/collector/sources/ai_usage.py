@@ -41,7 +41,8 @@ MAX_OUTPUT_BYTES = 1024 * 1024
 
 _MAX_TEXT = 200
 _MAX_ERROR = 300
-_VERSION_RE = re.compile(r"\d+(?:\.\d+)+\S*")
+# The lookbehind keeps a long run of digits from being searched again from each digit.
+_VERSION_RE = re.compile(r"(?<!\d)\d+\.\d\S*")
 
 # Labels for Claude's usage windows; others keep their key as the name.
 CLAUDE_WINDOW_NAMES = {

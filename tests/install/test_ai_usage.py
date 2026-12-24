@@ -277,7 +277,8 @@ def test_probe_claude(tmp_path: Path, claude_home: Path) -> None:
     assert env["NODE_EXTRA_CA_CERTS"] == str(ai_usage.state_dir(claude_home) / "mitmproxy" / "mitmproxy-ca-cert.pem")
     assert env["TZ"] == "UTC"
     assert env["CLAUDE_CONFIG_DIR"] == str(tmp_path / "work" / "claude")
-    assert "access-1" not in json.dumps(result) and "a1" not in json.dumps(result["credentials"])
+    assert "access-1" not in json.dumps(result)
+    assert "a1" not in json.dumps(result["credentials"])
 
 
 def test_probe_claude_writes_refreshed_token_back(tmp_path: Path, claude_home: Path) -> None:

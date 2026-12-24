@@ -1084,7 +1084,7 @@ def test_repeated_source_failures_raise_collector_error(monkeypatch: pytest.Monk
     assert not Event.objects.filter(kind=Event.Kind.COLLECTOR_ERROR).exists()
     assert not job.run(10)
     event = Event.objects.get(kind=Event.Kind.COLLECTOR_ERROR)
-    assert "neigh: failed 3 times in a row: ip exited with status 1: broken" == event.detail
+    assert event.detail == "neigh: failed 3 times in a row: ip exited with status 1: broken"
 
 
 @pytest.mark.django_db
@@ -1529,18 +1529,24 @@ def test_poll_scan_requests_triggers_deduplicates_and_ignores() -> None:
     for req in (req_idle_1, req_idle_2, req_busy, req_passive, req_unknown, req_targeted):
         req.refresh_from_db()
 
-    assert req_idle_1.handled is not None and req_idle_1.outcome == ScanRequest.Outcome.TRIGGERED
+    assert req_idle_1.handled is not None
+    assert req_idle_1.outcome == ScanRequest.Outcome.TRIGGERED
     assert req_idle_1.status == ScanRequest.Status.OK
-    assert req_idle_2.handled is not None and req_idle_2.outcome == ScanRequest.Outcome.IGNORED
+    assert req_idle_2.handled is not None
+    assert req_idle_2.outcome == ScanRequest.Outcome.IGNORED
     assert req_idle_2.status == ScanRequest.Status.IGNORED
     # busy started after req_busy, so that run serves it; req_busy_late waits for the next run.
-    assert req_busy.handled is not None and req_busy.outcome == ScanRequest.Outcome.TRIGGERED
+    assert req_busy.handled is not None
+    assert req_busy.outcome == ScanRequest.Outcome.TRIGGERED
     req_busy_late.refresh_from_db()
     assert req_busy_late.handled is None
-    assert req_passive.handled is not None and req_passive.outcome == ScanRequest.Outcome.IGNORED
-    assert req_unknown.handled is not None and req_unknown.outcome == ScanRequest.Outcome.IGNORED
+    assert req_passive.handled is not None
+    assert req_passive.outcome == ScanRequest.Outcome.IGNORED
+    assert req_unknown.handled is not None
+    assert req_unknown.outcome == ScanRequest.Outcome.IGNORED
     # Targeted request (reserved for #32) is left untouched.
-    assert req_targeted.handled is None and req_targeted.outcome == ""
+    assert req_targeted.handled is None
+    assert req_targeted.outcome == ""
     assert req_targeted.status == ScanRequest.Status.PENDING
 
     # Next step runs idle immediately.
@@ -1583,7 +1589,8 @@ def test_drop_stale_scan_requests_ignores_only_pending_whole_source_requests() -
     runner.drop_stale_scan_requests()
     stale.refresh_from_db()
     targeted.refresh_from_db()
-    assert stale.handled is not None and stale.outcome == ScanRequest.Outcome.IGNORED
+    assert stale.handled is not None
+    assert stale.outcome == ScanRequest.Outcome.IGNORED
     assert stale.status == ScanRequest.Status.IGNORED
     assert targeted.handled is None
 

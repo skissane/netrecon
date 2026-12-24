@@ -178,7 +178,8 @@ def _failure(entry: dict[str, Any]) -> str:
 def codex_request(
     proc: subprocess.Popen[bytes], pending: bytearray, request_id: int, method: str, params: dict[str, Any]
 ) -> dict[str, Any]:
-    assert proc.stdin and proc.stdout
+    assert proc.stdin
+    assert proc.stdout
     message = {"id": request_id, "method": method, "params": params}
     proc.stdin.write(json.dumps(message).encode() + b"\n")
     proc.stdin.flush()
@@ -362,7 +363,7 @@ def mitmdump(confdir: Path, work: Path, env: dict[str, str]) -> Iterator[Proxy]:
 
 def read_traffic(path: Path) -> dict[str, Any]:
     """The last kept response of each kind: its body as JSON (or text), with a non-200 status kept too."""
-    result: dict[str, Any] = {name: None for name in KEPT_PATHS.values()}
+    result: dict[str, Any] = dict.fromkeys(KEPT_PATHS.values())
     try:
         lines = path.read_text(encoding="utf-8", errors="replace").splitlines()
     except FileNotFoundError:

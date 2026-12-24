@@ -7,7 +7,6 @@ keyed by source ``rdns``.
 """
 
 import base64
-import binascii
 import contextlib
 import dataclasses
 import ipaddress
@@ -282,7 +281,7 @@ def parse(text: str, seen: datetime, known: Mapping[IPAddress, str] | None = Non
             continue
         try:
             packet_bytes = base64.b64decode(raw_packet, validate=True)
-        except binascii.Error, ValueError:
+        except ValueError:
             logger.warning("Skipping rDNS response for %s: invalid base64 packet", address)
             continue
         parsed_response = parse_ptr_response(packet_bytes, address)

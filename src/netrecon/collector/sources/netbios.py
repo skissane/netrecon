@@ -7,7 +7,6 @@ responses, and records NetBIOS computer names (``hostname``) and workgroups
 """
 
 import base64
-import binascii
 import dataclasses
 import ipaddress
 import json
@@ -261,7 +260,7 @@ def _parse_response_entry(entry: object) -> NetbiosResponse | None:
         return None
     try:
         packet_bytes = base64.b64decode(raw_packet, validate=True)
-    except binascii.Error, ValueError:
+    except ValueError:
         logger.warning("Skipping NetBIOS response from %s: invalid base64 packet", address)
         return None
     return parse_nbstat_response(packet_bytes, address)

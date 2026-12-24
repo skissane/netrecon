@@ -291,7 +291,8 @@ def test_run_deduplicates_caches_and_preserves_offline_timestamps(tmp_path: Path
 
     iphone_match = fingerbank.parse_response(_fixture("iphone"))
     win_match = fingerbank.parse_response(_fixture("windows"))
-    assert iphone_match is not None and win_match is not None
+    assert iphone_match is not None
+    assert win_match is not None
 
     calls: list[tuple[str, str]] = []
 
