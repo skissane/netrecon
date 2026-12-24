@@ -11,10 +11,12 @@ synthetic packets and reused by the active MLD query source.
 import dataclasses
 import ipaddress
 import struct
+from collections.abc import Iterator, Sequence
 from datetime import datetime
 
+from netrecon.collector import dns
 from netrecon.collector.ingest import Observation
-from netrecon.collector.sources import mdns, rdns, tuya
+from netrecon.collector.sources import mdns, tuya
 from netrecon.inventory.addresses import IPAddress, Scope, address_scope, is_unicast_mac
 
 # Source names recorded on observations emitted by the passive parsers.
@@ -80,16 +82,13 @@ ICMPV6_NDP_NS = 135
 ICMPV6_NDP_NA = 136
 ICMPV6_MLDV2_REPORT = 143
 _NDP_HOP_LIMIT = 255
+# Where the options start in each kind of NDP message.
+_NDP_OPTIONS_START = {ICMPV6_NDP_RS: 8, ICMPV6_NDP_RA: 16, ICMPV6_NDP_NS: 24, ICMPV6_NDP_NA: 24}
 _NDP_OPT_SLLA = 1
 _NDP_OPT_TLLA = 2
 _NDP_OPT_PREFIX_INFO = 3
 
-# DNS record types used in mDNS announcements.
-_DNS_TYPE_A = 1
-_DNS_TYPE_PTR = 12
-_DNS_TYPE_TXT = 16
-_DNS_TYPE_AAAA = 28
-_DNS_TYPE_SRV = 33
+# Clears the cache-flush bit in an mDNS record's class.
 _DNS_CLASS_MASK = 0x7FFF
 _MDNS_META_SERVICE = "_services._dns-sd._udp.local"
 
@@ -197,6 +196,33 @@ def _parse_ipv4(payload: bytes) -> tuple[ipaddress.IPv4Address, ipaddress.IPv4Ad
     return src_ip, dst_ip, proto, payload[ihl:total_len]
 
 
+def _skip_ipv6_extensions(next_header: int, body: bytes) -> tuple[int, int] | None:
+    """The upper-layer protocol and its offset in ``body``, or None if the
+    extension headers are truncated, too many or mark a fragment."""
+    pos = 0
+    for _ in range(_MAX_IPV6_EXT_HEADERS):
+        if next_header in (IPPROTO_HOPOPTS, IPPROTO_ROUTING, IPPROTO_DSTOPTS):
+            if pos + 2 > len(body):
+                return None
+            ext_len = (body[pos + 1] + 1) * 8
+        elif next_header == IPPROTO_FRAGMENT:
+            ext_len = 8
+        else:
+            return next_header, pos
+        if pos + ext_len > len(body):
+            return None
+        if next_header == IPPROTO_FRAGMENT:
+            (frag_off_flags,) = struct.unpack_from("!H", body, pos + 2)
+            # Skip fragmented packets (non-zero offset or More Fragments bit).
+            if frag_off_flags & 0xFFF9:
+                return None
+        next_header = body[pos]
+        pos += ext_len
+    if next_header in (IPPROTO_HOPOPTS, IPPROTO_ROUTING, IPPROTO_DSTOPTS, IPPROTO_FRAGMENT):
+        return None
+    return next_header, pos
+
+
 def _parse_ipv6(payload: bytes) -> _Ipv6Packet | None:
     if len(payload) < 40:
         return None
@@ -205,41 +231,15 @@ def _parse_ipv6(payload: bytes) -> _Ipv6Packet | None:
     (payload_len,) = struct.unpack_from("!H", payload, 4)
     if 40 + payload_len > len(payload):
         return None
-    next_header = payload[6]
-    hop_limit = payload[7]
-    src_ip = ipaddress.IPv6Address(payload[8:24])
-    dst_ip = ipaddress.IPv6Address(payload[24:40])
     body = payload[40 : 40 + payload_len]
-
-    pos = 0
-    for _ in range(_MAX_IPV6_EXT_HEADERS):
-        if next_header in (IPPROTO_HOPOPTS, IPPROTO_ROUTING, IPPROTO_DSTOPTS):
-            if pos + 2 > len(body):
-                return None
-            next_header = body[pos]
-            ext_len = (body[pos + 1] + 1) * 8
-            if pos + ext_len > len(body):
-                return None
-            pos += ext_len
-        elif next_header == IPPROTO_FRAGMENT:
-            if pos + 8 > len(body):
-                return None
-            next_header = body[pos]
-            (frag_off_flags,) = struct.unpack_from("!H", body, pos + 2)
-            # Skip fragmented packets (non-zero offset or More Fragments bit).
-            if frag_off_flags & 0xFFF9:
-                return None
-            pos += 8
-        else:
-            break
-    else:
-        if next_header in (IPPROTO_HOPOPTS, IPPROTO_ROUTING, IPPROTO_DSTOPTS, IPPROTO_FRAGMENT):
-            return None
-
+    upper = _skip_ipv6_extensions(payload[6], body)
+    if upper is None:
+        return None
+    next_header, pos = upper
     return _Ipv6Packet(
-        src_ip=src_ip,
-        dst_ip=dst_ip,
-        hop_limit=hop_limit,
+        src_ip=ipaddress.IPv6Address(payload[8:24]),
+        dst_ip=ipaddress.IPv6Address(payload[24:40]),
+        hop_limit=payload[7],
         next_header=next_header,
         payload=body[pos:],
     )
@@ -342,6 +342,48 @@ def _parse_dhcp_fqdn(opt_val: bytes) -> tuple[str, str | None] | None:
     return name, None
 
 
+def _dhcp_options(payload: bytes) -> Iterator[tuple[int, bytes]]:
+    """Each DHCPv4 option's code and value, up to the end option or a truncated one."""
+    pos = _DHCP_MIN_LEN
+    while pos < len(payload):
+        opt = payload[pos]
+        pos += 1
+        if opt == _DHCP_OPT_PAD:
+            continue
+        if opt == _DHCP_OPT_END or pos >= len(payload):
+            return
+        opt_len = payload[pos]
+        pos += 1
+        if pos + opt_len > len(payload):
+            return
+        yield opt, payload[pos : pos + opt_len]
+        pos += opt_len
+
+
+def _dhcp_facts(options: Sequence[tuple[int, bytes]]) -> tuple[tuple[str, str], ...]:
+    """What a client's DHCPv4 options say about it, as sorted ``(key, value)`` facts."""
+    facts: set[tuple[str, str]] = set()
+    for opt, value in options:
+        if opt == _DHCP_OPT_HOSTNAME:
+            hostname = _clean_text(value)
+            if hostname is not None:
+                facts.add(("hostname", hostname))
+        elif opt == _DHCP_OPT_VENDOR_CLASS:
+            vendor_class = _clean_text(value)
+            if vendor_class is not None:
+                facts.add(("vendor_class", vendor_class))
+        elif opt == _DHCP_OPT_PARAM_REQ_LIST and value:
+            facts.add(("dhcp_fingerprint", ",".join(str(code) for code in value)))
+        elif opt == _DHCP_OPT_FQDN:
+            parsed_fqdn = _parse_dhcp_fqdn(value)
+            if parsed_fqdn is not None:
+                hostname, fqdn = parsed_fqdn
+                facts.add(("hostname", hostname))
+                if fqdn is not None:
+                    facts.add(("fqdn", fqdn))
+    return tuple(sorted(facts))
+
+
 def _parse_dhcpv4(payload: bytes, seen: datetime) -> ParseResult:
     if len(payload) < _DHCP_MIN_LEN:
         return ParseResult()
@@ -355,45 +397,7 @@ def _parse_dhcpv4(payload: bytes, seen: datetime) -> ParseResult:
         return ParseResult()
     ciaddr = ipaddress.IPv4Address(payload[12:16])
     yiaddr = ipaddress.IPv4Address(payload[16:20])
-
-    msg_type: int | None = None
-    facts: set[tuple[str, str]] = set()
-    pos = _DHCP_MIN_LEN
-    while pos < len(payload):
-        opt = payload[pos]
-        pos += 1
-        if opt == _DHCP_OPT_PAD:
-            continue
-        if opt == _DHCP_OPT_END:
-            break
-        if pos >= len(payload):
-            break
-        opt_len = payload[pos]
-        pos += 1
-        if pos + opt_len > len(payload):
-            break
-        opt_val = payload[pos : pos + opt_len]
-        pos += opt_len
-
-        if opt == _DHCP_OPT_MSG_TYPE and opt_len == 1:
-            msg_type = opt_val[0]
-        elif opt == _DHCP_OPT_HOSTNAME:
-            hostname = _clean_text(opt_val)
-            if hostname is not None:
-                facts.add(("hostname", hostname))
-        elif opt == _DHCP_OPT_VENDOR_CLASS:
-            vendor_class = _clean_text(opt_val)
-            if vendor_class is not None:
-                facts.add(("vendor_class", vendor_class))
-        elif opt == _DHCP_OPT_PARAM_REQ_LIST and opt_val:
-            facts.add(("dhcp_fingerprint", ",".join(str(code) for code in opt_val)))
-        elif opt == _DHCP_OPT_FQDN:
-            parsed_fqdn = _parse_dhcp_fqdn(opt_val)
-            if parsed_fqdn is not None:
-                hostname, fqdn = parsed_fqdn
-                facts.add(("hostname", hostname))
-                if fqdn is not None:
-                    facts.add(("fqdn", fqdn))
+    options = list(_dhcp_options(payload))
 
     if op == _DHCP_OP_REQUEST:
         address = ciaddr if is_usable_unicast_ip(ciaddr) else None
@@ -404,11 +408,12 @@ def _parse_dhcpv4(payload: bytes, seen: datetime) -> ParseResult:
                     source=DHCP_SOURCE,
                     seen=seen,
                     address=address,
-                    facts=tuple(sorted(facts)),
+                    facts=_dhcp_facts(options),
                 ),
             )
         )
-    if op == _DHCP_OP_REPLY and msg_type == _DHCP_MSG_ACK and is_usable_unicast_ip(yiaddr):
+    msg_types = [value[0] for opt, value in options if opt == _DHCP_OPT_MSG_TYPE and len(value) == 1]
+    if op == _DHCP_OP_REPLY and msg_types[-1:] == [_DHCP_MSG_ACK] and is_usable_unicast_ip(yiaddr):
         return ParseResult(observations=(Observation(mac=chaddr, source=DHCP_SOURCE, seen=seen, address=yiaddr),))
     return ParseResult()
 
@@ -420,99 +425,91 @@ class _NdpOptions:
     prefixes: tuple[ipaddress.IPv6Network, ...] = ()
 
 
-def _parse_ndp_options(data: bytes, offset: int) -> _NdpOptions:
-    slla: str | None = None
-    tlla: str | None = None
-    prefixes: list[ipaddress.IPv6Network] = []
+def _ndp_options(data: bytes, offset: int) -> Iterator[tuple[int, bytes]]:
+    """Each NDP option's type and bytes (header included), up to a truncated or zero-length one."""
     pos = offset
     while pos + 2 <= len(data):
-        opt_type = data[pos]
-        opt_units = data[pos + 1]
-        if opt_units == 0:
-            break
-        opt_len = opt_units * 8
-        if pos + opt_len > len(data):
-            break
-        if opt_type == _NDP_OPT_SLLA and opt_len >= 8 and slla is None:
-            candidate = _format_mac(data[pos + 2 : pos + 8])
-            if is_unicast_mac(candidate):
-                slla = candidate
-        elif opt_type == _NDP_OPT_TLLA and opt_len >= 8 and tlla is None:
-            candidate = _format_mac(data[pos + 2 : pos + 8])
-            if is_unicast_mac(candidate):
-                tlla = candidate
-        elif opt_type == _NDP_OPT_PREFIX_INFO and opt_len == 32:
-            prefix_len = data[pos + 2]
-            prefix_addr = ipaddress.IPv6Address(data[pos + 16 : pos + 32])
-            if (
-                0 < prefix_len <= 128
-                and is_usable_unicast_ip(prefix_addr)
-                and address_scope(prefix_addr) == Scope.GLOBAL
-            ):
-                prefix = ipaddress.IPv6Network((prefix_addr, prefix_len), strict=False)
-                if prefix not in prefixes:
-                    prefixes.append(prefix)
+        opt_len = data[pos + 1] * 8
+        if opt_len == 0 or pos + opt_len > len(data):
+            return
+        yield data[pos], data[pos : pos + opt_len]
         pos += opt_len
-    return _NdpOptions(slla=slla, tlla=tlla, prefixes=tuple(prefixes))
+
+
+def _parse_prefix_info(option: bytes) -> ipaddress.IPv6Network | None:
+    """The prefix in an NDP Prefix Information option, if it's a global one."""
+    prefix_len = option[2]
+    address = ipaddress.IPv6Address(option[16:32])
+    if not 0 < prefix_len <= 128 or not is_usable_unicast_ip(address) or address_scope(address) != Scope.GLOBAL:
+        return None
+    return ipaddress.IPv6Network((address, prefix_len), strict=False)
+
+
+def _parse_ndp_options(data: bytes, offset: int) -> _NdpOptions:
+    # The first valid address for each of the two link-layer address options.
+    macs: dict[int, str] = {}
+    prefixes: list[ipaddress.IPv6Network] = []
+    for opt_type, option in _ndp_options(data, offset):
+        if opt_type in (_NDP_OPT_SLLA, _NDP_OPT_TLLA):
+            mac = _format_mac(option[2:8])
+            if is_unicast_mac(mac):
+                macs.setdefault(opt_type, mac)
+        elif opt_type == _NDP_OPT_PREFIX_INFO and len(option) == 32:
+            prefix = _parse_prefix_info(option)
+            if prefix is not None and prefix not in prefixes:
+                prefixes.append(prefix)
+    return _NdpOptions(slla=macs.get(_NDP_OPT_SLLA), tlla=macs.get(_NDP_OPT_TLLA), prefixes=tuple(prefixes))
 
 
 def _parse_ndp(eth_src_mac: str, packet: _Ipv6Packet, seen: datetime) -> ParseResult:
-    if packet.hop_limit != _NDP_HOP_LIMIT:
-        return ParseResult()
     icmp = packet.payload
-    if len(icmp) < 8:
+    if packet.hop_limit != _NDP_HOP_LIMIT or len(icmp) < 8 or icmp[1] != 0:
         return ParseResult()
-    icmp_type, icmp_code = icmp[0], icmp[1]
-    if icmp_code != 0:
+    icmp_type = icmp[0]
+    options_start = _NDP_OPTIONS_START.get(icmp_type)
+    if options_start is None or len(icmp) < options_start:
         return ParseResult()
+    options = _parse_ndp_options(icmp, options_start)
 
-    if icmp_type == ICMPV6_NDP_RS:
-        options = _parse_ndp_options(icmp, 8)
-        mac = options.slla or eth_src_mac
-        address = packet.src_ip if is_usable_unicast_ip(packet.src_ip) else None
-        return ParseResult(observations=(Observation(mac=mac, source=NDP_SOURCE, seen=seen, address=address),))
-
-    if icmp_type == ICMPV6_NDP_RA:
-        if len(icmp) < 16:
-            return ParseResult()
-        options = _parse_ndp_options(icmp, 16)
+    if icmp_type in (ICMPV6_NDP_RS, ICMPV6_NDP_RA):
         mac = options.slla or eth_src_mac
         address = packet.src_ip if is_usable_unicast_ip(packet.src_ip) else None
         return ParseResult(
             observations=(Observation(mac=mac, source=NDP_SOURCE, seen=seen, address=address),),
-            ra_prefixes=options.prefixes,
+            ra_prefixes=options.prefixes if icmp_type == ICMPV6_NDP_RA else (),
         )
 
-    if icmp_type == ICMPV6_NDP_NS:
-        if len(icmp) < 24:
-            return ParseResult()
-        target = ipaddress.IPv6Address(icmp[8:24])
-        if packet.src_ip.is_unspecified:
-            # Duplicate Address Detection (RFC 4862): target is the sender's tentative address.
-            if is_usable_unicast_ip(target):
-                return ParseResult(
-                    observations=(Observation(mac=eth_src_mac, source=NDP_SOURCE, seen=seen, address=target),)
-                )
-            return ParseResult()
-        options = _parse_ndp_options(icmp, 24)
-        mac = options.slla or eth_src_mac
-        if is_usable_unicast_ip(packet.src_ip):
-            return ParseResult(
-                observations=(Observation(mac=mac, source=NDP_SOURCE, seen=seen, address=packet.src_ip),)
-            )
-        return ParseResult()
-
+    target = ipaddress.IPv6Address(icmp[8:24])
     if icmp_type == ICMPV6_NDP_NA:
-        if len(icmp) < 24:
-            return ParseResult()
-        target = ipaddress.IPv6Address(icmp[8:24])
-        if not is_usable_unicast_ip(target):
-            return ParseResult()
-        options = _parse_ndp_options(icmp, 24)
-        mac = options.tlla or eth_src_mac
-        return ParseResult(observations=(Observation(mac=mac, source=NDP_SOURCE, seen=seen, address=target),))
+        mac, address = options.tlla or eth_src_mac, target
+    elif packet.src_ip.is_unspecified:
+        # Duplicate Address Detection (RFC 4862): target is the sender's tentative address.
+        mac, address = eth_src_mac, target
+    else:
+        mac, address = options.slla or eth_src_mac, packet.src_ip
+    if not is_usable_unicast_ip(address):
+        return ParseResult()
+    return ParseResult(observations=(Observation(mac=mac, source=NDP_SOURCE, seen=seen, address=address),))
 
-    return ParseResult()
+
+def _mldv2_groups(icmp: bytes) -> tuple[ipaddress.IPv6Address, ...]:
+    """The distinct multicast groups in an MLDv2 report, up to a truncated record."""
+    (num_records,) = struct.unpack_from("!H", icmp, 6)
+    pos = 8
+    groups: list[ipaddress.IPv6Address] = []
+    for _ in range(num_records):
+        if pos + 20 > len(icmp):
+            break
+        aux_data_len = icmp[pos + 1]
+        (num_sources,) = struct.unpack_from("!H", icmp, pos + 2)
+        rec_size = 20 + num_sources * 16 + aux_data_len * 4
+        if pos + rec_size > len(icmp):
+            break
+        group = ipaddress.IPv6Address(icmp[pos + 4 : pos + 20])
+        if group.is_multicast and group not in groups:
+            groups.append(group)
+        pos += rec_size
+    return tuple(groups)
 
 
 def _parse_mld_icmpv6(eth_src_mac: str, packet: _Ipv6Packet) -> MldReport | None:
@@ -531,22 +528,7 @@ def _parse_mld_icmpv6(eth_src_mac: str, packet: _Ipv6Packet) -> MldReport | None
         return MldReport(src_mac=eth_src_mac, src_ip=packet.src_ip, version=1, multicast_addresses=groups)
 
     if icmp_type == ICMPV6_MLDV2_REPORT:
-        (num_records,) = struct.unpack_from("!H", icmp, 6)
-        pos = 8
-        mcasts: list[ipaddress.IPv6Address] = []
-        for _ in range(num_records):
-            if pos + 20 > len(icmp):
-                break
-            aux_data_len = icmp[pos + 1]
-            (num_sources,) = struct.unpack_from("!H", icmp, pos + 2)
-            rec_size = 20 + num_sources * 16 + aux_data_len * 4
-            if pos + rec_size > len(icmp):
-                break
-            group = ipaddress.IPv6Address(icmp[pos + 4 : pos + 20])
-            if group.is_multicast and group not in mcasts:
-                mcasts.append(group)
-            pos += rec_size
-        return MldReport(src_mac=eth_src_mac, src_ip=packet.src_ip, version=2, multicast_addresses=tuple(mcasts))
+        return MldReport(src_mac=eth_src_mac, src_ip=packet.src_ip, version=2, multicast_addresses=_mldv2_groups(icmp))
 
     return None
 
@@ -596,123 +578,101 @@ def _parse_txt_rdata(data: bytes) -> tuple[tuple[str, str], ...]:
     return mdns.decode_txt(properties)
 
 
-def _parse_mdns_records(payload: bytes) -> list[mdns.MdnsRecord]:
-    if len(payload) < 12:
-        return []
-    _query_id, flags, qdcount, ancount, nscount, arcount = struct.unpack_from("!HHHHHH", payload, 0)
-    if not (flags & rdns.FLAG_RESPONSE) or (flags & rdns.FLAG_RCODE_MASK) != 0:
-        return []
-    if ancount + arcount == 0:
-        return []
+def _fold_name(name: str) -> str:
+    return name.rstrip(".").casefold()
 
-    offset = 12
-    for _ in range(qdcount):
-        decoded = rdns.decode_dns_name(payload, offset)
-        if decoded is None:
-            return []
-        _qname, next_offset = decoded
-        if next_offset + 4 > len(payload):
-            return []
-        offset = next_offset + 4
 
-    addresses_by_host: dict[str, list[IPAddress]] = {}
-    host_display: dict[str, str] = {}
-    service_by_instance: dict[str, str] = {}
-    instance_display: dict[str, str] = {}
-    target_by_instance: dict[str, str] = {}
-    txt_by_instance: dict[str, list[tuple[str, str]]] = {}
+class _MdnsPacket:
+    """The hosts and service instances in one mDNS packet's records, keyed by case-folded name."""
 
-    total_rrs = ancount + nscount + arcount
-    for index in range(total_rrs):
-        decoded_rr = rdns.decode_dns_name(payload, offset)
-        if decoded_rr is None:
-            return []
-        rr_name, next_offset = decoded_rr
-        if next_offset + 10 > len(payload):
-            return []
-        rr_type, rr_class_raw, ttl, rdlength = struct.unpack_from("!HHIH", payload, next_offset)
-        rdata_start = next_offset + 10
-        rdata_end = rdata_start + rdlength
-        if rdata_end > len(payload):
-            return []
-        offset = rdata_end
+    def __init__(self, payload: bytes) -> None:
+        self._payload = payload
+        self._host_names: dict[str, str] = {}
+        self._addresses: dict[str, list[IPAddress]] = {}
+        self._instance_names: dict[str, str] = {}
+        self._services: dict[str, str] = {}
+        self._targets: dict[str, str] = {}
+        self._txt: dict[str, list[tuple[str, str]]] = {}
 
-        # Skip authority section RRs, non-IN classes, and TTL=0 goodbye records.
-        if ancount <= index < ancount + nscount:
-            continue
-        if (rr_class_raw & _DNS_CLASS_MASK) != rdns.DNS_CLASS_IN or ttl == 0:
-            continue
-
-        folded_owner = rr_name.rstrip(".").casefold()
-        if not folded_owner:
-            continue
-
-        if rr_type == _DNS_TYPE_A and rdlength == 4:
-            ip4 = ipaddress.IPv4Address(payload[rdata_start:rdata_end])
-            if is_usable_unicast_ip(ip4):
-                host_display.setdefault(folded_owner, rr_name)
-                addrs = addresses_by_host.setdefault(folded_owner, [])
-                if ip4 not in addrs:
-                    addrs.append(ip4)
-        elif rr_type == _DNS_TYPE_AAAA and rdlength == 16:
-            ip6 = ipaddress.IPv6Address(payload[rdata_start:rdata_end])
-            if is_usable_unicast_ip(ip6):
-                host_display.setdefault(folded_owner, rr_name)
-                addrs = addresses_by_host.setdefault(folded_owner, [])
-                if ip6 not in addrs:
-                    addrs.append(ip6)
-        elif rr_type == _DNS_TYPE_PTR:
-            if folded_owner == _MDNS_META_SERVICE:
-                continue
-            decoded_ptr = rdns.decode_dns_name(payload, rdata_start)
-            if decoded_ptr is None or decoded_ptr[1] > rdata_end:
-                continue
-            instance = decoded_ptr[0]
-            folded_instance = instance.rstrip(".").casefold()
+    def add(self, record: dns.Record) -> None:
+        owner = _fold_name(record.name)
+        # A TTL of 0 is a goodbye.
+        if not owner or (record.raw_class & _DNS_CLASS_MASK) != dns.CLASS_IN or record.ttl == 0:
+            return
+        rdata = self._payload[record.start : record.end]
+        if record.type == dns.TYPE_A and len(rdata) == 4:
+            self._add_address(owner, record.name, ipaddress.IPv4Address(rdata))
+        elif record.type == dns.TYPE_AAAA and len(rdata) == 16:
+            self._add_address(owner, record.name, ipaddress.IPv6Address(rdata))
+        elif record.type == dns.TYPE_PTR and owner != _MDNS_META_SERVICE:
+            instance = self._name_in(record, 0)
+            folded_instance = _fold_name(instance)
             if folded_instance:
-                instance_display.setdefault(folded_instance, instance)
-                service_by_instance.setdefault(folded_instance, rr_name)
-        elif rr_type == _DNS_TYPE_SRV and rdlength >= 6:
-            decoded_srv = rdns.decode_dns_name(payload, rdata_start + 6)
-            if decoded_srv is None or decoded_srv[1] > rdata_end:
-                continue
-            target = decoded_srv[0]
+                self._instance_names.setdefault(folded_instance, instance)
+                self._services.setdefault(folded_instance, record.name)
+        elif record.type == dns.TYPE_SRV and len(rdata) >= 6:
+            target = self._name_in(record, 6)
             if target:
-                instance_display.setdefault(folded_owner, rr_name)
-                target_by_instance[folded_owner] = target
-        elif rr_type == _DNS_TYPE_TXT:
-            parsed_txt = _parse_txt_rdata(payload[rdata_start:rdata_end])
-            if parsed_txt:
-                instance_display.setdefault(folded_owner, rr_name)
-                txt_by_instance.setdefault(folded_owner, []).extend(parsed_txt)
+                self._instance_names.setdefault(owner, record.name)
+                self._targets[owner] = target
+        elif record.type == dns.TYPE_TXT:
+            txt = _parse_txt_rdata(rdata)
+            if txt:
+                self._instance_names.setdefault(owner, record.name)
+                self._txt.setdefault(owner, []).extend(txt)
 
-    records: list[mdns.MdnsRecord] = []
-    covered_hosts: set[str] = set()
-    for folded_instance, instance in instance_display.items():
-        service_type = service_by_instance.get(folded_instance) or _infer_service_type(instance)
-        hostname = target_by_instance.get(folded_instance, "")
-        folded_host = hostname.rstrip(".").casefold()
-        host_addrs: tuple[IPAddress, ...] = ()
-        if folded_host and folded_host in addresses_by_host:
-            host_addrs = tuple(addresses_by_host[folded_host])
+    def _add_address(self, owner: str, name: str, address: IPAddress) -> None:
+        if not is_usable_unicast_ip(address):
+            return
+        self._host_names.setdefault(owner, name)
+        addresses = self._addresses.setdefault(owner, [])
+        if address not in addresses:
+            addresses.append(address)
+
+    def _name_in(self, record: dns.Record, offset: int) -> str:
+        """The name ``offset`` bytes into the record's data, or "" if it's malformed."""
+        decoded = dns.decode_name(self._payload, record.start + offset)
+        return decoded[0] if decoded is not None and decoded[1] <= record.end else ""
+
+    def records(self) -> list[mdns.MdnsRecord]:
+        """A record for each service instance, then one for each host without any."""
+        records: list[mdns.MdnsRecord] = []
+        covered_hosts: set[str] = set()
+        for folded_instance, instance in self._instance_names.items():
+            service_type = self._services.get(folded_instance) or _infer_service_type(instance)
+            hostname = self._targets.get(folded_instance, "")
+            folded_host = _fold_name(hostname)
             covered_hosts.add(folded_host)
-        txt = tuple(txt_by_instance.get(folded_instance, ()))
-        if service_type or hostname or txt:
-            records.append(
-                mdns.MdnsRecord(
-                    service_type=service_type,
-                    instance=instance,
-                    hostname=hostname,
-                    addresses=host_addrs,
-                    txt=txt,
+            txt = tuple(self._txt.get(folded_instance, ()))
+            if service_type or hostname or txt:
+                records.append(
+                    mdns.MdnsRecord(
+                        service_type=service_type,
+                        instance=instance,
+                        hostname=hostname,
+                        addresses=tuple(self._addresses.get(folded_host, ())),
+                        txt=txt,
+                    )
                 )
-            )
+        for folded_host, addresses in self._addresses.items():
+            if folded_host not in covered_hosts:
+                records.append(mdns.MdnsRecord(hostname=self._host_names[folded_host], addresses=tuple(addresses)))
+        return records
 
-    for folded_host, addrs in addresses_by_host.items():
-        if folded_host not in covered_hosts:
-            records.append(mdns.MdnsRecord(hostname=host_display[folded_host], addresses=tuple(addrs)))
 
-    return records
+def _parse_mdns_records(payload: bytes) -> list[mdns.MdnsRecord]:
+    try:
+        response = dns.read_response(payload)
+        if response is None:
+            return []
+        answers, authority = response.answer_count, response.authority_count
+        records = list(response.records(answers + authority + response.additional_count))
+    except dns.MalformedMessage:
+        return []
+    packet = _MdnsPacket(payload)
+    for record in records[:answers] + records[answers + authority :]:
+        packet.add(record)
+    return packet.records()
 
 
 def _parse_mdns(eth_src_mac: str, ip_src: IPAddress, payload: bytes, seen: datetime) -> ParseResult:
@@ -783,61 +743,59 @@ def _parse_tuya(
     )
 
 
+def _parse_ipv4_frame(eth: _EthernetFrame, seen: datetime) -> ParseResult:
+    ipv4 = _parse_ipv4(eth.payload)
+    if ipv4 is None:
+        return ParseResult()
+    src_ip, dst_ip, proto, l4 = ipv4
+    udp = _parse_udp(l4) if proto == IPPROTO_UDP else None
+    if udp is None:
+        return ParseResult()
+    src_port, dst_port, udp_payload = udp
+    if (src_port, dst_port) in ((DHCP_CLIENT_PORT, DHCP_SERVER_PORT), (DHCP_SERVER_PORT, DHCP_CLIENT_PORT)):
+        return _parse_dhcpv4(udp_payload, seen)
+    if dst_port == MDNS_PORT and dst_ip == MDNS_IPV4:
+        return _parse_mdns(eth.src_mac, src_ip, udp_payload, seen)
+    if dst_port in tuya.BROADCAST_PORTS:
+        return _parse_tuya(eth.src_mac, src_ip, dst_port, udp_payload, seen)
+    return ParseResult()
+
+
+def _parse_icmpv6(eth_src_mac: str, packet: _Ipv6Packet, seen: datetime) -> ParseResult:
+    if packet.payload and packet.payload[0] in _NDP_OPTIONS_START:
+        return _parse_ndp(eth_src_mac, packet, seen)
+    report = _parse_mld_icmpv6(eth_src_mac, packet)
+    if report is None:
+        return ParseResult()
+    address = report.src_ip if is_usable_unicast_ip(report.src_ip) else None
+    return ParseResult(observations=(Observation(mac=report.src_mac, source=MLD_SOURCE, seen=seen, address=address),))
+
+
+def _parse_ipv6_frame(eth: _EthernetFrame, seen: datetime) -> ParseResult:
+    ipv6 = _parse_ipv6(eth.payload)
+    if ipv6 is None:
+        return ParseResult()
+    if ipv6.next_header == IPPROTO_ICMPV6:
+        return _parse_icmpv6(eth.src_mac, ipv6, seen)
+    udp = _parse_udp(ipv6.payload) if ipv6.next_header == IPPROTO_UDP else None
+    if udp is None:
+        return ParseResult()
+    _src_port, dst_port, udp_payload = udp
+    if dst_port == MDNS_PORT and ipv6.dst_ip == MDNS_IPV6:
+        return _parse_mdns(eth.src_mac, ipv6.src_ip, udp_payload, seen)
+    return ParseResult()
+
+
 def parse_frame(frame: bytes, seen: datetime) -> ParseResult:
     """Parse one raw Ethernet frame into passive discovery observations and any
     IPv6 Router Advertisement prefixes."""
     eth = _parse_ethernet(frame)
     if eth is None:
         return ParseResult()
-
     if eth.ethertype == ETH_P_ARP:
         return _parse_arp(eth.payload, seen)
-
     if eth.ethertype == ETH_P_IP:
-        ipv4 = _parse_ipv4(eth.payload)
-        if ipv4 is None:
-            return ParseResult()
-        src_ip, dst_ip, proto, l4 = ipv4
-        if proto != IPPROTO_UDP:
-            return ParseResult()
-        udp = _parse_udp(l4)
-        if udp is None:
-            return ParseResult()
-        src_port, dst_port, udp_payload = udp
-        if (src_port, dst_port) in ((DHCP_CLIENT_PORT, DHCP_SERVER_PORT), (DHCP_SERVER_PORT, DHCP_CLIENT_PORT)):
-            return _parse_dhcpv4(udp_payload, seen)
-        if dst_port == MDNS_PORT and dst_ip == MDNS_IPV4:
-            return _parse_mdns(eth.src_mac, src_ip, udp_payload, seen)
-        if dst_port in tuya.BROADCAST_PORTS:
-            return _parse_tuya(eth.src_mac, src_ip, dst_port, udp_payload, seen)
-        return ParseResult()
-
+        return _parse_ipv4_frame(eth, seen)
     if eth.ethertype == ETH_P_IPV6:
-        ipv6 = _parse_ipv6(eth.payload)
-        if ipv6 is None:
-            return ParseResult()
-        if ipv6.next_header == IPPROTO_ICMPV6:
-            if not ipv6.payload:
-                return ParseResult()
-            icmp_type = ipv6.payload[0]
-            if icmp_type in (ICMPV6_NDP_RS, ICMPV6_NDP_RA, ICMPV6_NDP_NS, ICMPV6_NDP_NA):
-                return _parse_ndp(eth.src_mac, ipv6, seen)
-            if icmp_type in (ICMPV6_MLDV1_REPORT, ICMPV6_MLDV2_REPORT):
-                report = _parse_mld_icmpv6(eth.src_mac, ipv6)
-                if report is None:
-                    return ParseResult()
-                address = report.src_ip if is_usable_unicast_ip(report.src_ip) else None
-                return ParseResult(
-                    observations=(Observation(mac=report.src_mac, source=MLD_SOURCE, seen=seen, address=address),)
-                )
-            return ParseResult()
-        if ipv6.next_header == IPPROTO_UDP:
-            udp = _parse_udp(ipv6.payload)
-            if udp is None:
-                return ParseResult()
-            _src_port, dst_port, udp_payload = udp
-            if dst_port == MDNS_PORT and ipv6.dst_ip == MDNS_IPV6:
-                return _parse_mdns(eth.src_mac, ipv6.src_ip, udp_payload, seen)
-        return ParseResult()
-
+        return _parse_ipv6_frame(eth, seen)
     return ParseResult()

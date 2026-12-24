@@ -5,8 +5,8 @@ from datetime import UTC, datetime
 
 import pytest
 
-from netrecon.collector import packets
-from netrecon.collector.sources import mdns, rdns, tuya
+from netrecon.collector import dns, packets
+from netrecon.collector.sources import mdns, tuya
 from tests.collector.sources.test_tuya import build_6667_broadcast, build_6699_frame
 
 T0 = datetime(2026, 12, 6, 12, 0, 0, tzinfo=UTC)
@@ -436,9 +436,9 @@ def test_mldv1_and_mldv2_behind_hop_by_hop_header() -> None:
 
 
 def test_mdns_service_announcement_matches_record_facts() -> None:
-    svc_name = rdns.encode_dns_name("_googlecast._tcp.local")
-    inst_name = rdns.encode_dns_name("Living Room._googlecast._tcp.local")
-    host_name = rdns.encode_dns_name("speaker.local")
+    svc_name = dns.encode_name("_googlecast._tcp.local")
+    inst_name = dns.encode_name("Living Room._googlecast._tcp.local")
+    host_name = dns.encode_name("speaker.local")
 
     # Use cache-flush bit (0x8001) on SRV, TXT, A, AAAA.
     ptr_rr = _dns_rr(svc_name, 12, 1, 120, inst_name)
@@ -446,7 +446,7 @@ def test_mdns_service_announcement_matches_record_facts() -> None:
     txt_rr = _dns_rr(inst_name, 16, 0x8001, 120, _dns_txt([b"fn=Living Room", b"md=Nest Audio", b"flagonly"]))
     a_rr = _dns_rr(host_name, 1, 0x8001, 120, ipaddress.IPv4Address("192.0.2.25").packed)
     aaaa_rr = _dns_rr(host_name, 28, 0x8001, 120, ipaddress.IPv6Address("2001:db8:0:1::25").packed)
-    goodbye_rr = _dns_rr(rdns.encode_dns_name("gone.local"), 1, 0x8001, 0, ipaddress.IPv4Address("192.0.2.99").packed)
+    goodbye_rr = _dns_rr(dns.encode_name("gone.local"), 1, 0x8001, 0, ipaddress.IPv4Address("192.0.2.99").packed)
 
     dns_msg = struct.pack("!HHHHHH", 0, 0x8400, 0, 4, 0, 2) + ptr_rr + srv_rr + txt_rr + a_rr + aaaa_rr + goodbye_rr
     frame = build_eth(
@@ -474,7 +474,7 @@ def test_mdns_service_announcement_matches_record_facts() -> None:
 
 
 def test_mdns_ipv6_host_only_and_sleep_proxy_guard() -> None:
-    host_name = rdns.encode_dns_name("phone.local")
+    host_name = dns.encode_name("phone.local")
     aaaa_rr = _dns_rr(host_name, 28, 0x8001, 120, ipaddress.IPv6Address("2001:db8:0:1::30").packed)
     dns_msg = struct.pack("!HHHHHH", 0, 0x8400, 0, 1, 0, 0) + aaaa_rr
 
@@ -510,8 +510,8 @@ def test_mdns_ipv6_host_only_and_sleep_proxy_guard() -> None:
 
 
 def test_mdns_sleep_proxy_srv_and_txt_without_addresses_are_ignored() -> None:
-    instance = rdns.encode_dns_name("Laptop._smb._tcp.local")
-    srv_rr = _dns_rr(instance, 33, 0x8001, 120, struct.pack("!HHH", 0, 0, 445) + rdns.encode_dns_name("laptop.local"))
+    instance = dns.encode_name("Laptop._smb._tcp.local")
+    srv_rr = _dns_rr(instance, 33, 0x8001, 120, struct.pack("!HHH", 0, 0, 445) + dns.encode_name("laptop.local"))
     txt_rr = _dns_rr(instance, 16, 0x8001, 4500, _dns_txt([b"model=MacBookPro"]))
     dns_msg = struct.pack("!HHHHHH", 0, 0x8400, 0, 2, 0, 0) + srv_rr + txt_rr
     proxied = build_eth(
@@ -526,9 +526,7 @@ def test_mdns_sleep_proxy_srv_and_txt_without_addresses_are_ignored() -> None:
 
 def test_mdns_ignores_queries_and_cyclic_pointers() -> None:
     # Query packet (QR=0).
-    q_msg = (
-        struct.pack("!HHHHHH", 0, 0x0000, 1, 0, 0, 0) + rdns.encode_dns_name("phone.local") + struct.pack("!HH", 1, 1)
-    )
+    q_msg = struct.pack("!HHHHHH", 0, 0x0000, 1, 0, 0, 0) + dns.encode_name("phone.local") + struct.pack("!HH", 1, 1)
     q_frame = build_eth(
         MAC_A,
         MAC_MCAST,

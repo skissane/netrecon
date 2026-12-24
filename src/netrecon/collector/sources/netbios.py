@@ -18,9 +18,8 @@ import struct
 import time
 from collections.abc import Mapping, Sequence
 from datetime import datetime
-from typing import Any
 
-from netrecon.collector import correlate, lan, probing
+from netrecon.collector import correlate, dns, lan, probing
 from netrecon.collector.ingest import Observation
 from netrecon.collector.sources import neigh
 from netrecon.inventory.addresses import IPAddress
@@ -33,9 +32,7 @@ NETBIOS_NS_PORT = 137
 NBSTAT_TYPE = 0x0021
 NBSTAT_CLASS = 0x0001
 
-# RFC 1002 header and name-entry flag masks.
-FLAG_RESPONSE = 0x8000
-FLAG_RCODE_MASK = 0x000F
+# RFC 1002 name-entry flag masks.
 NAME_FLAG_GROUP = 0x8000
 NAME_FLAG_DEREGISTER = 0x1000
 NAME_FLAG_CONFLICT = 0x0800
@@ -99,80 +96,67 @@ def build_nbstat_query(trn_id: int) -> bytes:
     return header + question_name + question_tail
 
 
-def _skip_dns_name(packet: bytes, offset: int) -> int | None:
-    """Advance past an RFC 1002/1035 domain name (including compression pointers)."""
+def _skip_name(packet: bytes, offset: int) -> tuple[str, int] | None:
+    """Advance past an RFC 1002/1035 name without decoding it: a node status
+    response may point its record's name at itself."""
     length = len(packet)
     while offset < length:
         label_len = packet[offset]
         if label_len == 0:
-            return offset + 1
+            return "", offset + 1
         label_type = label_len & 0xC0
         if label_type == 0xC0:
-            if offset + 2 > length:
-                return None
-            return offset + 2
+            return ("", offset + 2) if offset + 2 <= length else None
         if label_type != 0:
             return None
         offset += 1 + label_len
-        if offset > length:
-            return None
     return None
+
+
+def _parse_name_table(data: bytes) -> tuple[NetbiosName, ...] | None:
+    """The names in an NBSTAT record's data, or None if it's truncated.
+
+    The statistics after the name table (UNIT_ID and counters) are ignored:
+    UNIT_ID can name another adapter than the one queried.
+    """
+    if not data or 1 + data[0] * 18 > len(data):
+        return None
+    names: list[NetbiosName] = []
+    for raw_name, suffix, flags in struct.iter_unpack("!15sBH", data[1 : 1 + data[0] * 18]):
+        names.append(
+            NetbiosName(
+                name=raw_name.decode("cp1252", errors="replace").rstrip(" \x00"),
+                suffix=suffix,
+                is_group=bool(flags & NAME_FLAG_GROUP),
+                flags=flags,
+            )
+        )
+    return tuple(names)
 
 
 def parse_nbstat_response(packet: bytes, address: ipaddress.IPv4Address) -> NetbiosResponse | None:
     """Parse an RFC 1002 NBSTAT response packet into a ``NetbiosResponse``."""
-    if len(packet) < 12:
+    try:
+        response = dns.read_response(packet, read_name=_skip_name)
+        if response is None:
+            return None
+        for record in response.records(response.answer_count):
+            if record.type == NBSTAT_TYPE and record.raw_class == NBSTAT_CLASS:
+                names = _parse_name_table(packet[record.start : record.end])
+                if names is None:
+                    return None
+                return NetbiosResponse(address=address, trn_id=response.query_id, names=names)
+    except dns.MalformedMessage:
         return None
-    trn_id, flags, qdcount, ancount, _nscount, _arcount = struct.unpack_from("!HHHHHH", packet, 0)
-    if not (flags & FLAG_RESPONSE) or (flags & FLAG_RCODE_MASK) != 0 or ancount < 1:
-        return None
-
-    offset = 12
-    for _ in range(qdcount):
-        next_offset = _skip_dns_name(packet, offset)
-        if next_offset is None or next_offset + 4 > len(packet):
-            return None
-        offset = next_offset + 4
-
-    for _ in range(ancount):
-        next_offset = _skip_dns_name(packet, offset)
-        if next_offset is None or next_offset + 10 > len(packet):
-            return None
-        rr_type, rr_class, _ttl, rdlength = struct.unpack_from("!HHIH", packet, next_offset)
-        rdata_start = next_offset + 10
-        rdata_end = rdata_start + rdlength
-        if rdata_end > len(packet):
-            return None
-        if rr_type == NBSTAT_TYPE and rr_class == NBSTAT_CLASS:
-            if rdlength < 1:
-                return None
-            num_names = packet[rdata_start]
-            table_end = rdata_start + 1 + num_names * 18
-            if table_end > rdata_end:
-                return None
-
-            names: list[NetbiosName] = []
-            for index in range(num_names):
-                entry_offset = rdata_start + 1 + index * 18
-                raw_name = packet[entry_offset : entry_offset + 15]
-                suffix = packet[entry_offset + 15]
-                (name_flags,) = struct.unpack_from("!H", packet, entry_offset + 16)
-                decoded = raw_name.decode("cp1252", errors="replace").rstrip(" \x00")
-                names.append(
-                    NetbiosName(
-                        name=decoded,
-                        suffix=suffix,
-                        is_group=bool(name_flags & NAME_FLAG_GROUP),
-                        flags=name_flags,
-                    )
-                )
-
-            # The statistics after the name table (UNIT_ID and counters) are
-            # ignored: UNIT_ID can name another adapter than the one queried.
-            return NetbiosResponse(address=address, trn_id=trn_id, names=tuple(names))
-        offset = rdata_end
-
     return None
+
+
+def _unique_names(names: Sequence[str]) -> list[str]:
+    """``names`` without those that repeat an earlier one in another case."""
+    unique: dict[str, str] = {}
+    for name in names:
+        unique.setdefault(name.casefold(), name)
+    return list(unique.values())
 
 
 def response_facts(response: NetbiosResponse) -> tuple[tuple[str, str], ...]:
@@ -194,21 +178,8 @@ def response_facts(response: NetbiosResponse) -> tuple[tuple[str, str], ...]:
         elif entry.suffix == SUFFIX_BROWSER_ELECTIONS:
             workgroups_fallback.append(entry.name)
 
-    facts: list[tuple[str, str]] = []
-    seen_hostnames: set[str] = set()
-    for name in hostnames:
-        folded = name.casefold()
-        if folded not in seen_hostnames:
-            seen_hostnames.add(folded)
-            facts.append(("hostname", name))
-
-    seen_workgroups: set[str] = set()
-    for name in workgroups_primary or workgroups_fallback:
-        folded = name.casefold()
-        if folded not in seen_workgroups:
-            seen_workgroups.add(folded)
-            facts.append(("workgroup", name))
-
+    facts = [("hostname", name) for name in _unique_names(hostnames)]
+    facts += [("workgroup", name) for name in _unique_names(workgroups_primary or workgroups_fallback)]
     return tuple(sorted(facts))
 
 
@@ -296,6 +267,33 @@ def parse(
     return result
 
 
+def _send_queries(
+    sock: socket.socket, targets: Sequence[ipaddress.IPv4Address], deadline: float
+) -> dict[ipaddress.IPv4Address, int]:
+    """Send an NBSTAT query to each target, returning the transaction ID of each one sent."""
+    # Blocking sends, bounded by the deadline, so a full send buffer
+    # delays queries rather than dropping them.
+    base_trn_id = secrets.randbits(16)
+    pending: dict[ipaddress.IPv4Address, int] = {}
+    for index, target in enumerate(targets):
+        remaining = deadline - time.monotonic()
+        if remaining <= 0:
+            break
+        trn_id = (base_trn_id + index) & 0xFFFF
+        sock.settimeout(remaining)
+        try:
+            sock.sendto(build_nbstat_query(trn_id), (str(target), NETBIOS_NS_PORT))
+        except TimeoutError:
+            break
+        except OSError as error:
+            logger.debug("NetBIOS sendto %s failed: %s", target, error)
+            continue
+        pending[target] = trn_id
+    if len(pending) < len(targets):
+        logger.warning("NetBIOS: %d of %d queries not sent", len(targets) - len(pending), len(targets))
+    return pending
+
+
 def _exchange(
     sock: socket.socket,
     targets: Sequence[ipaddress.IPv4Address],
@@ -304,61 +302,30 @@ def _exchange(
     """Send NBSTAT queries to ``targets`` over ``sock`` and collect matching
     ``(sender_ip, packet_bytes)`` replies until ``deadline``."""
     responses: list[tuple[ipaddress.IPv4Address, bytes]] = []
+    pending = _send_queries(sock, targets, deadline)
+    if not pending:
+        return responses
     with selectors.DefaultSelector() as selector:
-        # Blocking sends, bounded by the deadline, so a full send buffer
-        # delays queries rather than dropping them.
-        base_trn_id = secrets.randbits(16)
-        pending: dict[ipaddress.IPv4Address, int] = {}
-        for index, target in enumerate(targets):
-            remaining = deadline - time.monotonic()
-            if remaining <= 0:
-                break
-            trn_id = (base_trn_id + index) & 0xFFFF
-            sock.settimeout(remaining)
-            try:
-                sock.sendto(build_nbstat_query(trn_id), (str(target), NETBIOS_NS_PORT))
-            except TimeoutError:
-                break
-            except OSError as error:
-                logger.debug("NetBIOS sendto %s failed: %s", target, error)
-                continue
-            pending[target] = trn_id
-        if len(pending) < len(targets):
-            logger.warning("NetBIOS: %d of %d queries not sent", len(targets) - len(pending), len(targets))
-
-        if not pending:
-            return responses
-
         sock.setblocking(False)
         selector.register(sock, selectors.EVENT_READ)
         while pending:
             remaining = deadline - time.monotonic()
-            if remaining <= 0:
+            if remaining <= 0 or not selector.select(timeout=remaining):
                 break
-            ready = selector.select(timeout=remaining)
-            if not ready:
+            try:
+                data, sender = sock.recvfrom(_RECV_BUFFER_BYTES)
+            except OSError:
+                continue
+            sender_ip = probing.parse_ipv4(str(sender[0]))
+            if sender_ip is None or len(data) < 2:
+                continue
+            if pending.get(sender_ip) != int.from_bytes(data[:2]):
+                continue
+            pending.pop(sender_ip)
+            responses.append((sender_ip, data))
+            if len(responses) >= MAX_RESPONSES:
+                logger.warning("NetBIOS: stopped at %d responses", MAX_RESPONSES)
                 break
-            for key, _mask in ready:
-                recv_sock: Any = key.fileobj
-                try:
-                    data, sender = recv_sock.recvfrom(_RECV_BUFFER_BYTES)
-                except OSError:
-                    continue
-                sender_ip = probing.parse_ipv4(str(sender[0]))
-                if sender_ip is None:
-                    continue
-                expected_trn_id = pending.get(sender_ip)
-                if expected_trn_id is None or len(data) < 2:
-                    continue
-                (reply_trn_id,) = struct.unpack_from("!H", data, 0)
-                if reply_trn_id != expected_trn_id:
-                    continue
-                pending.pop(sender_ip)
-                responses.append((sender_ip, data))
-                if len(responses) >= MAX_RESPONSES:
-                    logger.warning("NetBIOS: stopped at %d responses", MAX_RESPONSES)
-                    return responses
-
     return responses
 
 
