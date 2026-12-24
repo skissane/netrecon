@@ -143,6 +143,50 @@ jobs:
       - name: Smoke test Docker image
         run: just docker-smoke
 
+      # Hand the tested image to the publish job, so the image pushed to GHCR is
+      # the one built and tested here, not a rebuild. This job only needs read
+      # access; pushing happens in publish, which doesn't run repo code.
+      - name: Save Docker image
+        if: github.event_name == 'push' && github.ref == 'refs/heads/master'
+        run: docker save -o netrecon-image.tar netrecon
+
+      - name: Upload Docker image
+        if: github.event_name == 'push' && github.ref == 'refs/heads/master'
+        uses: actions/upload-artifact@v7.0.2
+        with:
+          name: docker-image
+          path: netrecon-image.tar
+          retention-days: 1
+
+  # Pushes the image the build job built to GHCR, as
+  # ghcr.io/<owner>/netrecon:sha-<commit> and :latest. install.py pulls the sha-
+  # tag it records in the host's env file, never :latest. image.yml gives the
+  # sha- image a version tag when a v* tag is pushed.
+  # The if: checks needs.build.result itself, rather than relying on the implicit
+  # success(), because success() also checks transitive dependencies, and
+  # dependabot-fix (build's dependency) is always skipped on master pushes.
+  publish:
+    needs: build
+    if: ${{ !cancelled() && needs.build.result == 'success' && github.event_name == 'push' && github.ref == 'refs/heads/master' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    permissions:
+      packages: write
+    # One push at a time, with every commit's kept in the queue, as each needs
+    # its sha- image.
+    concurrency:
+      group: publish
+      cancel-in-progress: false
+      queue: max
+
+    steps:
+      - name: Push to GHCR
+        uses: sjktools/repoutils/.github/actions/ghcr-push@v0.6.8
+        with:
+          artifact: docker-image
+          archive: netrecon-image.tar
+          sha-prefix: sha-
+
   # Dependents check this job's outputs themselves, as its ancestor
   # dependabot-fix is skipped on most runs.
   coverage:
