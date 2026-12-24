@@ -64,7 +64,7 @@ jobs:
       # does; these checks only fail early with a clearer message.
       - name: Find the branch's pull request
         id: check-pr
-        uses: sjktools/repoutils/.github/actions/autofix-check@v0.6.7
+        uses: sjktools/repoutils/.github/actions/autofix-check@v0.6.8
         with:
           head-sha: ${{ inputs.head-sha }}
           pr-number: ${{ inputs.pr-number }}
@@ -89,7 +89,7 @@ jobs:
       # Installed before merging so `autofix merge` can re-lock uv.lock if it
       # conflicts.
       - name: Set up uv and just
-        uses: sjktools/repoutils/.github/actions/setup-uv-just@v0.6.7
+        uses: sjktools/repoutils/.github/actions/setup-uv-just@v0.6.8
         with:
           uv-version: "0.13.7"
           just-version: "1.58.0"
@@ -97,7 +97,7 @@ jobs:
       # Fails on conflicts, but for those in uv.lock and actions.lock, which it
       # resolves by re-locking.
       - name: Merge base branch
-        uses: sjktools/repoutils/.github/actions/autofix-merge@v0.6.7
+        uses: sjktools/repoutils/.github/actions/autofix-merge@v0.6.8
         with:
           base-branch: ${{ steps.check-pr.outputs.base_branch }}
 
@@ -106,7 +106,7 @@ jobs:
 
       # repoutils' action, at the commit of the repoutils that uv.lock locks.
       - name: Install gh-actions-lock
-        uses: sjktools/repoutils/.github/actions/install-gh-actions-lock@v0.6.7
+        uses: sjktools/repoutils/.github/actions/install-gh-actions-lock@v0.6.8
 
       # The job's GITHUB_TOKEN is read-only, and is all gh actions-lock needs to
       # read the actions' public repositories.
@@ -117,27 +117,5 @@ jobs:
 
       # Bundles the merge commit even if `just fix` changed nothing. With
       # nothing to bundle, it uploads nothing, and fix-push.yml stops there.
-      - name: Commit changes
-        id: commit
-        run: |
-          git add -u
-          if git diff --staged --quiet; then
-            echo "No fixes to commit"
-          else
-            git commit -m "chore: apply automated fixes"
-          fi
-          if [ "$(git rev-parse HEAD)" = "$GITHUB_SHA" ]; then
-            echo "Branch is up to date and needs no fixes"
-          else
-            git bundle create "$RUNNER_TEMP/fixes.bundle" "$GITHUB_SHA..HEAD"
-            echo "head=$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"
-          fi
-
-      - name: Upload the fixes
-        if: steps.commit.outputs.head
-        uses: actions/upload-artifact@v7.0.2
-        with:
-          name: fixes
-          path: ${{ runner.temp }}/fixes.bundle
-          retention-days: 1
-          if-no-files-found: error
+      - name: Commit and upload the fixes
+        uses: sjktools/repoutils/.github/actions/autofix-bundle@v0.6.8

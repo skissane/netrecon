@@ -99,7 +99,7 @@ jobs:
       # and looks for the fixes artifact.
       - name: Check the fix run and find its pull request
         id: resolve
-        uses: sjktools/repoutils/.github/actions/autofix-resolve@v0.6.7
+        uses: sjktools/repoutils/.github/actions/autofix-resolve@v0.6.8
         with:
           run-id: ${{ github.event.workflow_run.id || inputs.run-id }}
 
@@ -139,7 +139,7 @@ jobs:
       # the fix run started from: a plain push would also succeed if the branch
       # had since been reset to an ancestor, and restore the commits removed.
       - name: Push the fixes
-        uses: sjktools/repoutils/.github/actions/push-bundle@v0.6.7
+        uses: sjktools/repoutils/.github/actions/push-bundle@v0.6.8
         with:
           token: ${{ secrets.AUTOFIX_TOKEN }}
           artifact: ${{ needs.resolve.outputs.artifact }}
@@ -179,51 +179,28 @@ jobs:
           sparse-checkout: /pyproject.toml
           sparse-checkout-cone-mode: false
 
+      # A failure with no number lets autofix-start report on the PR that was
+      # commented on.
       - name: Write the report
         id: write
-        env:
-          KIND: ${{ needs.resolve.outputs.kind }}
-          BRANCH: ${{ needs.resolve.outputs.branch }}
-          START_SHA: ${{ needs.resolve.outputs.start_sha }}
-          FIX_CONCLUSION: ${{ needs.resolve.outputs.conclusion }}
-          FIX_URL: ${{ needs.resolve.outputs.url }}
-          NUMBER: ${{ needs.resolve.outputs.number }}
-          RESOLVE_RESULT: ${{ needs.resolve.result }}
-          PUSH_RESULT: ${{ needs.push.result }}
-          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
-        run: |
-          # The resolve job couldn't tell which PR the fix run was for. Failing
-          # lets autofix-start report on the PR that was commented on.
-          if [ -z "$NUMBER" ]; then
-            echo "::error::Couldn't tell which pull request to report to on branch $BRANCH."
-            exit 1
-          fi
-          body="$RUNNER_TEMP/autofix.md"
-          # Push is skipped only when resolve found no bundle; any other result
-          # means the fixes weren't pushed, whether a check refused them (the
-          # branch moved on, say) or something failed.
-          if [ "$KIND" = relock ]; then
-            if [ "$FIX_CONCLUSION" != success ]; then
-              echo "/autofix [couldn't relock actions.lock]($FIX_URL) on $START_SHA, so nothing was pushed." > "$body"
-            elif [ "$RESOLVE_RESULT" = success ] && [ "$PUSH_RESULT" = skipped ]; then
-              echo "/autofix [relocked actions.lock]($FIX_URL) on $START_SHA, but that changed nothing." > "$body"
-            else
-              echo "/autofix relocked actions.lock on $START_SHA, but [didn't push it]($RUN_URL)." > "$body"
-            fi
-          elif [ "$FIX_CONCLUSION" != success ]; then
-            echo "PR Fixes [failed]($FIX_URL) on $START_SHA, so nothing was pushed." > "$body"
-          elif [ "$RESOLVE_RESULT" = success ] && [ "$PUSH_RESULT" = success ]; then
-            echo "PR Fixes [pushed its fixes]($RUN_URL) on top of $START_SHA." > "$body"
-          elif [ "$RESOLVE_RESULT" = success ] && [ "$PUSH_RESULT" = skipped ]; then
-            echo "PR Fixes [found nothing to fix]($FIX_URL) on $START_SHA." > "$body"
-          else
-            echo "PR Fixes ran on $START_SHA, but [didn't push its fixes]($RUN_URL)." > "$body"
-          fi
-          echo "body=$body" >> "$GITHUB_OUTPUT"
+        uses: sjktools/repoutils/.github/actions/autofix-report@v0.6.8
+        with:
+          kind: ${{ needs.resolve.outputs.kind }}
+          number: ${{ needs.resolve.outputs.number }}
+          branch: ${{ needs.resolve.outputs.branch }}
+          start-sha: ${{ needs.resolve.outputs.start_sha }}
+          fix-conclusion: ${{ needs.resolve.outputs.conclusion }}
+          fix-url: ${{ needs.resolve.outputs.url }}
+          resolve-result: ${{ needs.resolve.result }}
+          push-result: ${{ needs.push.result }}
 
       - name: Report on the pull request
-        uses: sjktools/repoutils/.github/actions/post-comment@v0.6.7
+        uses: sjktools/repoutils/.github/actions/post-comment@v0.6.8
         with:
+          # A workflow_run or workflow_dispatch event, which the action's default
+          # skips. No commit: a successful push has just moved the head, and the
+          # step also reports on runs that pushed nothing.
+          post: "true"
           pr: ${{ needs.resolve.outputs.number }}
           body: ${{ steps.write.outputs.body }}
           name: autofix
