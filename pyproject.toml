@@ -92,6 +92,9 @@ environments.autofix = ["AUTOFIX_TOKEN"]
 # bump-uv.yml opens its PR, which changes workflows, with this; only master
 # can deploy to the uv-bump environment.
 environments.uv-bump = ["UV_BUMP_TOKEN"]
+# bump-just.yml opens its PR, which changes workflows, with this; only master
+# can deploy to the just-bump environment.
+environments.just-bump = ["JUST_BUMP_TOKEN"]
 # dependabot-merge.yml syncs and squash-merges Dependabot's PRs with this; only
 # master can deploy to the dependabot-merge environment.
 environments.dependabot-merge = ["DEPENDABOT_MERGE_TOKEN"]
@@ -318,6 +321,13 @@ allowed-tags = []
 # Only master can deploy to uv-bump, which holds UV_BUMP_TOKEN for bump-uv.yml,
 # so a branch's own copy of a workflow can't read it.
 [tool.repoutils.environments.uv-bump]
+deployment-branches = "selected"
+allowed-branches = ["master"]
+allowed-tags = []
+
+# Only master can deploy to just-bump, which holds JUST_BUMP_TOKEN for
+# bump-just.yml, so a branch's own copy of a workflow can't read it.
+[tool.repoutils.environments.just-bump]
 deployment-branches = "selected"
 allowed-branches = ["master"]
 allowed-tags = []

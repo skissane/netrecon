@@ -1,8 +1,8 @@
 name: Claude Code Review
 
 on:
-  # Runs no code from a PR: Claude may only read the checkout and run git
-  # diff, log and show, and route admits only the owner and collaborators.
+  # claude-code-action runs only for a commenter with write access, and
+  # Claude's commands run with secrets stripped from their environment.
   # jactionlint ignore=dangerous-triggers
   issue_comment:
     types: [created]
@@ -80,11 +80,7 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 60
     env:
-      # Strip secrets (including the OAuth token) from the environment of
-      # commands Claude runs, as the PR it reviews may contain a prompt injection.
-      CLAUDE_CODE_SUBPROCESS_ENV_SCRUB: '1'
-      # AGENTS.md's privacy rules, appended to the system prompt. No double
-      # quotes: claude_args parses it as one quoted argument.
+      # AGENTS.md's privacy rules, appended to the system prompt.
       PRIVACY_PROMPT: >-
         This public repository is developed against a real private home network,
         and nothing from that network may appear in anything you write here:
@@ -110,18 +106,6 @@ jobs:
           persist-credentials: false
           fetch-depth: 0
 
-      # CLAUDE_CODE_SUBPROCESS_ENV_SCRUB isolates Claude's commands with
-      # bubblewrap, which needs these packages and unprivileged user namespaces.
-      # Without them Claude has no Bash at all. Mirrors the step the action runs
-      # itself when allowed_non_write_users is set.
-      - name: Install subprocess isolation dependencies
-        run: |
-          sudo apt-get update -qq
-          sudo apt-get install -y --no-install-recommends bubblewrap socat
-          if [ -f /proc/sys/kernel/apparmor_restrict_unprivileged_userns ]; then
-            sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
-          fi
-
       # A self-test's prompt comes from repoutils, so an upgrade brings its changes.
       - name: Self-test prompt
         id: self-test-prompt
@@ -132,35 +116,17 @@ jobs:
           pr: ${{ github.event.pull_request.number }}
           base-ref: ${{ github.base_ref }}
 
+      # repoutils' claude-code action holds the options the standard workflows
+      # share, and runs anthropics/claude-code-action with them.
       - name: Run Claude Code Review
         id: claude-review
-        uses: anthropics/claude-code-action@v1.0.298
+        uses: sjktools/repoutils/.github/actions/claude-code@v0.6.7
         with:
-          claude_code_oauth_token: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN }}
-          # A self-test's workflow differs from master's, so the Claude app refuses
-          # to give it a token; use the job's own token for those runs only.
-          github_token: ${{ github.event_name == 'pull_request' && github.token || '' }}
+          claude-code-oauth-token: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN }}
           prompt: ${{ steps.self-test-prompt.outputs.prompt }}
-          additional_permissions: |
-            actions: read
-          # The action's default tools can't diff, only commit and push. No just:
-          # the action puts its write-capable token in .git/config, where the
-          # PR's own recipes and tests could read it. CI runs them instead, and
-          # Claude can read the results. See
-          # https://github.com/anthropics/claude-code-action/blob/main/docs/usage.md
-          # or https://code.claude.com/docs/en/cli-reference for available options.
           # The repository is public but developed against a private network, so
           # Claude gets AGENTS.md's privacy rules whatever it's asked to do.
-          # A review only reads: deny the git wrappers tag mode adds, which would
-          # let it commit and push to the PR's branch with the Claude app's token.
-          # acceptEdits, not the action's default auto mode, in which a safety
-          # review can approve a command outside --allowedTools; here, with no
-          # one to ask, an unlisted command is denied.
-          claude_args: |
-            --permission-mode acceptEdits
-            --allowedTools "Bash(git diff:*),Bash(git log:*),Bash(git show:*)"
-            --disallowedTools "Bash(git add:*),Bash(git commit:*),Bash(git push:*),Bash(git rm:*)"
-            --append-system-prompt "${{ env.PRIVACY_PROMPT }}"
+          append-system-prompt: ${{ env.PRIVACY_PROMPT }}
 
       - name: Extract self-test report
         id: self-test-report

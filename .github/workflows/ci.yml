@@ -206,13 +206,10 @@ jobs:
       - name: Install gh-actions-lock
         uses: sjktools/repoutils/.github/actions/install-gh-actions-lock@v0.6.7
 
-      # On a PR, blame-ignore-revs-check checks against the base branch, as a
-      # commit from the PR itself is lost when the PR is squash-merged.
       - name: Run repository checks
         run: just check
         env:
           GH_TOKEN: ${{ github.token }}
-          BLAME_IGNORE_REVS_TARGET: ${{ github.base_ref && format('origin/{0}', github.base_ref) || 'HEAD' }}
 
       - name: Check the Compose file
         run: just compose-check
@@ -235,7 +232,10 @@ jobs:
       checks: read
       statuses: read
     outputs:
-      reports: ${{ steps.reports.outcome }}
+      # So post-patch-coverage posts the report even if a later step fails.
+      patch-report: ${{ steps.report.outputs.patch-report }}
+      # And so post-coverage-status posts the coverage statuses.
+      coverage-report: ${{ steps.report.outputs.coverage-report }}
     steps:
       # Full history so diff-cover can find the merge base.
       - uses: actions/checkout@v7.0.1
@@ -261,34 +261,22 @@ jobs:
           name: junit
           path: junit.xml
 
-      - name: Measure patch coverage
-        env:
-          BASE: ${{ github.event.pull_request.base.sha || 'HEAD^' }}
-        run: just diff-cover "$BASE" --format markdown:patch-coverage.md,json:patch-coverage.json
+      # Patch coverage, the artifacts the posting jobs read, the wait for the
+      # PR base's coverage status, and the patch coverage comment in the job
+      # summary, so it's there for fork and Dependabot PRs too.
+      - name: Report and upload the coverage
+        id: report
+        uses: sjktools/repoutils/.github/actions/coverage-report@v0.6.7
 
-      # A base predating these jobs has no status. Report absolute figures then.
-      - name: Wait briefly for base coverage
-        if: >-
-          github.event_name == 'pull_request' &&
-          github.event.pull_request.head.repo.full_name == github.repository &&
-          github.event.pull_request.user.login != 'dependabot[bot]' &&
-          github.actor != 'dependabot[bot]' && github.triggering_actor != 'dependabot[bot]'
-        continue-on-error: true
-        env:
-          GITHUB_TOKEN: ${{ github.token }}
-          BASE: ${{ github.event.pull_request.base.sha }}
-        run: just wait-for-base-coverage "$GITHUB_REPOSITORY" "$BASE" --timeout 90
-
-      - name: Publish coverage reports
-        id: reports
+      # GitHub's API doesn't serve step summaries, so each step that writes one
+      # copies it to step-summaries/ for this artifact.
+      - name: Upload the step summaries
+        if: always()
         uses: actions/upload-artifact@v7.0.2
         with:
-          name: coverage
-          if-no-files-found: error
-          path: |
-            coverage.xml
-            patch-coverage.json
-            patch-coverage.md
+          name: step-summaries-${{ github.job }}
+          path: ${{ runner.temp }}/step-summaries/
+          if-no-files-found: ignore
 
   # Takes light and dark screenshots of admin pages showing a made-up network
   # (screenshot_tests/), for post-screenshots to show on the PR.
@@ -356,7 +344,7 @@ jobs:
   post-patch-coverage:
     needs: coverage
     if: >-
-      !cancelled() && needs.coverage.outputs.reports == 'success' &&
+      !cancelled() && needs.coverage.outputs.patch-report == 'success' &&
       github.event_name == 'pull_request' &&
       github.event.pull_request.head.repo.full_name == github.repository &&
       github.event.pull_request.user.login != 'dependabot[bot]' &&
@@ -376,16 +364,13 @@ jobs:
 
       - name: Post patch coverage to the PR
         uses: sjktools/repoutils/.github/actions/post-patch-coverage@v0.6.7
-        with:
-          patch-artifact: coverage
-          coverage-artifact: coverage
 
   # Posts the same figures as the coverage/project and coverage/patch commit
   # statuses, installing nothing for the same reason.
   post-coverage-status:
     needs: coverage
     if: >-
-      !cancelled() && needs.coverage.outputs.reports == 'success' &&
+      !cancelled() && needs.coverage.outputs.coverage-report == 'success' &&
       (github.event_name == 'push' || (github.event_name == 'pull_request' &&
       github.event.pull_request.head.repo.full_name == github.repository &&
       github.event.pull_request.user.login != 'dependabot[bot]' &&
@@ -403,8 +388,6 @@ jobs:
 
       - name: Post coverage as commit statuses
         uses: sjktools/repoutils/.github/actions/post-coverage-status@v0.6.7
-        with:
-          artifact: coverage
 
   # Checks that the Export Secrets workflow's export still works, so a broken
   # age pin, a change to `secrets export` or a wrong or replaced
