@@ -60,14 +60,6 @@ If removing a copy would make the code worse, wrap it in `# pylint: disable=dupl
 `just check-agents-md` checks this file stays within the 32 KiB that Codex reads.
 `just actions-lock-check` verifies the workflow lock and `just actions-lock` refreshes it.
 
-Run `just exolot` to reproduce the advisory Exolot report for lines changed since the merge base with `origin/master`, or pass a base commit as in `just exolot BASE_SHA`.
-CI uses the PR head and base SHA with full history and shows the report in the job summary.
-For same-repository PRs outside Dependabot, CI also updates one findings comment in the PR conversation.
-This PR-only report runs separately from `just ci` because the first run downloads the language server.
-Findings never block merging, but analysis errors fail the job.
-Fix findings when doing so improves the code and otherwise leave them visible without a `# NOSONAR` suppression.
-Use the default rules, except those turned off in `pyproject.toml`'s `[tool.exolot.rules]` for repeated false positives, each with a concrete example beside it.
-
 `just long-files` flags Python files over 500 lines outside migrations and allows 1,000 lines under `tests/` so related cases can share fixtures.
 `just added-strings` reports new suppression comments relative to `origin/master` by default.
 Check matches inside multiline strings manually because the report reads one added line at a time.
@@ -80,6 +72,42 @@ Reword the sentences it lists and keep every condition and reason they give.
 No bulk reformat was needed for these checks.
 After a bulk reformat merges, add its commit's hash on `master` to `.git-blame-ignore-revs`, so `git blame` skips it.
 Running any `just` recipe points Git's `blame.ignoreRevsFile` at that file, and `just blame-ignore-revs-check` checks it.
+
+### Exolot findings
+
+CI's `exolot` job runs [exolot](https://github.com/skissane/exolot) (SonarQube for IDE's analysers) on the code.
+It covers the whole repository, on pushes to `master` as well as on PRs, and shows the findings as annotations and in the job summary.
+On PRs from this repository other than Dependabot's, `post-exolot` also posts them as a comment, with the ones on changed lines first, and hides the previous run's.
+Findings never fail the job, but a failed analysis does.
+The job uses exolot's own `analyze` action, which `just check-pins` keeps at the version `uv.lock` has, so bump both together.
+
+Run the same analysis with `just exolot --exit-zero`, as extra arguments go to exolot.
+Add `--diff-base origin/master --changed-only` to see only the findings on lines you changed.
+It downloads the language server, about 250 MB, on the first run, so `just ci` leaves it out.
+`just exolot-post <PR> exolot.md` posts a report made with `--format github-comment` from your machine.
+
+- For each finding your PR adds, sketch the change that would fix it.
+  Then fix it if the code would be better with that change, and leave it be if worse.
+  Judge the fix on its merits, not on an earlier decision to leave a similar finding.
+  Look for the fix that works, not just the one Sonar names.
+- For a cognitive complexity finding (`python:S3776`), the threshold only decides which functions get looked at.
+  Refactor only if the refactored code would read better than the current code.
+  How far the score is over the threshold isn't a reason either way.
+  Don't leave a function because it's only just over, or refactor one only because it's far over.
+  Refactoring helps when it pulls out a step with its own name and purpose, or removes redundant state or repetition.
+  Such steps include a view's planning apart from applying it, a formatting step inside a loop, or a parser's line cursor apart from its grammar.
+  A group of guard clauses that together answer one question is another.
+  It hurts when the pieces only make sense together, such as a polling loop's give-up checks that share its state.
+  A reader would then jump between functions to follow one idea.
+  When you recommend leaving one, say which of these applies, not how close to the threshold it is.
+- Pay most attention to findings on lines your PR changes.
+  Don't widen a PR to fix findings elsewhere unless asked.
+- A finding you've chosen to ignore doesn't block a PR, and needs no reply or explanation.
+- Don't suppress a single finding with a `NOSONAR` or `noqa` comment.
+- `pyproject.toml`'s `[tool.exolot.rules]` turns off rules or changes their parameters project-wide, each with a comment giving a concrete example.
+  Add one only for a rule whose findings in this repo are consistently noise, not to clear one finding.
+  Cognitive complexity (`python:S3776`) keeps Sonar's default threshold of 15.
+  The threshold only picks which functions to look at, so it isn't raised to hide ones that merely score low.
 
 ## Layout
 

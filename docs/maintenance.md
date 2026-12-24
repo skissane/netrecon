@@ -28,7 +28,12 @@ After merging, a maintainer with issues write access runs `uv run --only-group r
 
 Dependabot checks uv packages, GitHub Actions and Docker images weekly with a seven-day cooldown.
 All three request `dependencies` and `type:maintenance` in place of automatic ecosystem labels.
-The only exception to version updates is the uv image, which **Bump uv** updates with the other uv pins.
+Version updates skip three dependencies whose pins must move together:
+
+* The uv image, which **Bump uv** updates with the other uv pins.
+* repoutils and its actions, which its Bump downstream workflow updates at each release.
+* exolot and its `analyze` action, which no workflow here updates.
+  To bump it, change the action's ref in `ci.yml`, run `uv lock --upgrade-package exolot`, raise the minimum in `pyproject.toml` and run `just actions-lock`.
 
 ## PR Fixes
 

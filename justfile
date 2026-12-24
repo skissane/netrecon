@@ -92,10 +92,19 @@ long-files *args:
 added-strings *args:
     {{ repoutils }} added-strings "$@"
 
-# Report Exolot findings on changed lines without failing on findings
+# Run exolot on this repo's code; extra args go to exolot, e.g. --exit-zero. Like
+# `just integration` in exolot, it downloads the language server (about 250 MB)
+# on first run, so `just ci` leaves it out; CI's exolot job runs it.
+
+# Analyze this repo's code with exolot
 [positional-arguments]
-exolot base='origin/master':
-    uv run --locked --group dev exolot --exit-zero --format github-comment --changed-only --diff-base "$1"
+exolot *args:
+    uv run --group dev exolot "$@"
+
+# Post a `just exolot --format github-comment` report to a PR, hiding the ones posted before: arguments are the PR number and the report
+[positional-arguments]
+exolot-post *args:
+    {{ repoutils }} post-comment --name exolot-findings --hide-previous "$@"
 
 # Check Markdown prose for long, clause-heavy sentences, or too many short ones
 prose-check:

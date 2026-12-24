@@ -485,10 +485,13 @@ limit = 500
 limits = { "tests/*.py" = 1000 }
 policy = "Consider splitting a file when separate responsibilities change independently. Keep related logic or tests that share fixtures together when splitting would make them harder to follow."
 
+# The policy at the top of the exolot PR comment (see AGENTS.md).
 [tool.exolot]
 preamble = """
-**Advisory only.** These findings on changed lines do not block merging.
-Fix findings when the change improves the code and leave the others visible.
+**For information only.** For each finding the PR adds, sketch the fix and judge whether the code would be \
+better or worse with it: if better, fix it; if worse, leave it be, as findings don't block the PR. \
+Don't suppress one with `NOSONAR` or `noqa`. \
+See [AGENTS.md](https://github.com/skissane/netrecon/blob/master/AGENTS.md) for more.
 """
 
 # Only for rules whose findings here are repeatedly false positives.

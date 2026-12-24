@@ -16,6 +16,8 @@ updates:
     # each release, as `just check-pins` needs both at one commit.
     ignore:
       - dependency-name: "repoutils"
+      # Likewise exolot, whose analyze action the exolot job uses.
+      - dependency-name: "exolot"
 
   - package-ecosystem: "github-actions"
     directory: "/"
@@ -30,6 +32,7 @@ updates:
     # carry an action's path.
     ignore:
       - dependency-name: "sjktools/repoutils*"
+      - dependency-name: "skissane/exolot*"
 
   - package-ecosystem: "docker"
     directory: "/"
