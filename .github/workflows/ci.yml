@@ -16,8 +16,9 @@ concurrency:
 permissions: {}
 
 jobs:
-  # Skips a commit dependabot-fix is replacing, as do test, build, coverage and
-  # screenshots.
+  # Reports exolot's findings on the lines a PR changes, for information only:
+  # only a failed analysis fails the job. Skips a commit dependabot-fix is
+  # replacing, as do test, build, coverage and screenshots.
   exolot:
     needs: dependabot-fix
     if: ${{ always() && github.event_name == 'pull_request' && (needs.dependabot-fix.result == 'skipped' || (needs.dependabot-fix.result == 'success' && !needs.dependabot-fix.outputs.head)) }}
@@ -26,31 +27,34 @@ jobs:
     permissions:
       contents: read
     steps:
+      # The PR's head rather than its merge with the base, so the findings'
+      # line numbers and links match the PR's code. Full history so --diff-base
+      # can find the lines the PR changes.
       - uses: actions/checkout@v7.0.1
         with:
           persist-credentials: false
           fetch-depth: 0
           ref: ${{ github.event.pull_request.head.sha }}
 
-      - name: Set up uv and just
-        uses: sjktools/repoutils/.github/actions/setup-uv-just@v0.6.7
+      # exolot's own action, which runs the exolot at its ref (check-pins keeps
+      # that the commit uv.lock's exolot was built from) with the runner's
+      # python3, installing nothing. It caches the language server, reports the
+      # findings as annotations on the PR's diff and in the job summary, and
+      # uploads the report (exolot.md) as the exolot artifact for post-exolot.
+      - name: Analyze with exolot
+        uses: skissane/exolot/.github/actions/analyze@v0.7.0
         with:
-          uv-version: "0.13.7"
-          just-version: "1.58.0"
-          enable-cache: false
+          args: --changed-only
 
-      - name: Report Exolot findings on changed lines
-        env:
-          BASE: ${{ github.event.pull_request.base.sha }}
-        run: |
-          just exolot "$BASE" > "$RUNNER_TEMP/exolot.md"
-          cat "$RUNNER_TEMP/exolot.md" >> "$GITHUB_STEP_SUMMARY"
-
-      - uses: actions/upload-artifact@v7.0.2
+      # GitHub's API doesn't serve step summaries, so each step that writes one
+      # copies it to step-summaries/ for this artifact.
+      - name: Upload the step summaries
+        if: always()
+        uses: actions/upload-artifact@v7.0.2
         with:
-          name: exolot
-          path: ${{ runner.temp }}/exolot.md
-          if-no-files-found: error
+          name: step-summaries-${{ github.job }}
+          path: ${{ runner.temp }}/step-summaries/
+          if-no-files-found: ignore
 
   # Publish the report as data using only the base commit's tooling.
   # !cancelled(), as its ancestor dependabot-fix is skipped on most runs.

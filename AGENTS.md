@@ -61,7 +61,8 @@ If removing a copy would make the code worse, wrap it in `# pylint: disable=dupl
 `just actions-lock-check` verifies the workflow lock and `just actions-lock` refreshes it.
 
 Run `just exolot` to reproduce the advisory Exolot report for lines changed since the merge base with `origin/master`, or pass a base commit as in `just exolot BASE_SHA`.
-CI uses the PR head and base SHA with full history and shows the report in the job summary.
+CI runs exolot's own `analyze` action on the PR head instead of this recipe, and shows the findings as annotations on the diff and in the job summary.
+`just check-pins` keeps the action at the version `uv.lock` has, so bump both together.
 For same-repository PRs outside Dependabot, CI also updates one findings comment in the PR conversation.
 This PR-only report runs separately from `just ci` because the first run downloads the language server.
 Findings never block merging, but analysis errors fail the job.

@@ -18,6 +18,7 @@ workflows:
         - 'actions/upload-artifact@v7.0.2'
         - 'astral-sh/setup-uv@v10.4.2'
         - 'sjktools/repoutils@v0.6.7'
+        - 'skissane/exolot@v0.7.0'
     '.github/workflows/claude-code-review.yml':
         - 'actions/checkout@v7.0.1'
         - 'actions/upload-artifact@v7.0.2'
@@ -47,6 +48,11 @@ workflows:
         - 'actions/upload-artifact@v7.0.2'
         - 'sjktools/repoutils@v0.6.7'
 dependencies:
+    'actions/cache@v6.1.0':
+        ref: 'v6.1.0'
+        commit: 'sha1-55cc8345863c7cc4c66a329aec7e433d2d1c52a9'
+        owner_id: 44036562
+        repo_id: 215566462
     'actions/checkout@v7.0.1':
         ref: 'v7.0.1'
         commit: 'sha1-3d3c42e5aac5ba805825da76410c181273ba90b1'
@@ -108,3 +114,11 @@ dependencies:
             - 'anthropics/claude-code-action@v1.0.298'
             - 'astral-sh/setup-uv@v10.4.2'
             - 'extractions/setup-just@v4.0.0'
+    'skissane/exolot@v0.7.0':
+        ref: 'v0.7.0'
+        commit: 'sha1-73bc5ede45969d7095457246223e2dfe73c8fc8e'
+        owner_id: 2794169
+        repo_id: 1436914547
+        uses:
+            - 'actions/cache@v6.1.0'
+            - 'actions/upload-artifact@v7.0.2'
