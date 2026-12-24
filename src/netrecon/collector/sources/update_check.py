@@ -159,28 +159,24 @@ def parse_ghcr_token(body: str) -> str | None:
     return token.strip()
 
 
+def _positive_int(text: str | None) -> int | None:
+    try:
+        number = int((text or "").strip())
+    except ValueError:
+        return None
+    return number if number > 0 else None
+
+
 def _parse_rate_limit_until(headers: http.client.HTTPMessage | None, now: datetime) -> datetime:
     """Compute when a GitHub rate limit lifts from ``Retry-After`` or ``X-RateLimit-Reset``."""
     if headers is not None:
-        retry_after = headers.get("Retry-After")
-        if retry_after is not None:
-            try:
-                seconds = int(retry_after.strip())
-            except ValueError:
-                seconds = 0
-            if seconds > 0:
-                return now + timedelta(seconds=seconds)
-        reset_raw = headers.get("X-RateLimit-Reset")
-        if reset_raw is not None:
-            try:
-                reset_epoch = int(reset_raw.strip())
-            except ValueError:
-                reset_epoch = 0
-            if reset_epoch > 0:
-                reset_at = datetime.fromtimestamp(reset_epoch, tz=UTC)
-                if reset_at > now:
-                    return reset_at
-                return now + timedelta(seconds=1)
+        seconds = _positive_int(headers.get("Retry-After"))
+        if seconds is not None:
+            return now + timedelta(seconds=seconds)
+        reset_epoch = _positive_int(headers.get("X-RateLimit-Reset"))
+        if reset_epoch is not None:
+            reset_at = datetime.fromtimestamp(reset_epoch, tz=UTC)
+            return reset_at if reset_at > now else now + timedelta(seconds=1)
     return now + DEFAULT_RATE_LIMIT_COOLDOWN
 
 

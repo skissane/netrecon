@@ -620,6 +620,39 @@ def _state(sched: SourceSchedule, queued: bool, collector_alive: bool) -> tuple[
     return "idle", "Idle"
 
 
+def _last_duration_label(sched: SourceSchedule, state: str, now: datetime) -> str:
+    last = sched.last_run
+    if state == "running" and not sched.continuous and (last is None or last.status != ScanRun.Status.RUNNING):
+        # The job has started but hasn't written its ScanRun yet.
+        return f"{format_duration(now - sched.started_at)} (running)" if sched.started_at is not None else "—"
+    return last.duration_label(now) if last is not None else "—"
+
+
+def _schedule_row(sched: SourceSchedule, *, queued: bool, collector_alive: bool, now: datetime) -> SourceStatusRow:
+    state, state_label = _state(sched, queued, collector_alive)
+    waiting = state in ("idle", "backing_off") and not sched.continuous
+    next_due = sched.next_due if waiting else None
+    last = sched.last_run
+    last_run_at = (last.finished or last.started) if last is not None else None
+    return SourceStatusRow(
+        source=sched.source,
+        state=state,
+        state_label=state_label,
+        backoff_label=format_duration(timedelta(seconds=sched.backoff_seconds)) if state == "backing_off" else "",
+        last_run_id=last.pk if last is not None else None,
+        last_run_status_label=str(last.get_status_display()) if last is not None else "",
+        last_run_time=last_run_at,
+        last_run_time_iso=_format_utc_iso(last_run_at) if last_run_at is not None else "",
+        last_run_ago=_ago(last_run_at, now) if last_run_at is not None else "",
+        last_run_error=last.error if last is not None else "",
+        duration_label=_last_duration_label(sched, state, now),
+        next_run=next_due,
+        next_run_iso=_format_utc_iso(next_due) if next_due is not None else "",
+        next_run_label=_in_future(next_due, now) if next_due is not None else "—",
+        can_run_now=waiting,
+    )
+
+
 def source_schedule_rows(
     now: datetime | None = None, *, collector_alive: bool = True, source: str | None = None
 ) -> list[SourceStatusRow]:
@@ -628,51 +661,13 @@ def source_schedule_rows(
     While the collector is down the stored state is stale, so no source is shown
     as running, queued or due, and none can be run."""
     now = now or timezone.now()
-    schedules_qs = SourceSchedule.objects.select_related("last_run").order_by("source")
-    requests_qs = ScanRequest.objects.filter(handled__isnull=True, target="")
+    schedules = SourceSchedule.objects.select_related("last_run").order_by("source")
+    requests = ScanRequest.objects.filter(handled__isnull=True, target="")
     if source is not None:
-        schedules_qs = schedules_qs.filter(source=source)
-        requests_qs = requests_qs.filter(source=source)
-    schedules = list(schedules_qs)
-    queued_sources = set(requests_qs.values_list("source", flat=True))
-    rows: list[SourceStatusRow] = []
-    for sched in schedules:
-        queued = sched.source in queued_sources
-        state, state_label = _state(sched, queued, collector_alive)
-        running = state == "running"
-        last = sched.last_run
-
-        if running and not sched.continuous and (last is None or last.status != ScanRun.Status.RUNNING):
-            # The job has started but hasn't written its ScanRun yet.
-            elapsed = now - sched.started_at if sched.started_at is not None else None
-            duration_label = f"{format_duration(elapsed)} (running)" if elapsed is not None else "—"
-        elif last is not None:
-            duration_label = last.duration_label(now)
-        else:
-            duration_label = "—"
-
-        show_next = state in ("idle", "backing_off") and not sched.continuous and sched.next_due is not None
-        next_due = sched.next_due if show_next else None
-        last_run_at = (last.finished or last.started) if last is not None else None
-        rows.append(
-            SourceStatusRow(
-                source=sched.source,
-                state=state,
-                state_label=state_label,
-                backoff_label=(
-                    format_duration(timedelta(seconds=sched.backoff_seconds)) if state == "backing_off" else ""
-                ),
-                last_run_id=last.pk if last is not None else None,
-                last_run_status_label=str(last.get_status_display()) if last is not None else "",
-                last_run_time=last_run_at,
-                last_run_time_iso=_format_utc_iso(last_run_at) if last_run_at is not None else "",
-                last_run_ago=_ago(last_run_at, now) if last_run_at is not None else "",
-                last_run_error=last.error if last is not None else "",
-                duration_label=duration_label,
-                next_run=next_due,
-                next_run_iso=_format_utc_iso(next_due) if next_due is not None else "",
-                next_run_label=_in_future(next_due, now) if next_due is not None else "—",
-                can_run_now=state in ("idle", "backing_off") and not sched.continuous,
-            )
-        )
-    return rows
+        schedules = schedules.filter(source=source)
+        requests = requests.filter(source=source)
+    queued_sources = set(requests.values_list("source", flat=True))
+    return [
+        _schedule_row(sched, queued=sched.source in queued_sources, collector_alive=collector_alive, now=now)
+        for sched in schedules
+    ]

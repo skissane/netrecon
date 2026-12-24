@@ -27,7 +27,7 @@ import socket
 import threading
 import time
 import urllib.parse
-from collections.abc import Callable, Iterator, Mapping
+from collections.abc import Callable, Iterator, Mapping, Sequence
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Protocol
@@ -410,31 +410,43 @@ def _later(a: datetime | None, b: datetime | None) -> datetime | None:
     return max(a, b)
 
 
+def _last_window_times(result: Pull) -> tuple[datetime | None, datetime | None]:
+    """When the last window event ended, and the last one with a title."""
+    last: datetime | None = None
+    last_titled: datetime | None = None
+    for bucket in result.buckets:
+        if bucket.type != BUCKET_WINDOW:
+            continue
+        for event in result.events.get(bucket.id, []):
+            last = _later(last, event.end)
+            title = event.data.get("title")
+            if isinstance(title, str) and title.strip():
+                last_titled = _later(last_titled, event.end)
+    return last, last_titled
+
+
+def _stored_activities(device_id: int, subj: str, keys: Sequence[str]) -> dict[str, Activity]:
+    """The rows already stored for these event ids."""
+    stored: dict[str, Activity] = {}
+    for chunk_start in range(0, len(keys), 500):
+        chunk = keys[chunk_start : chunk_start + 500]
+        for row in Activity.objects.filter(
+            device_id=device_id, source=Activity.Source.AW, subject=subj, source_key__in=chunk
+        ):
+            assert row.source_key is not None
+            stored[row.source_key] = row
+    return stored
+
+
 def store(target: ActivityWatchTarget, result: Pull, *, now: datetime | None = None) -> StoreResult:
     """Upsert the pulled events as ``Activity`` rows keyed by event id."""
     created = updated = 0
-    last_window_at: datetime | None = None
-    last_titled_window_at: datetime | None = None
     for bucket in result.buckets:
         bucket_events = result.events.get(bucket.id, [])
-        if bucket.type == BUCKET_WINDOW:
-            for event in bucket_events:
-                last_window_at = _later(last_window_at, event.end)
-                title = event.data.get("title")
-                if isinstance(title, str) and title.strip():
-                    last_titled_window_at = _later(last_titled_window_at, event.end)
         if not bucket_events:
             continue
         subj = subject(target.os_user, bucket.id)
-        existing: dict[str, Activity] = {}
-        keys = [str(event.id) for event in bucket_events]
-        for chunk_start in range(0, len(keys), 500):
-            chunk = keys[chunk_start : chunk_start + 500]
-            for row in Activity.objects.filter(
-                device_id=target.device_id, source=Activity.Source.AW, subject=subj, source_key__in=chunk
-            ):
-                assert row.source_key is not None
-                existing[row.source_key] = row
+        existing = _stored_activities(target.device_id, subj, [str(event.id) for event in bucket_events])
         to_create: list[Activity] = []
         to_update: list[Activity] = []
         for event in bucket_events:
@@ -460,7 +472,7 @@ def store(target: ActivityWatchTarget, result: Pull, *, now: datetime | None = N
         created += len(to_create)
         updated += len(to_update)
     apply_owner_rules(device_ids=[target.device_id], now=now)
-    return StoreResult(created, updated, last_window_at, last_titled_window_at)
+    return StoreResult(created, updated, *_last_window_times(result))
 
 
 # --- Running -------------------------------------------------------------------

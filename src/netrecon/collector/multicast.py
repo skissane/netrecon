@@ -10,7 +10,8 @@ import logging
 import selectors
 import socket
 import time
-from collections.abc import Iterator, Sequence
+from collections.abc import Callable, Iterator, Sequence
+from functools import partial
 from typing import Any
 
 from netrecon.collector import lan, xmlfetch
@@ -48,6 +49,50 @@ def _open_v6(ifindex: int) -> socket.socket:
     return sock
 
 
+def _query_v4(
+    stack: contextlib.ExitStack, address: ipaddress.IPv4Address, group: str, port: int, packets: Sequence[bytes]
+) -> socket.socket:
+    sock = stack.enter_context(_open_v4(address))
+    for packet in packets:
+        sock.sendto(packet, (group, port))
+    return sock
+
+
+def _query_v6(
+    stack: contextlib.ExitStack, interface_name: str, group: str, port: int, packets: Sequence[bytes]
+) -> socket.socket:
+    ifindex = socket.if_nametoindex(interface_name)
+    sock = stack.enter_context(_open_v6(ifindex))
+    for packet in packets:
+        sock.sendto(packet, (group, port, 0, ifindex))
+    return sock
+
+
+def _collect(
+    selector: selectors.BaseSelector, *, timeout: float, max_responses: int, label: str
+) -> list[tuple[IPAddress, str]]:
+    """``(sender_ip, text)`` replies to the selector's sockets for up to ``timeout`` seconds."""
+    responses: list[tuple[IPAddress, str]] = []
+    deadline = time.monotonic() + timeout
+    while (remaining := deadline - time.monotonic()) > 0:
+        ready = selector.select(timeout=remaining)
+        if not ready:
+            break
+        for key, _mask in ready:
+            sock: Any = key.fileobj
+            try:
+                data, sender = sock.recvfrom(RECV_BUFFER_BYTES)
+            except OSError:
+                continue
+            sender_ip = xmlfetch.parse_address(str(sender[0]))
+            if sender_ip is not None:
+                responses.append((sender_ip, data.decode("utf-8", errors="replace")))
+            if len(responses) >= max_responses:
+                logger.warning("%s: stopped at %d responses", label, max_responses)
+                return responses
+    return responses
+
+
 def query(
     interface: lan.Link,
     *,
@@ -72,64 +117,25 @@ def query(
     if ipv4 is None and not has_ipv6:
         raise ValueError(f"Interface {interface.name} has no IPv4 or IPv6 addresses")
 
-    responses: list[tuple[IPAddress, str]] = []
     with contextlib.ExitStack() as stack:
         selector = stack.enter_context(selectors.DefaultSelector())
-        registered = 0
-        error: OSError | None = None
-
+        queries: list[tuple[str, Callable[[], socket.socket]]] = []
         if ipv4 is not None:
-            try:
-                sock4 = stack.enter_context(_open_v4(ipv4))
-                for packet in packets_v4:
-                    sock4.sendto(packet, (group_v4, port))
-            except OSError as exc:
-                logger.warning("%s: IPv4 query failed: %s", label, exc)
-                error = exc
-            else:
-                selector.register(sock4, selectors.EVENT_READ)
-                registered += 1
-
+            queries.append(("IPv4", partial(_query_v4, stack, ipv4, group_v4, port, packets_v4)))
         if has_ipv6:
+            queries.append(("IPv6", partial(_query_v6, stack, interface.name, group_v6, port, packets_v6)))
+        errors: list[OSError] = []
+        for family, send in queries:
             try:
-                ifindex = socket.if_nametoindex(interface.name)
-                sock6 = stack.enter_context(_open_v6(ifindex))
-                for packet in packets_v6:
-                    sock6.sendto(packet, (group_v6, port, 0, ifindex))
+                sock = send()
             except OSError as exc:
-                logger.warning("%s: IPv6 query failed: %s", label, exc)
-                error = exc
+                logger.warning("%s: %s query failed: %s", label, family, exc)
+                errors.append(exc)
             else:
-                selector.register(sock6, selectors.EVENT_READ)
-                registered += 1
-
-        if not registered:
-            if error is not None:
-                raise error
-            return responses
-
-        deadline = time.monotonic() + timeout
-        while True:
-            remaining = deadline - time.monotonic()
-            if remaining <= 0:
-                break
-            ready = selector.select(timeout=remaining)
-            if not ready:
-                break
-            for key, _mask in ready:
-                sock: Any = key.fileobj
-                try:
-                    data, sender = sock.recvfrom(RECV_BUFFER_BYTES)
-                except OSError:
-                    continue
-                sender_ip = xmlfetch.parse_address(str(sender[0]))
-                if sender_ip is not None:
-                    responses.append((sender_ip, data.decode("utf-8", errors="replace")))
-                if len(responses) >= max_responses:
-                    logger.warning("%s: stopped at %d responses", label, max_responses)
-                    return responses
-
-    return responses
+                selector.register(sock, selectors.EVENT_READ)
+        if len(errors) == len(queries):
+            raise errors[-1]
+        return _collect(selector, timeout=timeout, max_responses=max_responses, label=label)
 
 
 def parse_replies(entries: Sequence[object], label: str) -> Iterator[tuple[IPAddress, str]]:

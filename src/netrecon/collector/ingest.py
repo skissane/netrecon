@@ -8,7 +8,7 @@ starts a new one, so a device that goes away and comes back gets a new row.
 
 import dataclasses
 import ipaddress
-from collections.abc import Callable, Collection, Iterable
+from collections.abc import Callable, Collection, Iterable, Mapping
 from datetime import datetime, timedelta
 
 from django.conf import settings
@@ -53,7 +53,7 @@ def _within(seen: datetime, first: datetime, last: datetime, gap: timedelta) -> 
     return first - gap <= seen <= last + gap
 
 
-def _extend(obj: AddressSighting | Fact, seen: datetime) -> list[str]:
+def _extend(obj: AddressSighting | Fact | Interface | Device, seen: datetime) -> list[str]:
     """Widen ``obj``'s interval to cover ``seen``; the fields that changed."""
     changed = []
     if seen < obj.first_seen:
@@ -65,6 +65,37 @@ def _extend(obj: AddressSighting | Fact, seen: datetime) -> list[str]:
     return changed
 
 
+def _create_interface(
+    mac: str, device: Device, seen: datetime, vendor_lookup: Callable[[str], str], *, is_self: bool
+) -> Interface:
+    locally_administered = is_locally_administered(mac)
+    return Interface.objects.create(
+        mac=mac,
+        device=device,
+        vendor="" if locally_administered else vendor_lookup(mac),
+        locally_administered=locally_administered,
+        is_self=is_self,
+        first_seen=seen,
+        last_seen=seen,
+    )
+
+
+def _refresh_interface(
+    interface: Interface, seen: datetime, vendor_lookup: Callable[[str], str], *, is_self: bool
+) -> list[str]:
+    """Bring a stored interface up to date; the fields that changed."""
+    changed = _extend(interface, seen)
+    if is_self and not interface.is_self:
+        interface.is_self = True
+        changed.append("is_self")
+    # Keep the stored vendor if the current database doesn't have the MAC's.
+    vendor = "" if interface.locally_administered else vendor_lookup(interface.mac) or interface.vendor
+    if vendor != interface.vendor:
+        interface.vendor = vendor
+        changed.append("vendor")
+    return changed
+
+
 def _interface(
     observation: Observation, self_macs: Collection[str], vendor_lookup: Callable[[str], str]
 ) -> tuple[Interface, bool]:
@@ -72,20 +103,10 @@ def _interface(
     interface = Interface.objects.select_related("device").filter(mac=observation.mac).first()
     is_self = observation.mac in self_macs
     if interface is None:
-        locally_administered = is_locally_administered(observation.mac)
-        vendor = "" if locally_administered else vendor_lookup(observation.mac)
         device = Device.objects.create(first_seen=seen, last_seen=seen)
-        interface = Interface.objects.create(
-            mac=observation.mac,
-            device=device,
-            vendor=vendor,
-            locally_administered=locally_administered,
-            is_self=is_self,
-            first_seen=seen,
-            last_seen=seen,
-        )
+        interface = _create_interface(observation.mac, device, seen, vendor_lookup, is_self=is_self)
         if not is_self:
-            label = "randomised MAC" if locally_administered else (vendor or "unknown vendor")
+            label = "randomised MAC" if interface.locally_administered else (interface.vendor or "unknown vendor")
             Event.objects.create(
                 kind=Event.Kind.NEW_INTERFACE,
                 interface=interface,
@@ -95,38 +116,12 @@ def _interface(
             )
         return interface, True
 
-    changed = []
-    if seen < interface.first_seen:
-        interface.first_seen = seen
-        changed.append("first_seen")
-    if seen > interface.last_seen:
-        interface.last_seen = seen
-        changed.append("last_seen")
-    if is_self and not interface.is_self:
-        interface.is_self = True
-        changed.append("is_self")
-    if interface.locally_administered:
-        if interface.vendor:
-            interface.vendor = ""
-            changed.append("vendor")
-    else:
-        vendor = vendor_lookup(observation.mac)
-        if vendor and vendor != interface.vendor:
-            interface.vendor = vendor
-            changed.append("vendor")
+    changed = _refresh_interface(interface, seen, vendor_lookup, is_self=is_self)
     if changed:
         interface.save(update_fields=changed)
-
-    device = interface.device
-    device_changed = []
-    if seen < device.first_seen:
-        device.first_seen = seen
-        device_changed.append("first_seen")
-    if seen > device.last_seen:
-        device.last_seen = seen
-        device_changed.append("last_seen")
+    device_changed = _extend(interface.device, seen)
     if device_changed:
-        device.save(update_fields=device_changed)
+        interface.device.save(update_fields=device_changed)
     return interface, False
 
 
@@ -325,6 +320,34 @@ def host_primary_mac(host_macs: Collection[str]) -> str | None:
     return min(normalized) if normalized else None
 
 
+def _sync_host_interfaces(
+    device: Device, existing: Mapping[str, Interface], macs: Collection[str], seen: datetime
+) -> None:
+    """Put an ``is_self`` interface for each MAC on ``device``, deleting any Device this empties."""
+    lookup = oui.default_database().lookup
+    moved_from: set[int] = set()
+    for mac in macs:
+        interface = existing.get(mac)
+        if interface is None:
+            _create_interface(mac, device, seen, lookup, is_self=True)
+            continue
+        changed = _refresh_interface(interface, seen, lookup, is_self=True)
+        if interface.device_id != device.pk:
+            moved_from.add(interface.device_id)
+            Event.objects.filter(interface=interface).update(device=device)
+            ScanRequest.objects.filter(interface=interface).update(device=device)
+            interface.device = device
+            changed.append("device")
+        if changed:
+            interface.save(update_fields=changed)
+
+    for old in Device.objects.filter(pk__in=moved_from).annotate(n=Count("interfaces")):
+        if old.n == 0:
+            Event.objects.filter(device=old).update(device=device)
+            ScanRequest.objects.filter(device=old).update(device=device)
+            old.delete()
+
+
 def sync_host(
     host_macs: Collection[str],
     host_ips: Collection[IPAddress] = (),
@@ -350,7 +373,6 @@ def sync_host(
     if seen.tzinfo is None:
         raise ValueError("sync_host now must be timezone-aware")
     address_gap = gap if gap is not None else settings.NETRECON_ONLINE_WINDOW
-    lookup = oui.default_database().lookup
     with transaction.atomic():
         existing = {
             interface.mac: interface for interface in Interface.objects.select_related("device").filter(mac__in=macs)
@@ -360,61 +382,15 @@ def sync_host(
             device = min(host_devices, key=lambda d: (d.first_seen, d.pk))
         else:
             device = Device.objects.create(first_seen=seen, last_seen=seen)
-
-        interfaces: dict[str, Interface] = {}
-        emptied: set[int] = set()
-        for mac in macs:
-            interface = existing.get(mac)
-            if interface is None:
-                locally_administered = is_locally_administered(mac)
-                interface = Interface.objects.create(
-                    mac=mac,
-                    device=device,
-                    vendor="" if locally_administered else lookup(mac),
-                    locally_administered=locally_administered,
-                    is_self=True,
-                    first_seen=seen,
-                    last_seen=seen,
-                )
-            else:
-                changed = []
-                if interface.device_id != device.pk:
-                    emptied.add(interface.device_id)
-                    Event.objects.filter(interface=interface).update(device=device)
-                    ScanRequest.objects.filter(interface=interface).update(device=device)
-                    interface.device = device
-                    changed.append("device")
-                if seen < interface.first_seen:
-                    interface.first_seen = seen
-                    changed.append("first_seen")
-                if seen > interface.last_seen:
-                    interface.last_seen = seen
-                    changed.append("last_seen")
-                if not interface.is_self:
-                    interface.is_self = True
-                    changed.append("is_self")
-                vendor = "" if interface.locally_administered else lookup(mac) or interface.vendor
-                if vendor != interface.vendor:
-                    interface.vendor = vendor
-                    changed.append("vendor")
-                if changed:
-                    interface.save(update_fields=changed)
-            interfaces[mac] = interface
-
-        for old in Device.objects.filter(pk__in=emptied).annotate(n=Count("interfaces")):
-            if old.n == 0:
-                Event.objects.filter(device=old).update(device=device)
-                ScanRequest.objects.filter(device=old).update(device=device)
-                old.delete()
+        _sync_host_interfaces(device, existing, macs, seen)
 
         bounds = device.interfaces.aggregate(first=Min("first_seen"), last=Max("last_seen"))
-        first, last = min(bounds["first"], device.first_seen), max(bounds["last"], device.last_seen)
-        if (first, last) != (device.first_seen, device.last_seen):
-            device.first_seen, device.last_seen = first, last
-            device.save(update_fields=["first_seen", "last_seen"])
+        changed = {*_extend(device, bounds["first"]), *_extend(device, bounds["last"])}
+        if changed:
+            device.save(update_fields=changed)
 
         if host_ips:
-            primary = interfaces[primary_mac]
+            primary = Interface.objects.get(mac=primary_mac)
             observation = Observation(mac=primary.mac, source=HOST_SOURCE, seen=seen)
             for address in sorted(set(host_ips), key=lambda ip: (ip.version, ip.packed)):
                 _address(primary, observation, address, address_gap)

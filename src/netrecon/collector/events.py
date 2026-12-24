@@ -81,14 +81,9 @@ def _format_window(window: timedelta) -> str:
     return str(window)
 
 
-def check_ipv6_only(*, now: datetime | None = None, window: timedelta | None = None) -> list[Event]:
-    """Raise an ipv6_only Event for each non-self interface seen over IPv6 for
-    at least ``window`` (and at least twice) without any IPv4 sighting in that
-    window."""
-    current = now or timezone.now()
-    effective_window = settings.NETRECON_IPV6_ONLY_WINDOW if window is None else window
-    cutoff = current - effective_window
-
+def _ipv6_only_interfaces(cutoff: datetime, window: timedelta) -> dict[int, datetime | None]:
+    """When each non-self interface seen only over IPv6 since ``cutoff``, for
+    at least ``window``, was last seen over IPv4, if ever. Keyed by ID."""
     v6 = Q(family=AddressSighting.Family.IPV6)
     v4 = Q(family=AddressSighting.Family.IPV4)
     aggregates = (
@@ -101,7 +96,6 @@ def check_ipv6_only(*, now: datetime | None = None, window: timedelta | None = N
         )
         .filter(v6_last__gte=cutoff)
     )
-
     qualifying: dict[int, datetime | None] = {}
     for row in aggregates:
         v6_first: datetime | None = row["v6_first"]
@@ -109,28 +103,38 @@ def check_ipv6_only(*, now: datetime | None = None, window: timedelta | None = N
         v4_last: datetime | None = row["v4_last"]
         if v6_first is None or v6_last is None:
             continue
-        if v6_last - v6_first < effective_window:
+        if v6_last - v6_first < window:
             continue
         if v4_last is not None and v4_last >= cutoff:
             continue
         qualifying[int(row["interface_id"])] = v4_last
+    return qualifying
 
+
+def _ipv6_only_reported(interface: Interface, v4_last: datetime | None) -> bool:
+    """Whether the interface's current spell without IPv4 has an Event already, or an older one awaits a look."""
+    latest = Event.objects.filter(kind=Event.Kind.IPV6_ONLY, interface=interface).order_by("-created", "-pk").first()
+    if latest is None:
+        return False
+    return not latest.acknowledged or v4_last is None or latest.created >= v4_last
+
+
+def check_ipv6_only(*, now: datetime | None = None, window: timedelta | None = None) -> list[Event]:
+    """Raise an ipv6_only Event for each non-self interface seen over IPv6 for
+    at least ``window`` (and at least twice) without any IPv4 sighting in that
+    window."""
+    current = now or timezone.now()
+    effective_window = settings.NETRECON_IPV6_ONLY_WINDOW if window is None else window
+    cutoff = current - effective_window
+    qualifying = _ipv6_only_interfaces(cutoff, effective_window)
     if not qualifying:
         return []
 
-    interfaces = Interface.objects.filter(pk__in=qualifying).select_related("device").order_by("pk")
     window_label = _format_window(effective_window)
     created: list[Event] = []
-    for interface in interfaces:
-        v4_last = qualifying[interface.pk]
-        latest_event = (
-            Event.objects.filter(kind=Event.Kind.IPV6_ONLY, interface=interface).order_by("-created", "-pk").first()
-        )
-        if latest_event is not None:
-            if not latest_event.acknowledged:
-                continue
-            if v4_last is None or latest_event.created >= v4_last:
-                continue
+    for interface in Interface.objects.filter(pk__in=qualifying).select_related("device").order_by("pk"):
+        if _ipv6_only_reported(interface, qualifying[interface.pk]):
+            continue
         addresses = sorted(
             set(
                 AddressSighting.objects.filter(
@@ -142,13 +146,12 @@ def check_ipv6_only(*, now: datetime | None = None, window: timedelta | None = N
             key=address_sort_key,
         )
         addr_text = f" ({', '.join(addresses)})" if addresses else ""
-        detail = f"{interface.mac}: no IPv4 for {window_label}{addr_text}"
         created.append(
             Event.objects.create(
                 kind=Event.Kind.IPV6_ONLY,
                 interface=interface,
                 device=interface.device,
-                detail=detail,
+                detail=f"{interface.mac}: no IPv4 for {window_label}{addr_text}",
                 created=current,
             )
         )

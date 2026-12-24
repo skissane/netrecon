@@ -263,42 +263,37 @@ def _decode_json_object(raw: bytes) -> dict[str, object] | None:
     return obj if isinstance(obj, dict) else None
 
 
+def _broadcast_json(frame: Frame55AA | Frame6699) -> dict[str, object] | None:
+    """The JSON object in a broadcast frame, decrypted if need be."""
+    if isinstance(frame, Frame6699):
+        plaintext = _decrypt_gcm(frame)
+        if plaintext is None:
+            return None
+        # Some senders pad the plaintext with NULs.
+        plaintext = plaintext.rstrip(b"\x00")
+        return _decode_json_object(plaintext if plaintext.startswith(b"{") else plaintext[4:])
+    if not frame.crc_valid:
+        return None
+    # The 4-byte return code is optional, and the JSON is plaintext (v3.1)
+    # or AES-128-ECB (v3.3/3.4): try each reading.
+    for raw in (frame.payload, frame.body):
+        plaintext = raw if raw.startswith(b"{") else _decrypt_ecb(raw)
+        obj = _decode_json_object(plaintext) if plaintext is not None else None
+        if obj is not None:
+            return obj
+    return None
+
+
 def parse_broadcast(port: int, data: bytes) -> TuyaBroadcast | None:
     """Parse and (where encrypted) decrypt a Tuya UDP broadcast on port 6666,
     6667 or 7000. Returns ``None`` on garbage, bad framing, bad padding/tag, or
     non-JSON payloads."""
     if port not in BROADCAST_PORTS:
         return None
-    frame = parse_frame(data)
-    if frame is None:
-        return None
-
     # Framing, not port, decides how to decode: protocol 3.5 devices send
     # ``6699`` frames on 6667, and either framing may appear on any of the ports.
-    obj: dict[str, object] | None = None
-    if isinstance(frame, Frame6699):
-        framing = "6699"
-        plaintext = _decrypt_gcm(frame)
-        if plaintext is None:
-            return None
-        # Some senders pad the plaintext with NULs.
-        plaintext = plaintext.rstrip(b"\x00")
-        obj = _decode_json_object(plaintext if plaintext.startswith(b"{") else plaintext[4:])
-    else:
-        if not frame.crc_valid:
-            return None
-        framing = "55aa"
-        # The 4-byte return code is optional, and the JSON is plaintext (v3.1)
-        # or AES-128-ECB (v3.3/3.4): try each reading.
-        for raw in (frame.payload, frame.body):
-            if raw.startswith(b"{"):
-                obj = _decode_json_object(raw)
-            else:
-                plaintext = _decrypt_ecb(raw)
-                obj = _decode_json_object(plaintext) if plaintext is not None else None
-            if obj is not None:
-                break
-
+    frame = parse_frame(data)
+    obj = _broadcast_json(frame) if frame is not None else None
     if obj is None:
         return None
 
@@ -315,7 +310,7 @@ def parse_broadcast(port: int, data: bytes) -> TuyaBroadcast | None:
         return None
 
     return TuyaBroadcast(
-        framing=framing,
+        framing="6699" if isinstance(frame, Frame6699) else "55aa",
         device_id=device_id,
         product_key=product_key,
         protocol_version=protocol_version,

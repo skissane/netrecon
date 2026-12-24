@@ -168,6 +168,15 @@ def claude_identity(auth_status: Mapping[str, object], profile: Mapping[str, obj
     )
 
 
+def codex_identity(account: Mapping[str, object], limits: Mapping[str, object]) -> Identity:
+    """From the app server's account, with the plan from its rate limits if the account has none."""
+    return Identity(
+        email=_text(account.get("email"), 254),
+        org_name=_text(account.get("workspaceName")),
+        plan=_text(account.get("planType"), 100) or _text(_dict(limits.get("rateLimits")).get("planType"), 100),
+    )
+
+
 def claude_limits(usage: Mapping[str, object]) -> list[Limit]:
     """Every window in ``/api/oauth/usage`` with a utilization percentage, using the precise one."""
     limits = []
@@ -218,6 +227,13 @@ def agy_limits(usage: Mapping[str, object]) -> list[Limit]:
     return sorted(limits, key=lambda limit: limit.key)
 
 
+def codex_lifetime_tokens(usage: Mapping[str, object]) -> int | None:
+    tokens = _dict(usage.get("summary")).get("lifetimeTokens")
+    if isinstance(tokens, int) and not isinstance(tokens, bool) and 0 <= tokens < 2**63:
+        return tokens
+    return None
+
+
 def codex_limits(data: Mapping[str, object]) -> list[Limit]:
     """Prefer named buckets, filling missing windows from the legacy rateLimits object."""
     buckets = dict(_dict(data.get("rateLimitsByLimitId")))
@@ -266,27 +282,17 @@ def parse_output(text: str, tool: str) -> Probe:
     if raw.get("tool") != tool:
         raise ValueError(f"tool {raw.get('tool')!r}, expected {tool!r}")
     commands = _commands(raw)
-    version = parse_version(_stdout(_find(commands, "--version")))
+    responses = _dict(raw.get("responses"))
     lifetime_tokens = None
     if tool == AiUsageTarget.Tool.CLAUDE:
-        responses = _dict(raw.get("responses"))
-        identity = claude_identity(
-            _json_object(_stdout(_find(commands, "auth", "status"))), _dict(responses.get("profile"))
-        )
+        auth_status = _json_object(_stdout(_find(commands, "auth", "status")))
+        identity = claude_identity(auth_status, _dict(responses.get("profile")))
         limits = claude_limits(_dict(responses.get("usage")))
     elif tool == AiUsageTarget.Tool.CODEX:
-        responses = _dict(raw.get("responses"))
-        account = _dict(_dict(responses.get("account")).get("account"))
         rates = _dict(responses.get("limits"))
-        identity = Identity(
-            email=_text(account.get("email"), 254),
-            org_name=_text(account.get("workspaceName")),
-            plan=_text(account.get("planType"), 100) or _text(_dict(rates.get("rateLimits")).get("planType"), 100),
-        )
+        identity = codex_identity(_dict(_dict(responses.get("account")).get("account")), rates)
         limits = codex_limits(rates)
-        tokens = _dict(_dict(responses.get("usage")).get("summary")).get("lifetimeTokens")
-        if isinstance(tokens, int) and not isinstance(tokens, bool) and 0 <= tokens < 2**63:
-            lifetime_tokens = tokens
+        lifetime_tokens = codex_lifetime_tokens(_dict(responses.get("usage")))
     else:
         identity = Identity()
         usage = _json_object(_stdout(_find(commands, "--output-format", "json", "-p", "/usage")))
@@ -298,7 +304,7 @@ def parse_output(text: str, tool: str) -> Probe:
         error_text = "no limits"
     return Probe(
         tool=tool,
-        cli_version=version,
+        cli_version=parse_version(_stdout(_find(commands, "--version"))),
         identity=identity,
         limits=limits,
         error=error_text,
