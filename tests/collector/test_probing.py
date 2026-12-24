@@ -60,6 +60,14 @@ def test_load_output_fills_missing_fields() -> None:
     assert loaded == {"replies": [1], "names": {}, "host": 2}
 
 
+def test_parse_ip() -> None:
+    assert probing.parse_ip(" 2001:db8::1 ") == ipaddress.IPv6Address("2001:db8::1")
+    assert probing.parse_ipv4("192.0.2.1") == ipaddress.IPv4Address("192.0.2.1")
+    assert probing.parse_ipv4("2001:db8::1") is None
+    assert probing.parse_ip("nonsense") is None
+    assert probing.parse_ip(1) is None
+
+
 def test_probe_all_keeps_target_order_and_drops_silent_targets() -> None:
     first, silent, last = (ipaddress.IPv4Address(f"192.0.2.{host}") for host in (1, 2, 3))
 

@@ -397,6 +397,12 @@ def test_run_round_trip_and_timeout_budget(monkeypatch: pytest.MonkeyPatch) -> N
     assert observation.mac == "02:00:5e:00:00:14"
     assert observation.facts == (("hostname", "NAS-01"), ("workgroup", "WORKGROUP"))
 
+    host_ip = ipaddress.IPv4Address("198.51.100.1")
+    monkeypatch.setattr(netbios, "query_host", lambda address, *, timeout: reply if address == host_ip else None)
+    raw = netbios.run(link, [ADDR4], host=host_ip, timeout=30.0)
+    [_, host] = netbios.parse(raw, SEEN, host_mac="02:00:5e:00:00:01")
+    assert (host.mac, host.address, host.facts) == ("02:00:5e:00:00:01", None, observation.facts)
+
 
 def test_run_skips_query_when_budget_exhausted(monkeypatch: pytest.MonkeyPatch) -> None:
     link = lan.Link(

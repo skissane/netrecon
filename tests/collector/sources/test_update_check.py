@@ -1,4 +1,5 @@
 import http.server
+import threading
 import time
 from collections.abc import Callable, Iterator
 from contextlib import contextmanager
@@ -186,6 +187,27 @@ def test_check_ghcr_image_http_outcomes() -> None:
         )
         err = update_check.check_ghcr_image("example/err", SHA_NEW, timeout=5.0, ghcr_base=base)
         assert err == GhcrResponse(Outcome.ERROR, error="GHCR manifest HTTP 503")
+
+
+def test_check_ghcr_image_times_out_mid_headers() -> None:
+    release = threading.Event()
+
+    def handle(req: http.server.BaseHTTPRequestHandler, method: str) -> None:
+        if method == "GET":
+            req.send_response(200)
+            req.end_headers()
+            req.wfile.write(read_fixture("ghcr_token.json").encode())
+            return
+        # A status and one header, then nothing until the client gives up.
+        req.wfile.write(b"HTTP/1.1 200 OK\r\nX-Partial: yes\r\n")
+        release.wait(5)
+
+    with _local_server(handle) as base:
+        try:
+            result = update_check.check_ghcr_image("example/ok", SHA_NEW, timeout=0.5, ghcr_base=base)
+        finally:
+            release.set()
+    assert result == GhcrResponse(Outcome.ERROR, error="GHCR manifest: timed out")
 
 
 @pytest.mark.django_db

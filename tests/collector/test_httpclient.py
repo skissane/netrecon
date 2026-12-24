@@ -26,6 +26,11 @@ class Handler(http.server.BaseHTTPRequestHandler):
             except OSError:
                 pass
             return
+        if self.path == "/bad-length":
+            self.send_header("Content-Length", "many")
+            self.end_headers()
+            self.wfile.write(b"ok")
+            return
         if self.path == "/declared":
             self.send_header("Content-Length", "1000")
             self.end_headers()
@@ -48,6 +53,13 @@ def get(url: str, *, timeout: float = 5.0, max_bytes: int = 100) -> str:
 def test_get_decodes_by_charset() -> None:
     with http_server(Handler) as base:
         assert [get(f"{base}{path}") for path in ("/plain", "/latin1", "/unknown")] == ["é", "é", "é"]
+
+
+def test_get_ignores_a_malformed_content_length() -> None:
+    with http_server(Handler) as base:
+        assert get(f"{base}/bad-length") == "ok"
+        with pytest.raises(httpclient.ResponseTooLarge):
+            get(f"{base}/bad-length", max_bytes=1)
 
 
 @pytest.mark.parametrize("path", ["/declared", "/plain"])

@@ -221,6 +221,17 @@ def test_interrogate_caches_only_fingerbanks_own_404(body: bytes, expected_statu
     assert resp.status == expected_status
 
 
+def test_interrogate_invalid_json() -> None:
+    def reply(handler: BaseHTTPRequestHandler) -> None:
+        handler.send_response(200)
+        handler.end_headers()
+        handler.wfile.write(b"<html>")
+
+    with _fake_api_server(reply) as (url, _seen):
+        resp = fingerbank.interrogate(FP_IOS, "", TEST_KEY, timeout=5.0, api_url=url)
+    assert resp == fingerbank.ApiResponse(fingerbank.ApiStatus.ERROR, error="invalid JSON response")
+
+
 def test_interrogate_enforces_max_bytes_and_timeout() -> None:
     big_body = b"{" + b" " * 1024 + b"}"
 
