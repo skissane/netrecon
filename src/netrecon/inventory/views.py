@@ -118,6 +118,15 @@ def _extract_hints(interfaces: Iterable[Interface]) -> tuple[str, ...]:
     return tuple(hints)
 
 
+def current_addresses(interfaces: Iterable[Interface], *, is_host: bool) -> tuple[str, ...]:
+    """The addresses in the interfaces' prefetched ``recent_sightings``, or for the host
+    its configured ones if there are none."""
+    found = {sighting.address for interface in interfaces for sighting in getattr(interface, "recent_sightings", ())}
+    if is_host and not found and settings.NETRECON_HOST_IPS:
+        found = {str(ip) for ip in settings.NETRECON_HOST_IPS}
+    return tuple(sorted(found, key=address_sort_key))
+
+
 def _device_row(device: Device) -> DeviceRow:
     interfaces = list(device.interfaces.all())
     is_host = device.is_host()
@@ -131,12 +140,7 @@ def _device_row(device: Device) -> DeviceRow:
         sorted({interface.vendor.strip() for interface in interfaces if interface.vendor.strip()}, key=str.casefold)
     )
     has_randomised_mac = any(interface.locally_administered for interface in interfaces)
-    found_addresses = {
-        sighting.address for interface in interfaces for sighting in getattr(interface, "recent_sightings", ())
-    }
-    if is_host and not found_addresses and settings.NETRECON_HOST_IPS:
-        found_addresses = {str(ip) for ip in settings.NETRECON_HOST_IPS}
-    addresses = tuple(sorted(found_addresses, key=address_sort_key))
+    addresses = current_addresses(interfaces, is_host=is_host)
     hints = _extract_hints(interfaces)
     return DeviceRow(
         device_id=device.pk,

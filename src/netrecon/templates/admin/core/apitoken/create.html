@@ -1,0 +1,47 @@
+{% extends "admin/base_site.html" %}
+
+{% load static %}
+
+{% block extrastyle %}
+  {{ block.super }}
+  <link rel="stylesheet" href="{% static 'admin/css/forms.css' %}">
+  <link rel="stylesheet" href="{% static 'core/api_token.css' %}">
+{% endblock extrastyle %}
+{% block breadcrumbs %}
+  <ol class="breadcrumbs">
+    <li><a href="{% url 'admin:index' %}">Home</a></li>
+    <li><a href="{% url 'admin:core_apitoken_changelist' %}">API tokens</a></li>
+    <li aria-current="page">Create</li>
+  </ol>
+{% endblock breadcrumbs %}
+{% block content %}
+  <div id="content-main">
+    {% if token %}
+      <p>
+        {{ row.name }}: {{ row.get_scope_display|lower }}, expires {{ row.expires_at|date:"j M Y" }}. Copy the token now: it won't be shown again.
+      </p>
+      <code class="api-token">{{ token }}</code>
+      <p>
+        <a href="{% url 'admin:core_apitoken_changelist' %}">API tokens</a>
+      </p>
+    {% else %}
+      <form method="post">
+        {% csrf_token %}
+        {{ form.non_field_errors }}
+        <fieldset class="module aligned">
+          {% for field in form %}
+            <div class="form-row">
+              {{ field.errors }}
+              <div class="flex-container">{{ field.label_tag }} {{ field }}</div>
+              {% if field.help_text %}<div class="help"
+                                           id="{{ field.auto_id }}_helptext">{{ field.help_text }}</div>{% endif %}
+            </div>
+          {% endfor %}
+        </fieldset>
+        <div class="submit-row">
+          <input type="submit" class="default" value="Create token">
+        </div>
+      </form>
+    {% endif %}
+  </div>
+{% endblock content %}

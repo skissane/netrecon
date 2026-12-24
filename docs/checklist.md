@@ -63,3 +63,4 @@ Not failures: clients behind a mesh point are untested ([#41](https://github.com
 - [ ] With the pairing code on an Android 14+ TV's screen, **Find devices** on the **Android** page lists it, and entering the code pairs and connects.
 - [ ] After the port 5555 TV reboots, adb reconnects by itself (write down whether its network debugging survives the reboot).
 - [ ] After an Android 14+ TV reboots and wireless debugging is switched back on, adb reconnects without a new pairing code.
+- [ ] After creating an API token as the README describes, the `curl` command there lists the online devices, and returns 401 once the token is revoked.
