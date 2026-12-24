@@ -2,6 +2,7 @@ from django.contrib import admin
 from django.urls import path
 from django.views.generic import RedirectView
 
+from netrecon.api.main import api
 from netrecon.collector.views import health_page, run_all_sources_now, run_source_now
 from netrecon.core.health import healthz
 from netrecon.core.htmx import htmx_admin_view
@@ -63,6 +64,7 @@ urlpatterns = [
         name="settings_fingerbank_key",
     ),
     path("admin/", admin.site.urls),
+    path("api/v1/", api.urls),
     # Unauthenticated, for the container health check (see core/health.py).
     path("healthz/", healthz, name="healthz"),
 ]

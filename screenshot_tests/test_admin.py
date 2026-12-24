@@ -31,7 +31,7 @@ from netrecon.collector.sources import fingerbank
 from netrecon.core import cf_access, upgrade
 from netrecon.core import views as core_views
 from netrecon.core.management.commands.ensure_superuser import DEFAULT_USERNAME
-from netrecon.core.models import Jurisdiction, School, SchoolTerm
+from netrecon.core.models import APIToken, Jurisdiction, School, SchoolTerm
 from netrecon.inventory.models import FingerbankState, Owner, UpdateCheckState, UpgradeRun
 from screenshot_tests import fake_ai_usage, fake_network
 from tests.core.test_school_days import CALENDAR
@@ -79,6 +79,7 @@ def host(settings: Settings, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) ->
     settings.NETRECON_UPGRADE_DIR = upgrade_dir
     settings.NETRECON_OUI_FILE = oui_file
     settings.NETRECON_SSH_CLIENT_KEY_FILE = data / "ssh_client_key"
+    settings.NETRECON_JWT_PRIVATE_KEY_FILE = data / "jwt_private_key.pem"
     settings.NETRECON_FINGERBANK_API_KEY_FILE = data / "fingerbank_api_key"
     settings.NETRECON_ADB_HOME = data / "adb"
     settings.NETRECON_HOST_MACS = frozenset({fake_network.HOST_MAC})
@@ -166,6 +167,7 @@ def network(admin: User, host: Path, commit: str, now: datetime) -> fake_network
     school = School.objects.create(name="Example Primary", jurisdiction=region, time_zone="Australia/Sydney")
     Owner.objects.filter(name="Sam").update(school=school)
     SchoolTerm.objects.create(jurisdiction=region, year=2026, term=1, start_date="2026-01-27", end_date="2026-04-02")
+    _create_api_tokens(admin, now)
     fake_network.create_heartbeat(now)
     fake_network.create_events(network, now)
     fake_network.create_cast(network, now)
@@ -181,6 +183,17 @@ def network(admin: User, host: Path, commit: str, now: datetime) -> fake_network
         hour_request_count=3,
     )
     return network
+
+
+def _create_api_tokens(admin: User, now: datetime) -> None:
+    """One in use and one revoked: only the rows, as the list never shows the tokens."""
+    for name, scope, revoked_at in (
+        ("Laptop CLI", APIToken.Scope.READ, None),
+        ("Old phone", APIToken.Scope.READ_WRITE, now - timedelta(days=3)),
+    ):
+        APIToken.objects.create(
+            user=admin, name=name, jti=name, scope=scope, expires_at=now + timedelta(days=365), revoked_at=revoked_at
+        )
 
 
 def _create_upgrade_state(upgrade_dir: Path, commit: str, now: datetime) -> None:
@@ -291,6 +304,8 @@ def _screenshot(page: Page, name: str) -> None:
     [
         ("/admin/now/", "now"),
         ("/admin/inventory/device/merge-suggestions/", "merge-suggestions"),
+        ("/admin/core/apitoken/", "api-tokens"),
+        ("/admin/core/apitoken/create/", "create-api-token"),
         ("/admin/core/jurisdiction/", "jurisdictions"),
         ("/admin/core/school/", "schools"),
         ("/admin/core/school/add/", "add-school"),

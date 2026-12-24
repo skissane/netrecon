@@ -101,6 +101,9 @@ def _secret_key(path: Path) -> str:
 
 SECRET_KEY = _secret_key(_env_path("NETRECON_SECRET_KEY_FILE") or NETRECON_DATA_DIR / "secret_key")
 
+# The key that signs REST API tokens (see core/jwt_auth.py), created on first use.
+NETRECON_JWT_PRIVATE_KEY_FILE = _env_path("NETRECON_JWT_PRIVATE_KEY_FILE") or NETRECON_DATA_DIR / "jwt_private_key.pem"
+
 # On for local development; the Docker image turns it off.
 DEBUG = _env_bool("NETRECON_DEBUG", True)
 
@@ -337,6 +340,8 @@ INSTALLED_APPS = [
     "netrecon.core",
     "netrecon.inventory",
     "netrecon.collector",
+    # Only for the static files of the REST API's Swagger UI.
+    "ninja",
 ]
 
 MIDDLEWARE = [

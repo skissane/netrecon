@@ -100,3 +100,32 @@ class School(models.Model):
     @override
     def __str__(self) -> str:
         return f"{self.name} ({self.jurisdiction})"
+
+
+class APIToken(models.Model):
+    """A long-lived token for the REST API (see core/api_tokens.py).
+
+    The token itself, a JWT, is shown once when it's created and never stored:
+    this row records its ``jti``, so it can be revoked, and its scope, which
+    the JWT also carries but this row decides.
+    """
+
+    class Scope(models.TextChoices):
+        READ = "read", "Read only"
+        READ_WRITE = "read-write", "Read and write"
+
+    user = models.ForeignKey(settings.AUTH_USER_MODEL, on_delete=models.CASCADE, related_name="api_tokens")
+    name = models.CharField(max_length=100, help_text="What the token is for.")
+    jti = models.CharField(max_length=64, unique=True, editable=False)
+    scope = models.CharField(max_length=20, choices=Scope, default=Scope.READ)
+    created_at = models.DateTimeField(auto_now_add=True)
+    expires_at = models.DateTimeField()
+    revoked_at = models.DateTimeField(null=True, blank=True)
+
+    class Meta:
+        ordering = ["-created_at", "-pk"]
+        verbose_name = "API token"
+
+    @override
+    def __str__(self) -> str:
+        return f"{self.name} ({self.user})"

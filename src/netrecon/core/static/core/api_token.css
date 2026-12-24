@@ -1,0 +1,10 @@
+/* Styles for the admin's page that creates an API token. */
+
+.api-token {
+  display: block;
+  padding: 10px;
+  word-break: break-all;
+  user-select: all;
+  font-family: var(--font-family-monospace);
+  background: var(--darkened-bg);
+}

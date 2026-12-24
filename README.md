@@ -96,6 +96,34 @@ sudo ./install/install.py --uninstall
 This stops and removes the `netrecon` service, `netrecon-upgrade.path`, `netrecon-upgrade.service`, `/opt/netrecon` and `/usr/local/sbin/netrecon-upgrade`, but keeps the settings, the database and the images.
 `--uninstall --purge` deletes the settings and the database (`/etc/opt/netrecon` and `/var/opt/netrecon`) too, after asking.
 
+## REST API
+
+netrecon has a read-only REST API at `/api/v1/`.
+
+- `GET /api/v1/devices` lists the devices, with their interfaces and current addresses.
+  Filter it with `online=true`, `ignored=false` or `seen_since=2026-01-01T00:00:00Z`, and page through it with `limit` and `offset`.
+- `GET /api/v1/devices/<id>` returns one device.
+
+Clients authenticate with a token, which you create in the admin under **API tokens** or on the host:
+
+```bash
+docker exec netrecon-web-1 python manage.py api_token create --name laptop
+```
+
+The token is shown once and not stored.
+It lasts a year unless you give `--days`, and `api_token list` and `api_token revoke <id>` manage the ones you have.
+It's read-only unless you give `--scope read-write`, which no endpoint needs yet.
+
+```bash
+curl -H "Authorization: Bearer $TOKEN" "http://localhost:8000/api/v1/devices?online=true"
+```
+
+Tokens work only while their user is an active superuser.
+They're signed with `jwt_private_key.pem` in the data directory, so deleting that file invalidates them all.
+A logged-in superuser can also use the API from the browser, and read its interactive documentation at `/api/v1/docs`.
+
+API clients can't get through Cloudflare Access yet, so use `localhost` or an SSH tunnel.
+
 ## Desktop activity (ActivityWatch)
 
 netrecon can pull a Linux desktop's focused windows and AFK status from ActivityWatch over SSH, as a forward-only user that can reach nothing but ActivityWatch's port on the desktop's loopback address.
