@@ -13,11 +13,12 @@ It re-locks `uv.lock` with the pinned uv from the merge base, syncs the `pyproje
 It holds no write-capable token, as `uv lock` may run a bumped sdist's build backend.
 `dependabot-push` runs nothing from the branch: it checks that the bundle is one commit on the PR head changing only `pyproject.toml` and `uv.lock`, and pushes it with a lease.
 When it pushes, that run's `test`, `check-and-build`, `coverage`, `screenshots` and `exolot` are skipped, and the run the push triggers checks the fixed commit.
+If the push fails, `check-and-build` fails, as the tests were skipped.
 
 The push uses `DEPENDABOT_FIX_TOKEN`, which must be a Dependabot secret (Settings → Secrets and variables → Dependabot), as Dependabot's runs get no Actions secrets.
 Use a fine-grained personal access token for this repository with Contents read and write only, without Workflows, so a bundle can't change workflows.
 A `GITHUB_TOKEN` push would trigger no CI run.
-Without the secret, `dependabot-push` fails and the PR keeps failing `just requirements-check` until fixed by hand.
+Without the secret, `dependabot-push` fails and the PR keeps failing `check-and-build` until fixed by hand.
 
 ## Container image
 
@@ -127,7 +128,7 @@ It skips a PR with conflicts, unresolved review threads or failed checks, and st
 Dispatch it with `dry-run` first to see which PR it would act on.
 When Dependabot won't rebase a PR, it runs [PR Fixes](#pr-fixes) on it to merge master in.
 It merges with `DEPENDABOT_MERGE_TOKEN` in the `dependabot-merge` environment, which only master can deploy to.
-The main ruleset has no bypass, so the token's merges meet the same rules as a manual merge.
+The token's owner is an admin, who can bypass the main ruleset on a PR, so the action's own checks are the gate.
 
 Setup:
 
@@ -209,10 +210,11 @@ Run `just github-settings-check` from a trusted checkout with GitHub CLI authent
 It reads the settings declared in pyproject.toml and exits nonzero for drift or failed reads.
 The declarations were applied with `just github-settings-ensure` in December 2026, and the check passes.
 
-The main ruleset follows the default branch (master), blocks deletion and force pushes and requires linear history through squash-only PRs.
-Admins follow the same rules, with zero required approvals so a sole maintainer can merge after CI passes.
-CI's `test`, `check-and-build` and `coverage` jobs are required.
-GitHub Actions reported `test` successfully on [ordinary PR #161](https://github.com/skissane/netrecon/actions/runs/49062716918/job/150917839749) and [Dependabot PR #141](https://github.com/skissane/netrecon/actions/runs/49052308814/job/150884011165).
+The main ruleset follows the default branch (master), blocks deletion and force pushes, and allows changes only through squash-merged PRs.
+It requires no approvals, so a sole maintainer can merge after CI passes.
+Admins can bypass it to merge a PR, but can't push to master directly.
+CI's `check-and-build` and `coverage` jobs are required.
+`check-and-build` fails unless `test` succeeded, so `test` isn't required separately.
 Keep conditional jobs, such as the reports, optional because they can be skipped.
 
 The Actions defaults limit token access to read, disable bot PR approval and require approval for all external fork contributors.

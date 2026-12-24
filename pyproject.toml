@@ -302,8 +302,8 @@ description = "This will not be worked on"
 
 [tool.repoutils.repo-settings]
 issues = true
-projects = true
-wiki = true
+projects = false
+wiki = false
 discussions = false
 pull-requests = true
 pull-request-creation = "collaborators"
@@ -316,10 +316,15 @@ delete-branch-on-merge = true
 require-web-commit-signoff = false
 
 [tool.repoutils.actions-settings]
+allowed-actions = "all"
 default-token-permissions = "read"
 can-approve-pull-requests = false
 retention-days = 30
 fork-pr-approval = "all-external-contributors"
+
+# The OIDC subject uses the repository's numeric ID, as repoutils' does.
+[tool.repoutils.actions-settings.oidc]
+immutable-subject = true
 
 [tool.repoutils.security-settings]
 dependabot-alerts = true
@@ -328,6 +333,8 @@ codeql-default-setup = true
 private-vulnerability-reporting = true
 secret-protection = true
 push-protection = true
+# There are no GitHub releases yet.
+immutable-releases = false
 
 # The deployment environments `repoutils github-settings` checks or creates.
 # Only master can deploy to autofix, which holds AUTOFIX_TOKEN for
@@ -368,25 +375,22 @@ allowed-tags = []
 
 [tool.repoutils.rulesets.main]
 include = ["~DEFAULT_BRANCH"]
-bypass = []
+bypass = [{ role = "admin", mode = "pull-request" }]
 
 [tool.repoutils.rulesets.main.rules]
 deletion = true
 non-fast-forward = true
-required-linear-history = true
 
 [tool.repoutils.rulesets.main.rules.pull-request]
 allowed-merge-methods = ["squash"]
-required-approving-review-count = 0
 
 [tool.repoutils.rulesets.main.rules.required-status-checks]
 # Require branches to be up to date, so checks ran against what the PR merges into.
 strict-required-status-checks-policy = true
-# These are ci.yml's build, coverage and test jobs, which always run on a PR's final commit.
+# check-and-build fails unless ci.yml's test job succeeded, so test isn't named here.
 required-status-checks = [
     { context = "check-and-build", app = "github-actions" },
     { context = "coverage", app = "github-actions" },
-    { context = "test", app = "github-actions" },
 ]
 
 [tool.repoutils.justfile]
@@ -435,7 +439,6 @@ parallel = true
 [tool.coverage.report]
 exclude_also = ['if __name__ == "__main__":']
 show_missing = true
-skip_covered = false
 skip_empty = true
 
 [tool.coverage.xml]

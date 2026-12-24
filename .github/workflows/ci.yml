@@ -73,9 +73,9 @@ jobs:
           path: ${{ runner.temp }}/step-summaries/
           if-no-files-found: ignore
 
-  # Skipped when dependabot-fix commits a fix, as are build and coverage: the
-  # run its push triggers tests the fixed commit. The jobs run in parallel, and
-  # the main ruleset (see pyproject.toml) requires all three.
+  # Skipped when dependabot-fix commits a fix, as is coverage: the run its push
+  # triggers tests the fixed commit. The main ruleset (see pyproject.toml)
+  # requires coverage and check-and-build, which fails unless this succeeded.
   test:
     needs: dependabot-fix
     if: ${{ always() && (needs.dependabot-fix.result == 'skipped' || (needs.dependabot-fix.result == 'success' && !needs.dependabot-fix.outputs.head)) }}
@@ -99,15 +99,32 @@ jobs:
         run: just test
 
   build:
-    # The ruleset requires this check by name, the same one as in repoutils.
+    # The main ruleset requires this check by name, the same one as in
+    # repoutils.
+    #
+    # It runs even when test fails, and then fails itself, as GitHub counts a
+    # skipped job as passing a required check. So the ruleset doesn't need to
+    # name test.
+    #
+    # It skips only once dependabot-push has pushed dependabot-fix's commit, so
+    # if that push fails, this job fails on the skipped tests, rather than every
+    # required check passing for a head that nothing tested.
     name: check-and-build
-    needs: dependabot-fix
-    if: ${{ always() && (needs.dependabot-fix.result == 'skipped' || (needs.dependabot-fix.result == 'success' && !needs.dependabot-fix.outputs.head)) }}
+    needs: [dependabot-push, test]
+    if: ${{ !cancelled() && needs.dependabot-push.result != 'success' }}
     runs-on: ubuntu-latest
     timeout-minutes: 30
     permissions:
       contents: read
     steps:
+      - name: Check that the tests succeeded
+        if: ${{ needs.test.result != 'success' }}
+        env:
+          TEST_RESULT: ${{ needs.test.result }}
+        run: |
+          echo "::error::test: $TEST_RESULT"
+          exit 1
+
       - uses: actions/checkout@v7.0.1
         with:
           persist-credentials: false
@@ -164,7 +181,7 @@ jobs:
   # sha- image a version tag when a v* tag is pushed.
   # The if: checks needs.build.result itself, rather than relying on the implicit
   # success(), because success() also checks transitive dependencies, and
-  # dependabot-fix (build's dependency) is always skipped on master pushes.
+  # dependabot-fix (build's ancestor) is always skipped on master pushes.
   publish:
     needs: build
     if: ${{ !cancelled() && needs.build.result == 'success' && github.event_name == 'push' && github.ref == 'refs/heads/master' }}
