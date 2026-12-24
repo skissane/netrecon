@@ -33,7 +33,7 @@ jobs:
           ref: ${{ github.event.pull_request.head.sha }}
 
       - name: Set up uv and just
-        uses: sjktools/repoutils/.github/actions/setup-uv-just@v0.6.6
+        uses: sjktools/repoutils/.github/actions/setup-uv-just@v0.6.7
         with:
           uv-version: "0.13.7"
           just-version: "1.58.0"
@@ -75,7 +75,7 @@ jobs:
           ref: ${{ github.event.pull_request.base.sha || github.sha }}
 
       - name: Set up uv and just
-        uses: sjktools/repoutils/.github/actions/setup-uv-just@v0.6.6
+        uses: sjktools/repoutils/.github/actions/setup-uv-just@v0.6.7
         with:
           uv-version: "0.13.7"
           just-version: "1.58.0"
@@ -111,7 +111,7 @@ jobs:
 
     steps:
       - name: List long files
-        uses: sjktools/repoutils/.github/actions/long-files@v0.6.6
+        uses: sjktools/repoutils/.github/actions/long-files@v0.6.7
 
       # GitHub's API doesn't serve step summaries, so each step that writes one
       # copies it to step-summaries/ for this artifact.
@@ -138,7 +138,7 @@ jobs:
 
     steps:
       - name: List added strings
-        uses: sjktools/repoutils/.github/actions/added-strings@v0.6.6
+        uses: sjktools/repoutils/.github/actions/added-strings@v0.6.7
 
       # GitHub's API doesn't serve step summaries, so each step that writes one
       # copies it to step-summaries/ for this artifact.
@@ -166,7 +166,7 @@ jobs:
           persist-credentials: false
 
       - name: Set up uv and just
-        uses: sjktools/repoutils/.github/actions/setup-uv-just@v0.6.6
+        uses: sjktools/repoutils/.github/actions/setup-uv-just@v0.6.7
         with:
           uv-version: "0.13.7"
           just-version: "1.58.0"
@@ -192,7 +192,7 @@ jobs:
 
       # `just sync` comes after lock-check, as it would update uv.lock.
       - name: Set up uv and just
-        uses: sjktools/repoutils/.github/actions/setup-uv-just@v0.6.6
+        uses: sjktools/repoutils/.github/actions/setup-uv-just@v0.6.7
         with:
           uv-version: "0.13.7"
           just-version: "1.58.0"
@@ -204,7 +204,7 @@ jobs:
         run: just sync
 
       - name: Install gh-actions-lock
-        uses: sjktools/repoutils/.github/actions/install-gh-actions-lock@v0.6.6
+        uses: sjktools/repoutils/.github/actions/install-gh-actions-lock@v0.6.7
 
       # On a PR, blame-ignore-revs-check checks against the base branch, as a
       # commit from the PR itself is lost when the PR is squash-merged.
@@ -244,7 +244,7 @@ jobs:
           fetch-depth: 0
 
       - name: Set up uv and just
-        uses: sjktools/repoutils/.github/actions/setup-uv-just@v0.6.6
+        uses: sjktools/repoutils/.github/actions/setup-uv-just@v0.6.7
         with:
           uv-version: "0.13.7"
           just-version: "1.58.0"
@@ -308,7 +308,7 @@ jobs:
       # artifact. It passes the PR's head commit, not the merge commit checked
       # out, for the admin header to show.
       - name: Take screenshots
-        uses: sjktools/repoutils/.github/actions/take-screenshots@v0.6.6
+        uses: sjktools/repoutils/.github/actions/take-screenshots@v0.6.7
         with:
           uv-version: "0.13.7"
           just-version: "1.58.0"
@@ -345,7 +345,7 @@ jobs:
           sparse-checkout-cone-mode: false
 
       - name: Post screenshots to the PR
-        uses: sjktools/repoutils/.github/actions/post-screenshots@v0.6.6
+        uses: sjktools/repoutils/.github/actions/post-screenshots@v0.6.7
         with:
           screenshots-token: ${{ secrets.SCREENSHOTS_TOKEN }}
 
@@ -375,7 +375,7 @@ jobs:
           ref: ${{ github.event.pull_request.base.sha || github.sha }}
 
       - name: Post patch coverage to the PR
-        uses: sjktools/repoutils/.github/actions/post-patch-coverage@v0.6.6
+        uses: sjktools/repoutils/.github/actions/post-patch-coverage@v0.6.7
         with:
           patch-artifact: coverage
           coverage-artifact: coverage
@@ -402,7 +402,7 @@ jobs:
           ref: ${{ github.event.pull_request.base.sha || github.sha }}
 
       - name: Post coverage as commit statuses
-        uses: sjktools/repoutils/.github/actions/post-coverage-status@v0.6.6
+        uses: sjktools/repoutils/.github/actions/post-coverage-status@v0.6.7
         with:
           artifact: coverage
 
@@ -424,7 +424,7 @@ jobs:
       # get the repository's variables, so only master's runs and this
       # repository's own PRs need the key.
       - name: Round-trip made-up secrets through secrets export
-        uses: sjktools/repoutils/.github/actions/export-secrets-test@v0.6.6
+        uses: sjktools/repoutils/.github/actions/export-secrets-test@v0.6.7
         with:
           export-key: ${{ vars.SECRETS_EXPORT_KEY }}
           require-key: ${{ github.event_name == 'push' || (github.event.pull_request.head.repo.full_name == github.repository && github.actor != 'dependabot[bot]') }}
@@ -471,7 +471,7 @@ jobs:
       # artifact dependabot-fix.
       - name: Re-lock and sync dependency minimums
         id: fix
-        uses: sjktools/repoutils/.github/actions/dependabot-fix@v0.6.6
+        uses: sjktools/repoutils/.github/actions/dependabot-fix@v0.6.7
 
   # A fresh runner that runs no code from the Dependabot branch: it checks out
   # the PR head, fetches the bundled commit onto it, checks it changes only
@@ -499,7 +499,7 @@ jobs:
       # at the PR head this run started from; if Dependabot has updated it, the
       # run Dependabot's push triggers redoes the fix.
       - name: Push the fix
-        uses: sjktools/repoutils/.github/actions/push-bundle@v0.6.6
+        uses: sjktools/repoutils/.github/actions/push-bundle@v0.6.7
         with:
           token: ${{ secrets.DEPENDABOT_FIX_TOKEN }}
           artifact: dependabot-fix
