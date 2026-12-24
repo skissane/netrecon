@@ -1,0 +1,52 @@
+name: Bump just
+
+# Opens a PR bumping the project's just (the justfile's minimum-version and
+# every just pin that check-pins checks) to just's newest release, with
+# `repoutils just-version bump --pr`. It counts only a release that isn't a
+# draft or a prerelease and was published at least seven days ago, so that
+# Homebrew and other package managers have it first, and only one whose minor
+# (or major) version is newer, so a local just needs upgrading less often. It
+# does nothing if there's no such release, or if that version's PR is already
+# open. After merging the PR, upgrade your local just (`brew upgrade just`), as
+# the justfile refuses an older one.
+#
+# It runs weekly. Run it by hand from master to bump sooner.
+#
+# One job, which runs the just-bump action, as downstreams do too (see
+# docs/maintenance.md). It runs only repoutils, from the action's commit, with the
+# runner's python3, installing nothing and running nothing from the branch, so
+# unlike Bump uv it needs no job without the token. The action doesn't check
+# the branch, so the job's `if` does.
+#
+# JUST_BUMP_TOKEN lives in the just-bump environment, which only master can
+# deploy to. It needs Contents and Pull requests write, and Workflows write in
+# a project whose workflows pin just. It's a token rather than the GITHUB_TOKEN
+# as a PR a GITHUB_TOKEN opens starts no CI.
+on:
+  schedule:
+    - cron: "41 6 * * 1"
+  workflow_dispatch:
+
+concurrency:
+  group: bump-just
+
+permissions: {}
+
+env:
+  PYTHONUNBUFFERED: "1"
+
+jobs:
+  bump:
+    if: github.ref == format('refs/heads/{0}', github.event.repository.default_branch)
+    runs-on: ubuntu-latest
+    environment: just-bump
+    # JUST_BUMP_TOKEN does the writing.
+    permissions:
+      contents: read
+    timeout-minutes: 5
+
+    steps:
+      - name: Open the pull request
+        uses: sjktools/repoutils/.github/actions/just-bump@v0.6.7
+        with:
+          token: ${{ secrets.JUST_BUMP_TOKEN }}

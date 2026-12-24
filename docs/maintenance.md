@@ -1,14 +1,10 @@
 # Repository maintenance
 
 Repository maintainers own **Maintenance patches** in Actions.
-Both use only contents read on GitHub-hosted runners, disable checkout credential persistence and setup caching, and upload run artifacts for seven days.
-Neither pushes, merges, comments, publishes or needs a deployment environment.
-CI's `dependabot-push` job (see [Dependabot lock corrections](#dependabot-lock-corrections)), [PR Fixes](#pr-fixes), [Bump uv](#bump-uv) and [Claude](#claude-workflows) are the only automated pushes, and [Dependabot merge](#dependabot-merge) is the only automated merge.
+Its one job uses only contents read on a GitHub-hosted runner, disables checkout credential persistence and setup caching, and uploads a run artifact for seven days.
+It doesn't push, merge, comment, publish or need a deployment environment.
+CI's `dependabot-push` job (see [Dependabot lock corrections](#dependabot-lock-corrections)), [PR Fixes](#pr-fixes), [Bump uv](#bump-uv), [Bump just](#bump-just) and [Claude](#claude-workflows) are the only automated pushes, and [Dependabot merge](#dependabot-merge) is the only automated merge.
 
-* **tools** runs Tuesday at 06:17 UTC or by manual dispatch on master.
-  It checks the latest 100 releases of just, skips prereleases and releases younger than seven days, and only raises versions.
-  Review the justfile and workflow pins together.
-  **Bump uv** handles uv.
 * **corrections** runs on same-repository Dependabot PRs authored and triggered by the bot.
   It reproduces the bot's package versions from the merge base, aligns direct dependency minimums, formats Python, templates and the justfile, and refreshes actions.lock.
   A different package selection fails the job for manual review.
@@ -43,7 +39,6 @@ After merging, a maintainer with issues write access runs `uv run --only-group r
 Dependabot checks uv packages, GitHub Actions and Docker images weekly with a seven-day cooldown.
 All three request `dependencies` and `type:maintenance` in place of automatic ecosystem labels.
 The only exception to version updates is the uv image, which **Bump uv** updates with the other uv pins.
-To bump just by hand, run `bash .github/update-tools.sh JUST_VERSION` with the chosen stable version.
 
 ## PR Fixes
 
@@ -88,6 +83,21 @@ Setup:
 
 To bump by hand, run `uv run --only-group repoutils repoutils dependabot-uv bump --version UV_VERSION`.
 
+## Bump just
+
+**Bump just** (`bump-just.yml`) runs Monday at 06:41 UTC, or by manual dispatch on master.
+It opens a PR raising the justfile's `minimum-version` and every just pin in the workflows to just's newest minor release that is at least seven days old.
+It does nothing if there is no such release or that version's PR is open.
+It opens the PR with `JUST_BUMP_TOKEN` in the `just-bump` environment, which only master can deploy to.
+To bump by hand, run `uv run --only-group repoutils repoutils just-version bump`.
+After merging a bump, upgrade your local just, as the justfile refuses an older one.
+
+Setup:
+
+1. Create a fine-grained personal access token for this repository with Contents, Pull requests and Workflows read and write.
+2. Create the `just-bump` environment with deployment branches limited to master (`just github-settings-ensure` does this from `pyproject.toml`).
+3. Add the token to that environment as `JUST_BUMP_TOKEN`.
+
 ## Dependabot merge
 
 **Dependabot merge** (`dependabot-merge.yml`) runs only by manual dispatch on master.
@@ -111,9 +121,10 @@ Dependabot ignores `repoutils` and `sjktools/repoutils*` for that reason, and `j
 
 Start a comment, review or new issue's body with `@claude` to have Claude act on it (`claude.yml`), or with `@claude review` on a pull request for a review (`claude-code-review.yml`).
 `repoutils claude-route` sends each request to exactly one of them; `@claude` quoted mid-sentence starts nothing.
-Claude can read the checkout and CI results and run `git diff`, `git log` and `git show`, but no other command (`--permission-mode acceptEdits` denies them, where the action's default auto mode could approve one), and the commands it runs get no secrets.
-`claude.yml` commits and pushes through the Claude GitHub App, which acts only for users with write access.
-A review can't: `claude-code-review.yml` denies `git add`, `commit`, `push` and `rm`.
+Both run repoutils' `claude-code` action, which holds the options that repoutils' standard workflows share.
+Claude can read the checkout and CI results and run `git diff`, `git log` and `git show`.
+The action's default auto mode may approve other commands, and the commands it runs get no secrets.
+Both can commit and push through the Claude GitHub App, which acts only for users with write access.
 Both append the [privacy rules](../AGENTS.md#privacy-this-is-a-public-repository-about-a-private-network) to Claude's system prompt.
 A same-repository PR that changes either workflow runs its own copy as a self-test and posts the report as a comment.
 
@@ -155,11 +166,11 @@ It requires the variable on master and same-repository PRs, and fails there unti
 
 Every push with a personal access token keeps generation apart from the write: CI's `dependabot-fix` and `dependabot-push`, **Bump uv**'s `bump` and `push`, and [PR Fixes](#pr-fixes)' `fix.yml` and `fix-push.yml`.
 The job that holds the token runs nothing from the branch it writes to.
-`claude.yml` pushes through the Claude GitHub App instead, and only for users with write access; `claude-code-review.yml` can't push.
-**Dependabot merge** runs no code from the repository, so it needs no such split.
+The Claude workflows push through the Claude GitHub App instead, and only for users with write access.
+**Dependabot merge** and **Bump just** run no code from the repository, so they need no such split.
 `/autofix` acts only on an explicit comment from the owner on a same-repository PR, and [PR Fixes](#pr-fixes) rejects stale heads and validates the bundle's commits and file list in master's `fix-push.yml` before a leased push.
 `AUTOFIX_TOKEN` needs Workflows write for `actions.lock` alone, so the job refuses any other change under `.github/workflows`.
-Only `UV_BUMP_TOKEN` and `DEPENDABOT_MERGE_TOKEN` can open or merge PRs; `AUTOFIX_TOKEN` and `DEPENDABOT_FIX_TOKEN` only push to an open PR's branch.
+Only `UV_BUMP_TOKEN`, `JUST_BUMP_TOKEN` and `DEPENDABOT_MERGE_TOKEN` can open or merge PRs; `AUTOFIX_TOKEN` and `DEPENDABOT_FIX_TOKEN` only push to an open PR's branch.
 Every push or merge token is a fine-grained personal access token for this repository alone, held in an environment only master can deploy to, except `DEPENDABOT_FIX_TOKEN`, which has to be a Dependabot secret.
 Add any new push or merge automation in its own PR, so its permissions get their own review.
 
@@ -167,7 +178,7 @@ CI runs `just check-workflows`, `just check-checkout-credentials` and `just chec
 See pyproject.toml for the exact omissions.
 Publishing to PyPI is outside scope.
 
-To trial a workflow once its token is set up, trigger it as its section describes: dispatch **Bump uv** on master, **Dependabot merge** on master with `dry-run` first, `/autofix` on a PR, and wait for a Dependabot PR for `dependabot-push`.
+To trial a workflow once its token is set up, trigger it as its section describes: dispatch **Bump uv** or **Bump just** on master, **Dependabot merge** on master with `dry-run` first, `/autofix` on a PR, and wait for a Dependabot PR for `dependabot-push`.
 Check the `GITHUB_TOKEN` permissions in job setup, the job summary, and that only the expected branch or PR changed.
 `just inspect-secrets` checks that every declared token except `DEPENDABOT_FIX_TOKEN` is valid and not about to expire.
 

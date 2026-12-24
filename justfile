@@ -70,9 +70,9 @@ requirements-fix:
     {{ repoutils }} requirements-min-versions fix
     uv lock
 
-# Check that .git-blame-ignore-revs lists only full hashes of commits in the target's history (default: $BLAME_IGNORE_REVS_TARGET, else HEAD; CI passes a PR's base, as a PR's own commits are lost when it's squash-merged)
-blame-ignore-revs-check target=env("BLAME_IGNORE_REVS_TARGET", "HEAD"):
-    {{ repoutils }} check-blame-ignore-revs {{ quote(target) }}
+# Check that .git-blame-ignore-revs lists only full hashes of commits in the target's history (default: $BLAME_IGNORE_REVS_TARGET, else a PR's base, as a PR's own commits are lost when it's squash-merged, else HEAD)
+blame-ignore-revs-check target="":
+    uv run repoutils check-blame-ignore-revs {{ if target == "" { "" } else { quote(target) } }}
 
 # Check uv, just and GitHub Actions version references
 check-pins:
