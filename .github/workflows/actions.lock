@@ -5,41 +5,41 @@ version: 'v0.0.3'
 workflows:
     '.github/workflows/autofix-comment.yml':
         - 'actions/checkout@v7.0.1'
-        - 'sjktools/repoutils@v0.6.8'
+        - 'sjktools/repoutils@v0.6.9'
     '.github/workflows/bump-just.yml':
-        - 'sjktools/repoutils@v0.6.8'
+        - 'sjktools/repoutils@v0.6.9'
     '.github/workflows/bump-uv.yml':
         - 'actions/checkout@v7.0.1'
         - 'astral-sh/setup-uv@v10.4.2'
-        - 'sjktools/repoutils@v0.6.8'
+        - 'sjktools/repoutils@v0.6.9'
     '.github/workflows/ci.yml':
         - 'actions/checkout@v7.0.1'
         - 'actions/download-artifact@v8.0.2'
         - 'actions/upload-artifact@v7.0.2'
         - 'astral-sh/setup-uv@v10.4.2'
-        - 'sjktools/repoutils@v0.6.8'
+        - 'sjktools/repoutils@v0.6.9'
         - 'skissane/exolot@v0.7.0'
     '.github/workflows/claude-code-review.yml':
         - 'actions/checkout@v7.0.1'
         - 'actions/upload-artifact@v7.0.2'
-        - 'sjktools/repoutils@v0.6.8'
+        - 'sjktools/repoutils@v0.6.9'
     '.github/workflows/claude.yml':
         - 'actions/checkout@v7.0.1'
         - 'actions/upload-artifact@v7.0.2'
-        - 'sjktools/repoutils@v0.6.8'
+        - 'sjktools/repoutils@v0.6.9'
     '.github/workflows/dependabot-merge.yml':
-        - 'sjktools/repoutils@v0.6.8'
+        - 'sjktools/repoutils@v0.6.9'
     '.github/workflows/export-secrets.yml':
-        - 'sjktools/repoutils@v0.6.8'
+        - 'sjktools/repoutils@v0.6.9'
     '.github/workflows/fix-push.yml':
         - 'actions/checkout@v7.0.1'
-        - 'sjktools/repoutils@v0.6.8'
+        - 'sjktools/repoutils@v0.6.9'
     '.github/workflows/fix.yml':
         - 'actions/checkout@v7.0.1'
-        - 'sjktools/repoutils@v0.6.8'
+        - 'sjktools/repoutils@v0.6.9'
     '.github/workflows/image.yml': []
     '.github/workflows/inspect-secrets.yml':
-        - 'sjktools/repoutils@v0.6.8'
+        - 'sjktools/repoutils@v0.6.9'
 dependencies:
     'actions/cache@v6.1.0':
         ref: 'v6.1.0'
@@ -95,9 +95,9 @@ dependencies:
         commit: 'sha1-0c5077e51419868618aeaa5fe8019c62421857d6'
         owner_id: 108928776
         repo_id: 512644635
-    'sjktools/repoutils@v0.6.8':
-        ref: 'v0.6.8'
-        commit: 'sha1-ffc297d876d793ca77d1e7733a55fe350d9d0818'
+    'sjktools/repoutils@v0.6.9':
+        ref: 'v0.6.9'
+        commit: 'sha1-714035a28ef81c093ef0061088818fc3746bf7f8'
         owner_id: 354208802
         repo_id: 1452432712
         uses:
