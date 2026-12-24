@@ -1,9 +1,9 @@
 name: PR Fixes on comment
 
 # A PR comment from the repo owner (or, in an organization, a member) that is
-# just `/autofix` (whitespace aside, optionally followed by a `---` line and a
-# footer) runs the PR Fixes workflow (fix.yml) on the PR's branch, as running it
-# by hand would. This runs no code from the branch.
+# `/autofix` (whitespace aside, optionally followed by a `---` footer) runs
+# the PR Fixes workflow (fix.yml) on the PR's branch, as running it by hand
+# would. This runs no code from the branch.
 # The dispatched run is the branch's copy of fix.yml, which holds no secrets;
 # master's copy of fix-push.yml checks what it made before pushing it.
 #
@@ -14,16 +14,16 @@ name: PR Fixes on comment
 # doesn't report on the PR, the action does.
 #
 # GitHub won't start the branch's fix.yml if the branch's actions.lock doesn't
-# list every action it uses, which only a relock fixes. This workflow is master's
-# copy, with master's lock, so it still starts, and relocks the branch itself:
-# the relock job runs `gh actions-lock` on the branch with no write token and
-# uploads the commit as a bundle, as fix.yml does. The retry job then has
-# fix-push.yml push it, and starts PR Fixes again on the new head.
-# Only the owner's comment runs the dispatch job, which runs nothing from the
-# branch (see above). Every comment starts a run, so a concurrency group would
-# only queue or cancel unrelated comments.
-# jactionlint ignore=concurrency-limits
+# list every action it uses, and a run fails at Set up job if a composite
+# action it uses references an action missing from actions.lock. Only a relock
+# fixes either. This workflow is master's copy, with master's lock, so it still
+# starts, and relocks the branch itself: the relock job runs `gh actions-lock`
+# on the branch with no write token and uploads the commit as a bundle, as
+# fix.yml does. The retry job then has fix-push.yml push it, and starts PR
+# Fixes again on the new head.
 on:
+  # Only an owner's or member's comment does anything, and nothing here runs
+  # the pull request's code with a token that can write.
   # jactionlint ignore=dangerous-triggers
   issue_comment:
     types: [created]
@@ -32,6 +32,20 @@ on:
 # in step. Every comment, on an issue too, starts a run, whose jobs skip it.
 run-name: "Comment on #${{ github.event.issue.number }}"
 
+# An /autofix waits for the PR's running one rather than racing it to push,
+# and queue: max keeps every waiting one. The group uses the dispatch job's
+# pre-filter, so other comments get a unique group and never wait. An owner's
+# or member's comment that only mentions /autofix still joins the queue, and
+# does nothing when its turn comes.
+concurrency:
+  group: >-
+    ${{ github.event.issue.pull_request &&
+    contains(fromJSON('["OWNER", "MEMBER"]'), github.event.comment.author_association) &&
+    contains(github.event.comment.body, '/autofix') &&
+    format('autofix-comment.yml-{0}', github.event.issue.number) || github.run_id }}
+  cancel-in-progress: false
+  queue: max
+
 permissions: {}
 
 env:
@@ -39,8 +53,8 @@ env:
 
 jobs:
   dispatch:
-    # A cheap pre-filter; autofix-start checks the exact match, as expressions
-    # can't trim whitespace.
+    # A cheap pre-filter; autofix-start checks the full match (whitespace and
+    # optional --- footer), as expressions can't.
     # OWNER is a user-owned repository's owner; in an organization's
     # repository its members, owners included, are MEMBER.
     if: >-
@@ -78,10 +92,11 @@ jobs:
           relock: "true"
 
   # Only when GitHub refused to start PR Fixes because the branch's
-  # actions.lock doesn't list every action its fix.yml uses. It reads the
-  # branch's workflow files, but runs nothing from the branch, and holds no
-  # token that can write, so fix-push.yml checks and pushes what it makes. It
-  # restores no cache, as a run on master could reach master's.
+  # actions.lock doesn't list every action its fix.yml uses, or PR Fixes failed
+  # at Set up job on a missing lockfile pin. It reads the branch's workflow
+  # files, but runs nothing from the branch, and holds no token that can write,
+  # so fix-push.yml checks and pushes what it makes. It restores no cache, as a
+  # run on master could reach master's.
   relock:
     needs: dispatch
     if: needs.dispatch.outputs.relock == 'true'
