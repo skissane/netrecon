@@ -17,6 +17,7 @@ import os
 import tempfile
 import time
 import urllib.parse
+from collections.abc import Mapping, Sequence
 from datetime import datetime, timedelta
 from enum import StrEnum
 from pathlib import Path
@@ -158,6 +159,14 @@ def _nonempty_str(value: object) -> str:
     return value.strip() if isinstance(value, str) else ""
 
 
+def _parent_names(device: Mapping[str, object]) -> tuple[str, ...]:
+    parents = device.get("parents")
+    if not isinstance(parents, list):
+        return ()
+    names = (_nonempty_str(parent.get("name")) for parent in parents if isinstance(parent, dict))
+    return tuple(name for name in names if name)
+
+
 def parse_response(body: str) -> FingerbankMatch | None:
     """Parse a Fingerbank v2 interrogate JSON response into a FingerbankMatch,
     or None if malformed or empty."""
@@ -168,38 +177,25 @@ def parse_response(body: str) -> FingerbankMatch | None:
     if not isinstance(data, dict):
         return None
 
-    device_name = ""
-    parents: list[str] = []
-    device_obj = data.get("device")
-    if isinstance(device_obj, dict):
-        device_name = _nonempty_str(device_obj.get("name"))
-        raw_parents = device_obj.get("parents")
-        if isinstance(raw_parents, list):
-            for parent in raw_parents:
-                if isinstance(parent, dict):
-                    parent_name = _nonempty_str(parent.get("name"))
-                    if parent_name:
-                        parents.append(parent_name)
-
+    raw_device = data.get("device")
+    device = raw_device if isinstance(raw_device, dict) else {}
+    device_name = _nonempty_str(device.get("name"))
     # Present only when the inputs tie the device to an OS; its name may be empty.
     os_obj = data.get("operating_system")
     os_name = _nonempty_str(os_obj.get("name")) if isinstance(os_obj, dict) else ""
-
-    version = _nonempty_str(data.get("version"))
+    if not device_name and not os_name:
+        return None
 
     raw_score = data.get("score")
     score: int | None = None
     if isinstance(raw_score, int) and not isinstance(raw_score, bool) and 0 <= raw_score <= 32767:
         score = raw_score
 
-    if not device_name and not os_name:
-        return None
-
     return FingerbankMatch(
         device_name=device_name,
-        parents=tuple(parents),
+        parents=_parent_names(device),
         os_name=os_name,
-        version=version,
+        version=_nonempty_str(data.get("version")),
         score=score,
     )
 
@@ -371,6 +367,157 @@ def _entry_to_match(entry: FingerbankCache) -> FingerbankMatch:
     )
 
 
+def _cache_answer(fp: str, vc: str, match: FingerbankMatch | None, now: datetime) -> FingerbankCache:
+    """Store Fingerbank's match for a combination, or that it has none."""
+    status = FingerbankCache.Status.OK if match is not None else FingerbankCache.Status.NOT_FOUND
+    found = match or FingerbankMatch(device_name="")
+    entry, _ = FingerbankCache.objects.update_or_create(
+        dhcp_fingerprint=fp,
+        vendor_class=vc,
+        defaults={
+            "status": status,
+            "device_name": found.device_name[:255],
+            "device_parents": list(found.parents),
+            "os_name": found.os_name[:255],
+            "version": found.version[:100],
+            "score": found.score,
+            "fetched_at": now,
+            "next_retry_at": now + CACHE_TTL,
+            "consecutive_errors": 0,
+            "last_error": "",
+        },
+    )
+    return entry
+
+
+def _cache_error(fp: str, vc: str, existing: FingerbankCache | None, error: str, now: datetime) -> FingerbankCache:
+    """Store a failed lookup, to be retried after a backoff."""
+    errors = (existing.consecutive_errors if existing is not None else 0) + 1
+    retry_at = now + _error_backoff(errors)
+    if existing is not None and existing.status == FingerbankCache.Status.OK:
+        # Keep the previously cached identification active while backing off.
+        existing.consecutive_errors = errors
+        existing.next_retry_at = retry_at
+        existing.last_error = error
+        existing.save(update_fields=["consecutive_errors", "next_retry_at", "last_error"])
+        return existing
+    entry, _ = FingerbankCache.objects.update_or_create(
+        dhcp_fingerprint=fp,
+        vendor_class=vc,
+        defaults={
+            "status": FingerbankCache.Status.ERROR,
+            "fetched_at": now,
+            "next_retry_at": retry_at,
+            "consecutive_errors": errors,
+            "last_error": error,
+        },
+    )
+    return entry
+
+
+class _Lookups:
+    """One run's API lookups: updates ``cache`` and the saved ``FingerbankState``, within the rate limits."""
+
+    def __init__(self, cache: dict[tuple[str, str], FingerbankCache], api_key: str, now: datetime | None) -> None:
+        self.cache = cache
+        self.requests = 0
+        self.auth_error: str | None = None
+        self._api_key = api_key
+        self._fixed_now = now
+        self._state, _ = FingerbankState.objects.get_or_create(pk=1)
+
+    def _now(self) -> datetime:
+        return self._fixed_now or timezone.now()
+
+    def start_hour_window(self, started: datetime) -> None:
+        """Reset the hourly request count if its hour is over."""
+        state = self._state
+        if state.hour_window_start is None or started - state.hour_window_start >= HOUR_WINDOW:
+            state.hour_window_start = started
+            state.hour_request_count = 0
+            state.save(update_fields=["hour_window_start", "hour_request_count"])
+
+    def _is_capped(self, max_per_hour: int) -> bool:
+        state = self._state
+        if state.rate_limited_until is not None and state.rate_limited_until > self._now():
+            logger.info("Fingerbank rate limited until %s; skipping lookups", state.rate_limited_until)
+            return True
+        if state.hour_request_count >= max_per_hour or self.requests >= MAX_PER_RUN:
+            logger.info(
+                "Fingerbank lookup cap reached (%d/%d this hour, %d this run)",
+                state.hour_request_count,
+                max_per_hour,
+                self.requests,
+            )
+            return True
+        return False
+
+    def look_up(self, combos: Sequence[tuple[str, str]], fetch: Fetcher, *, max_per_hour: int, deadline: float) -> None:
+        """Look up ``combos`` until done, out of time, capped, or refused by the API."""
+        for fp, vc in combos:
+            if self._is_capped(max_per_hour):
+                break
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                break
+            resp = fetch(fp, vc, self._api_key, timeout=min(REQUEST_TIMEOUT, remaining))
+            self.requests += 1
+            if not self._store(fp, vc, resp):
+                break
+
+    @transaction.atomic
+    def _store(self, fp: str, vc: str, resp: ApiResponse) -> bool:
+        """Record a response; False if there's no point asking for more."""
+        now = self._now()
+        state = self._state
+        state.hour_request_count += 1
+        state.last_lookup_at = now
+        go_on = True
+        if resp.status == ApiStatus.NOT_FOUND or (resp.status == ApiStatus.OK and resp.match is not None):
+            match = resp.match if resp.status == ApiStatus.OK else None
+            self.cache[(fp, vc)] = _cache_answer(fp, vc, match, now)
+            state.last_status = FingerbankState.Status.OK
+            state.last_error = ""
+            state.rate_limited_until = None
+        elif resp.status == ApiStatus.RATE_LIMITED:
+            state.rate_limited_until = now + RATE_LIMIT_COOLDOWN
+            state.last_status = FingerbankState.Status.RATE_LIMITED
+            state.last_error = _sanitize_error(resp.error or "HTTP 429 rate limited", self._api_key)
+            logger.warning("Fingerbank API rate limited; pausing lookups for 1 hour")
+            go_on = False
+        elif resp.status == ApiStatus.AUTH_ERROR:
+            self.auth_error = _sanitize_error(resp.error or "authentication failed", self._api_key)
+            state.last_status = FingerbankState.Status.AUTH_ERROR
+            state.last_error = self.auth_error
+            logger.warning("Fingerbank API authentication failed: %s", self.auth_error)
+            go_on = False
+        else:
+            error = _sanitize_error(resp.error or "request failed", self._api_key)
+            self.cache[(fp, vc)] = _cache_error(fp, vc, self.cache.get((fp, vc)), error, now)
+            state.last_status = FingerbankState.Status.ERROR
+            state.last_error = error
+            logger.warning("Fingerbank lookup failed: %s", error)
+        state.save()
+        return go_on
+
+
+def _cached_observations(
+    interface_combos: Sequence[tuple[str, str, str, datetime]], cache: Mapping[tuple[str, str], FingerbankCache]
+) -> list[ingest.Observation]:
+    """The facts cached for each interface's DHCP fingerprint and vendor class."""
+    observations: list[ingest.Observation] = []
+    for mac, fp, vc, fp_last_seen in interface_combos:
+        entry = cache.get((fp, vc))
+        if entry is None or entry.status != FingerbankCache.Status.OK:
+            continue
+        facts = match_facts(_entry_to_match(entry))
+        if facts:
+            observations.append(
+                ingest.Observation(mac=mac, source=SOURCE, seen=fp_last_seen, address=None, facts=facts)
+            )
+    return observations
+
+
 def run(
     api_key_file: Path,
     *,
@@ -411,157 +558,15 @@ def run(
     try:
         interface_combos = _collect_interface_combinations()
         unique_combos = sorted({(fp, vc) for _mac, fp, vc, _seen in interface_combos})
-
         cache: dict[tuple[str, str], FingerbankCache] = {
             (entry.dhcp_fingerprint, entry.vendor_class): entry
             for entry in FingerbankCache.objects.filter(dhcp_fingerprint__in={fp for fp, _vc in unique_combos})
         }
-
-        state, _ = FingerbankState.objects.get_or_create(pk=1)
-        if state.hour_window_start is None or started - state.hour_window_start >= HOUR_WINDOW:
-            state.hour_window_start = started
-            state.hour_request_count = 0
-            state.save(update_fields=["hour_window_start", "hour_request_count"])
-
+        lookups = _Lookups(cache, api_key, now)
+        lookups.start_hour_window(started)
         to_fetch = [combo for combo in unique_combos if _needs_refresh(cache.get(combo), started)]
-
-        auth_failed = False
-        auth_error = ""
-        requests_this_run = 0
-
-        for fp, vc in to_fetch:
-            check_now = now or timezone.now()
-            if state.rate_limited_until is not None and state.rate_limited_until > check_now:
-                logger.info("Fingerbank rate limited until %s; skipping lookups", state.rate_limited_until)
-                break
-            if state.hour_request_count >= max_per_hour or requests_this_run >= MAX_PER_RUN:
-                logger.info(
-                    "Fingerbank lookup cap reached (%d/%d this hour, %d this run)",
-                    state.hour_request_count,
-                    max_per_hour,
-                    requests_this_run,
-                )
-                break
-            remaining = deadline - time.monotonic()
-            if remaining <= 0:
-                break
-
-            resp = fetch(fp, vc, api_key, timeout=min(REQUEST_TIMEOUT, remaining))
-            requests_this_run += 1
-            lookup_time = now or timezone.now()
-
-            with transaction.atomic():
-                state.hour_request_count += 1
-                state.last_lookup_at = lookup_time
-
-                if resp.status == ApiStatus.OK and resp.match is not None:
-                    match = resp.match
-                    entry, _ = FingerbankCache.objects.update_or_create(
-                        dhcp_fingerprint=fp,
-                        vendor_class=vc,
-                        defaults={
-                            "status": FingerbankCache.Status.OK,
-                            "device_name": match.device_name[:255],
-                            "device_parents": list(match.parents),
-                            "os_name": match.os_name[:255],
-                            "version": match.version[:100],
-                            "score": match.score,
-                            "fetched_at": lookup_time,
-                            "next_retry_at": lookup_time + CACHE_TTL,
-                            "consecutive_errors": 0,
-                            "last_error": "",
-                        },
-                    )
-                    cache[(fp, vc)] = entry
-                    state.last_status = FingerbankState.Status.OK
-                    state.last_error = ""
-                    state.rate_limited_until = None
-                    state.save()
-                elif resp.status == ApiStatus.NOT_FOUND:
-                    entry, _ = FingerbankCache.objects.update_or_create(
-                        dhcp_fingerprint=fp,
-                        vendor_class=vc,
-                        defaults={
-                            "status": FingerbankCache.Status.NOT_FOUND,
-                            "device_name": "",
-                            "device_parents": [],
-                            "os_name": "",
-                            "version": "",
-                            "score": None,
-                            "fetched_at": lookup_time,
-                            "next_retry_at": lookup_time + CACHE_TTL,
-                            "consecutive_errors": 0,
-                            "last_error": "",
-                        },
-                    )
-                    cache[(fp, vc)] = entry
-                    state.last_status = FingerbankState.Status.OK
-                    state.last_error = ""
-                    state.rate_limited_until = None
-                    state.save()
-                elif resp.status == ApiStatus.RATE_LIMITED:
-                    state.rate_limited_until = lookup_time + RATE_LIMIT_COOLDOWN
-                    state.last_status = FingerbankState.Status.RATE_LIMITED
-                    state.last_error = _sanitize_error(resp.error or "HTTP 429 rate limited", api_key)
-                    state.save()
-                    logger.warning("Fingerbank API rate limited; pausing lookups for 1 hour")
-                    break
-                elif resp.status == ApiStatus.AUTH_ERROR:
-                    err_msg = _sanitize_error(resp.error or "authentication failed", api_key)
-                    state.last_status = FingerbankState.Status.AUTH_ERROR
-                    state.last_error = err_msg
-                    state.save()
-                    auth_failed = True
-                    auth_error = err_msg
-                    logger.warning("Fingerbank API authentication failed: %s", err_msg)
-                    break
-                else:
-                    existing = cache.get((fp, vc))
-                    new_errors = (existing.consecutive_errors if existing is not None else 0) + 1
-                    err_msg = _sanitize_error(resp.error or "request failed", api_key)
-                    retry_at = lookup_time + _error_backoff(new_errors)
-                    if existing is not None and existing.status == FingerbankCache.Status.OK:
-                        # Keep the previously cached identification active while backing off.
-                        existing.consecutive_errors = new_errors
-                        existing.next_retry_at = retry_at
-                        existing.last_error = err_msg
-                        existing.save(update_fields=["consecutive_errors", "next_retry_at", "last_error"])
-                    else:
-                        entry, _ = FingerbankCache.objects.update_or_create(
-                            dhcp_fingerprint=fp,
-                            vendor_class=vc,
-                            defaults={
-                                "status": FingerbankCache.Status.ERROR,
-                                "fetched_at": lookup_time,
-                                "next_retry_at": retry_at,
-                                "consecutive_errors": new_errors,
-                                "last_error": err_msg,
-                            },
-                        )
-                        cache[(fp, vc)] = entry
-                    state.last_status = FingerbankState.Status.ERROR
-                    state.last_error = err_msg
-                    state.save()
-                    logger.warning("Fingerbank lookup failed: %s", err_msg)
-
-        observations: list[ingest.Observation] = []
-        for mac, fp, vc, fp_last_seen in interface_combos:
-            cached_entry = cache.get((fp, vc))
-            if cached_entry is None or cached_entry.status != FingerbankCache.Status.OK:
-                continue
-            facts = match_facts(_entry_to_match(cached_entry))
-            if facts:
-                observations.append(
-                    ingest.Observation(
-                        mac=mac,
-                        source=SOURCE,
-                        seen=fp_last_seen,
-                        address=None,
-                        facts=facts,
-                    )
-                )
-
-        result = ingest.ingest(observations, gap=gap)
+        lookups.look_up(to_fetch, fetch, max_per_hour=max_per_hour, deadline=deadline)
+        result = ingest.ingest(_cached_observations(interface_combos, cache), gap=gap)
     except Exception as error:
         message = _sanitize_error(str(error) or type(error).__name__, api_key)
         logger.warning("Source %s failed: %s", SOURCE, message)
@@ -572,16 +577,16 @@ def run(
         scan.new_interface_count = result.new_interfaces
         if result.interface_ids:
             scan.interfaces.set(result.interface_ids)
-        if auth_failed:
+        if lookups.auth_error is not None:
             scan.status = ScanRun.Status.FAILED
-            scan.error = auth_error
+            scan.error = lookups.auth_error
         else:
             scan.status = ScanRun.Status.OK
             logger.info(
                 "Source %s: %d observations, %d API lookups",
                 SOURCE,
                 result.observations,
-                requests_this_run,
+                lookups.requests,
             )
 
     scan.finished = now or timezone.now()

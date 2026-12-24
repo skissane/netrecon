@@ -23,7 +23,8 @@ def test_creates_with_random_password() -> None:
     output = _run()
     password = output.split("with password: ")[1].split()[0]
     user = User.objects.get(username="netadmin")
-    assert user.is_superuser and user.check_password(password)
+    assert user.is_superuser
+    assert user.check_password(password)
 
 
 @pytest.mark.django_db
@@ -54,7 +55,9 @@ def test_repairs_existing_user_and_keeps_password() -> None:
     User.objects.create_user(username="netadmin", password="kept", is_active=False)
     assert "Repaired" in _run()
     user = User.objects.get(username="netadmin")
-    assert user.is_active and user.is_staff and user.is_superuser
+    assert user.is_active
+    assert user.is_staff
+    assert user.is_superuser
     assert user.check_password("kept")
 
 

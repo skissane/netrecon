@@ -177,6 +177,16 @@ def parse_computer(text: str) -> tuple[str, str, str]:
     return (hostname, workgroup, domain)
 
 
+def _relationship_computer(relationship: ET.Element) -> str:
+    """The first ``<Computer>`` in a ``Host``, or failing that in a ``Hosted`` service."""
+    for tag in ("Host", "Hosted"):
+        for element in _find_children(relationship, tag):
+            computer = _child_text(element, "Computer")
+            if computer:
+                return computer
+    return ""
+
+
 def parse_metadata_xml(xml_text: str | bytes) -> DeviceMetadata | None:
     """Parse a WS-Transfer ``GetResponse`` SOAP document with ``xmlfetch.parse_xml``."""
     root = xmlfetch.parse_xml(xml_text)
@@ -204,32 +214,20 @@ def parse_metadata_xml(xml_text: str | bytes) -> DeviceMetadata | None:
 
     for section in _find_children(metadata, "MetadataSection"):
         this_device = _find_child(section, "ThisDevice")
-        if this_device is not None and not friendly_name:
-            friendly_name = _child_text(this_device, "FriendlyName")
+        if this_device is not None:
+            friendly_name = friendly_name or _child_text(this_device, "FriendlyName")
 
         this_model = _find_child(section, "ThisModel")
         if this_model is not None:
-            if not manufacturer:
-                manufacturer = _child_text(this_model, "Manufacturer")
-            if not model_name:
-                model_name = _child_text(this_model, "ModelName")
-            if not model_number:
-                model_number = _child_text(this_model, "ModelNumber")
+            manufacturer = manufacturer or _child_text(this_model, "Manufacturer")
+            model_name = model_name or _child_text(this_model, "ModelName")
+            model_number = model_number or _child_text(this_model, "ModelNumber")
 
         relationship = _find_child(section, "Relationship")
         if relationship is not None and not computer_name:
-            computer_text = ""
-            for host in _find_children(relationship, "Host"):
-                computer_text = _child_text(host, "Computer")
-                if computer_text:
-                    break
-            if not computer_text:
-                for hosted in _find_children(relationship, "Hosted"):
-                    computer_text = _child_text(hosted, "Computer")
-                    if computer_text:
-                        break
-            if computer_text:
-                computer_name, workgroup, domain = parse_computer(computer_text)
+            computer = _relationship_computer(relationship)
+            if computer:
+                computer_name, workgroup, domain = parse_computer(computer)
 
     return DeviceMetadata(
         computer_name=computer_name,
@@ -348,6 +346,51 @@ def _valid_endpoint_address(address: str) -> str | None:
     return cleaned
 
 
+def _fetchable_endpoints(
+    raw_responses: Sequence[tuple[IPAddress, str]], allowed_networks: Sequence[lan.IPNetwork]
+) -> dict[str, list[str]]:
+    """The valid URLs of each endpoint in the probe's replies, for up to ``MAX_ENDPOINTS`` endpoints."""
+    endpoints: dict[str, list[str]] = {}
+    matches = (match for address, raw_text in raw_responses for match in parse_probe_matches(raw_text, address))
+    for match in matches:
+        endpoint = _valid_endpoint_address(match.endpoint_address)
+        valid_urls = [
+            valid for xaddr in match.xaddrs if (valid := xmlfetch.validate_url(xaddr, allowed_networks)) is not None
+        ]
+        if endpoint is None or not valid_urls:
+            continue
+        if endpoint not in endpoints and len(endpoints) >= MAX_ENDPOINTS:
+            logger.warning("WSD: more than %d endpoints; fetching the first %d", MAX_ENDPOINTS, MAX_ENDPOINTS)
+            break
+        urls = endpoints.setdefault(endpoint, [])
+        urls += [url for url in dict.fromkeys(valid_urls) if url not in urls]
+    return endpoints
+
+
+def _fetch_metadata(endpoints: Mapping[str, Sequence[str]], interface_name: str, deadline: float) -> dict[str, str]:
+    """Each endpoint's metadata from the first of its URLs that answers, until out of time."""
+    metadata: dict[str, str] = {}
+    for endpoint, urls in endpoints.items():
+        body = build_get_request(endpoint)
+        for url in urls:
+            budget = probing.remaining(deadline, _NEIGH_RESERVE)
+            if budget <= 0:
+                logger.warning("WSD: out of time; %d of %d endpoints fetched", len(metadata), len(endpoints))
+                return metadata
+            xml_text = xmlfetch.fetch(
+                url,
+                timeout=min(FETCH_TIMEOUT, budget),
+                interface_name=interface_name,
+                method="POST",
+                body=body,
+                headers={"Content-Type": "application/soap+xml; charset=utf-8"},
+            )
+            if xml_text is not None:
+                metadata[endpoint] = xml_text
+                break
+    return metadata
+
+
 def run(interface: lan.Link, *, timeout: float = 60.0) -> str:
     """Run WS-Discovery ``Probe`` on ``interface``, send WS-Transfer ``Get``
     requests to validated ``XAddrs`` within ``timeout``, read the neighbour
@@ -357,56 +400,8 @@ def run(interface: lan.Link, *, timeout: float = 60.0) -> str:
 
     discover_budget = min(_PROBE_WINDOW, probing.remaining(deadline, _NEIGH_RESERVE))
     raw_responses = discover(interface, timeout=discover_budget) if discover_budget > 0 else []
-
-    endpoints_to_fetch: dict[str, list[str]] = {}
-    capped = False
-    for address, raw_text in raw_responses:
-        for match in parse_probe_matches(raw_text, address):
-            endpoint = _valid_endpoint_address(match.endpoint_address)
-            if endpoint is None:
-                continue
-            valid_urls = [
-                valid for xaddr in match.xaddrs if (valid := xmlfetch.validate_url(xaddr, allowed_networks)) is not None
-            ]
-            if not valid_urls:
-                continue
-            if endpoint not in endpoints_to_fetch:
-                if len(endpoints_to_fetch) >= MAX_ENDPOINTS:
-                    logger.warning("WSD: more than %d endpoints; fetching the first %d", MAX_ENDPOINTS, MAX_ENDPOINTS)
-                    capped = True
-                    break
-                endpoints_to_fetch[endpoint] = []
-            urls = endpoints_to_fetch[endpoint]
-            for url in valid_urls:
-                if url not in urls:
-                    urls.append(url)
-        if capped:
-            break
-
-    metadata: dict[str, str] = {}
-    out_of_time = False
-    for endpoint, urls in endpoints_to_fetch.items():
-        body = build_get_request(endpoint)
-        for url in urls:
-            budget = probing.remaining(deadline, _NEIGH_RESERVE)
-            if budget <= 0:
-                logger.warning("WSD: out of time; %d of %d endpoints fetched", len(metadata), len(endpoints_to_fetch))
-                out_of_time = True
-                break
-            xml_text = xmlfetch.fetch(
-                url,
-                timeout=min(FETCH_TIMEOUT, budget),
-                interface_name=interface.name,
-                method="POST",
-                body=body,
-                headers={"Content-Type": "application/soap+xml; charset=utf-8"},
-            )
-            if xml_text is not None:
-                metadata[endpoint] = xml_text
-                break
-        if out_of_time:
-            break
-
+    endpoints = _fetchable_endpoints(raw_responses, allowed_networks)
+    metadata = _fetch_metadata(endpoints, interface.name, deadline)
     neighbours = neigh.table(interface.name, timeout=max(1.0, probing.remaining(deadline)))
     payload = {
         "responses": [{"address": str(address), "raw": raw_text} for address, raw_text in raw_responses],

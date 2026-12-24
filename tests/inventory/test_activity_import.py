@@ -424,3 +424,16 @@ def test_unedited_export_of_all_activities_uploads_as_unchanged() -> None:
 def test_session_round_trip_keeps_unattributed_rows() -> None:
     rows = [ParsedAttributionRow(line_number=2, activity_id=10, owner_name=None, by="ai", note=None)]
     assert deserialize_parsed_rows(serialize_parsed_rows(rows)) == rows
+
+
+def test_ambiguous_owner_name_is_an_error() -> None:
+    make_owner("Sam")
+    make_owner("SAM")
+    device = Device.objects.create(first_seen=T0, last_seen=T0)
+    activities = [make_activity(device, start=T0, end=T0) for _ in range(2)]
+    # An exact match wins.
+    names = ("sam", "SAM")
+    lines = [json.dumps({"id": a.pk, "owner": name}) for a, name in zip(activities, names, strict=True)]
+    plan = plan_attribution_import(parse_attribution_jsonl("\n".join(lines))[0])
+    assert [(e.line_number, e.message) for e in plan.errors] == [(1, "ambiguous owner name 'sam'")]
+    assert plan.updated_count == 1

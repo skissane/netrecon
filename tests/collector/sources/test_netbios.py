@@ -6,7 +6,7 @@ import struct
 import time
 from collections.abc import Sequence
 from datetime import UTC, datetime
-from typing import override
+from typing import Any, override
 
 import pytest
 
@@ -485,3 +485,43 @@ def test_query_host_binds_unspecified_and_matches_trn_id(monkeypatch: pytest.Mon
     parsed = netbios.parse_nbstat_response(packet, host_ip)
     assert parsed is not None
     assert netbios.response_facts(parsed) == (("hostname", "THISHOST"),)
+
+
+LINK = lan.Link(name="eth1", mac="02:00:5e:00:00:f8", addresses=(ipaddress.ip_interface("192.0.2.248/24"),))
+
+
+class AnsweringSocket(FakeSocket):
+    """Every target answers its query."""
+
+    @override
+    def sendto(self, data: bytes, address: tuple[str, int]) -> int:
+        self.replies.append((_build_nbstat_response(trn_id=int.from_bytes(data[:2])), address))
+        return super().sendto(data, address)
+
+
+def test_query_stops_at_max_responses(monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture) -> None:
+    use_fake_sockets(monkeypatch, AnsweringSocket)
+    monkeypatch.setattr(netbios, "MAX_RESPONSES", 2)
+    targets = [ipaddress.IPv4Address(f"192.0.2.{i}") for i in range(10, 13)]
+    assert [ip for ip, _data in netbios.query(LINK, targets)] == targets[:2]
+    assert "stopped at 2 responses" in caplog.text
+
+
+def test_query_survives_a_receive_error(monkeypatch: pytest.MonkeyPatch) -> None:
+    class FailingSocket(AnsweringSocket):
+        @override
+        def recvfrom(self, bufsize: int) -> tuple[bytes, tuple[Any, ...]]:
+            reply = super().recvfrom(bufsize)
+            if reply[1][0] == "192.0.2.10":
+                raise OSError("connection refused")
+            return reply
+
+    use_fake_sockets(monkeypatch, FailingSocket)
+    targets = [ipaddress.IPv4Address(f"192.0.2.{i}") for i in range(10, 12)]
+    assert [ip for ip, _data in netbios.query(LINK, targets)] == targets[1:]
+
+
+def test_query_sends_nothing_past_the_deadline(monkeypatch: pytest.MonkeyPatch) -> None:
+    use_fake_sockets(monkeypatch, AnsweringSocket)
+    assert netbios.query(LINK, [ADDR4], timeout=0) == []
+    assert AnsweringSocket.created[-1].sent == []

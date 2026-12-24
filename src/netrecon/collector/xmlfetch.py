@@ -114,6 +114,16 @@ def validate_url(url: str, allowed_networks: Sequence[lan.IPNetwork]) -> str | N
     return cleaned
 
 
+def _connect_and_header_hosts(hostname: str, port: int | None, interface_name: str) -> tuple[str, str]:
+    """The host to connect to, with a zone if it's link-local, and the ``Host`` header, which has none."""
+    address = parse_address(hostname)
+    connect_host = header_host = hostname
+    if isinstance(address, ipaddress.IPv6Address):
+        connect_host = f"{address}%{interface_name}" if address.is_link_local and interface_name else str(address)
+        header_host = f"[{address}]"
+    return connect_host, f"{header_host}:{port}" if port is not None else header_host
+
+
 def fetch(
     url: str,
     *,
@@ -143,14 +153,7 @@ def fetch(
     if parsed.scheme.lower() != "http" or not parsed.hostname:
         return None
 
-    hostname = parsed.hostname
-    address = parse_address(hostname)
-    if isinstance(address, ipaddress.IPv6Address):
-        connect_host = f"{address}%{interface_name}" if address.is_link_local and interface_name else str(address)
-        host_header = f"[{address}]:{port}" if port is not None else f"[{address}]"
-    else:
-        connect_host = hostname
-        host_header = f"{hostname}:{port}" if port is not None else hostname
+    connect_host, host_header = _connect_and_header_hosts(parsed.hostname, port, interface_name)
     path = parsed.path or "/"
     if parsed.query:
         path = f"{path}?{parsed.query}"

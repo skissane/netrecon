@@ -7,7 +7,6 @@ keyed by source ``rdns``.
 """
 
 import base64
-import binascii
 import contextlib
 import dataclasses
 import ipaddress
@@ -22,7 +21,7 @@ from collections.abc import Mapping, Sequence
 from datetime import datetime
 from typing import Any
 
-from netrecon.collector import lan, probing
+from netrecon.collector import dns, lan, probing
 from netrecon.collector.ingest import Observation
 from netrecon.inventory.addresses import IPAddress
 
@@ -31,18 +30,9 @@ logger = logging.getLogger(__name__)
 SOURCE = "rdns"
 
 DNS_PORT = 53
-DNS_TYPE_PTR = 12
-DNS_CLASS_IN = 1
 
-# RFC 1035 header flag masks.
-FLAG_RESPONSE = 0x8000
+# RFC 1035 header flag.
 FLAG_RECURSION_DESIRED = 0x0100
-FLAG_RCODE_MASK = 0x000F
-
-# RFC 1035 name bounds.
-_MAX_DNS_NAME_BYTES = 255
-_MAX_DNS_LABEL_BYTES = 63
-_MAX_DNS_LABELS = 128
 
 # Operational bounds.
 MAX_TARGETS = 512
@@ -63,142 +53,41 @@ class RdnsResponse:
     hostnames: tuple[str, ...]
 
 
-def encode_dns_name(name: str) -> bytes:
-    """Encode a domain name into RFC 1035 wire format (length-prefixed labels
-    terminated by a zero root label)."""
-    stripped = name.removesuffix(".")
-    if not stripped:
-        raise ValueError("DNS name must not be empty")
-    encoded = bytearray()
-    for label in stripped.split("."):
-        try:
-            raw_label = label.encode("ascii")
-        except UnicodeEncodeError as error:
-            raise ValueError(f"DNS label must be ASCII: {label!r}") from error
-        if not (1 <= len(raw_label) <= _MAX_DNS_LABEL_BYTES):
-            raise ValueError(f"DNS label length must be 1..{_MAX_DNS_LABEL_BYTES}, got {len(raw_label)}")
-        encoded.append(len(raw_label))
-        encoded.extend(raw_label)
-    encoded.append(0)
-    if len(encoded) > _MAX_DNS_NAME_BYTES:
-        raise ValueError(f"DNS name exceeds {_MAX_DNS_NAME_BYTES} wire bytes: {len(encoded)}")
-    return bytes(encoded)
-
-
 def build_ptr_query(address: IPAddress, query_id: int) -> bytes:
     """Build an RFC 1035 DNS PTR query packet for ``address``."""
     if not (0 <= query_id <= 0xFFFF):
         raise ValueError(f"Query ID must be in 0..65535, got {query_id}")
     header = struct.pack("!HHHHHH", query_id, FLAG_RECURSION_DESIRED, 1, 0, 0, 0)
-    question_name = encode_dns_name(address.reverse_pointer)
-    question_tail = struct.pack("!HH", DNS_TYPE_PTR, DNS_CLASS_IN)
+    question_name = dns.encode_name(address.reverse_pointer)
+    question_tail = struct.pack("!HH", dns.TYPE_PTR, dns.CLASS_IN)
     return header + question_name + question_tail
-
-
-def decode_dns_name(packet: bytes, offset: int) -> tuple[str, int] | None:
-    """Decode an RFC 1035 domain name (including compression pointers) starting
-    at ``offset``, returning ``(name, next_offset)`` or ``None`` if malformed."""
-    length = len(packet)
-    if offset < 0 or offset >= length:
-        return None
-
-    labels: list[str] = []
-    visited: set[int] = set()
-    pos = offset
-    next_offset: int | None = None
-    wire_bytes = 0
-
-    while pos < length:
-        if pos in visited:
-            return None
-        visited.add(pos)
-
-        label_len = packet[pos]
-        if label_len == 0:
-            wire_bytes += 1
-            if wire_bytes > _MAX_DNS_NAME_BYTES:
-                return None
-            if next_offset is None:
-                next_offset = pos + 1
-            return ".".join(labels), next_offset
-
-        label_type = label_len & 0xC0
-        if label_type == 0xC0:
-            if pos + 2 > length:
-                return None
-            pointer = ((label_len & 0x3F) << 8) | packet[pos + 1]
-            if pointer >= length or pointer in visited:
-                return None
-            if next_offset is None:
-                next_offset = pos + 2
-            pos = pointer
-            continue
-
-        if label_type != 0:
-            return None
-
-        label_start = pos + 1
-        label_end = label_start + label_len
-        if label_end > length:
-            return None
-        wire_bytes += 1 + label_len
-        if wire_bytes >= _MAX_DNS_NAME_BYTES or len(labels) >= _MAX_DNS_LABELS:
-            return None
-        labels.append(packet[label_start:label_end].decode("utf-8", errors="replace"))
-        pos = label_end
-
-    return None
 
 
 def parse_ptr_response(packet: bytes, address: IPAddress) -> RdnsResponse | None:
     """Parse an RFC 1035 DNS PTR response packet into an ``RdnsResponse``."""
-    if len(packet) < 12:
+    try:
+        response = dns.read_response(packet)
+        if response is None:
+            return None
+        answers = list(response.records(response.answer_count))
+    except dns.MalformedMessage:
         return None
-    query_id, flags, qdcount, ancount, _nscount, _arcount = struct.unpack_from("!HHHHHH", packet, 0)
-    if not (flags & FLAG_RESPONSE) or (flags & FLAG_RCODE_MASK) != 0 or ancount < 1:
+    if response.questions and response.questions[0].rstrip(".").casefold() != address.reverse_pointer.casefold():
         return None
-
-    expected_qname = address.reverse_pointer.casefold()
-    offset = 12
-    for index in range(qdcount):
-        decoded_question = decode_dns_name(packet, offset)
-        if decoded_question is None:
-            return None
-        qname, next_offset = decoded_question
-        if next_offset + 4 > len(packet):
-            return None
-        if index == 0 and qname.rstrip(".").casefold() != expected_qname:
-            return None
-        offset = next_offset + 4
 
     hostnames: list[str] = []
-    for _ in range(ancount):
-        decoded_rr = decode_dns_name(packet, offset)
-        if decoded_rr is None:
+    for record in answers:
+        if record.type != dns.TYPE_PTR or record.raw_class != dns.CLASS_IN:
+            continue
+        decoded = dns.decode_name(packet, record.start)
+        if decoded is None or decoded[1] > record.end:
             return None
-        _rr_name, next_offset = decoded_rr
-        if next_offset + 10 > len(packet):
-            return None
-        rr_type, rr_class, _ttl, rdlength = struct.unpack_from("!HHIH", packet, next_offset)
-        rdata_start = next_offset + 10
-        rdata_end = rdata_start + rdlength
-        if rdata_end > len(packet):
-            return None
-        if rr_type == DNS_TYPE_PTR and rr_class == DNS_CLASS_IN:
-            decoded_ptr = decode_dns_name(packet, rdata_start)
-            if decoded_ptr is None:
-                return None
-            ptr_name, ptr_end = decoded_ptr
-            if ptr_end > rdata_end:
-                return None
-            hostname = ptr_name.rstrip(".")
-            if hostname and not any(ord(ch) < 0x20 or ord(ch) == 0x7F for ch in hostname):
-                hostnames.append(hostname)
-        offset = rdata_end
-
+        hostname = decoded[0].rstrip(".")
+        if hostname and not any(ord(ch) < 0x20 or ord(ch) == 0x7F for ch in hostname):
+            hostnames.append(hostname)
     if not hostnames:
         return None
-    return RdnsResponse(address=address, query_id=query_id, hostnames=tuple(hostnames))
+    return RdnsResponse(address=address, query_id=response.query_id, hostnames=tuple(hostnames))
 
 
 def response_facts(response: RdnsResponse) -> tuple[tuple[str, str], ...]:
@@ -282,7 +171,7 @@ def parse(text: str, seen: datetime, known: Mapping[IPAddress, str] | None = Non
             continue
         try:
             packet_bytes = base64.b64decode(raw_packet, validate=True)
-        except binascii.Error, ValueError:
+        except ValueError:
             logger.warning("Skipping rDNS response for %s: invalid base64 packet", address)
             continue
         parsed_response = parse_ptr_response(packet_bytes, address)

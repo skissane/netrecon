@@ -193,3 +193,17 @@ def test_fetch_post() -> None:
         )
     assert result == "<ok/>"
     assert received == [(b"<req/>", "application/soap+xml")]
+
+
+@pytest.mark.parametrize(
+    ("hostname", "port", "expected"),
+    [
+        ("192.0.2.20", None, ("192.0.2.20", "192.0.2.20")),
+        ("192.0.2.20", 5357, ("192.0.2.20", "192.0.2.20:5357")),
+        ("2001:db8::20", 5357, ("2001:db8::20", "[2001:db8::20]:5357")),
+        # Only the connection needs the zone.
+        ("fe80::20", None, ("fe80::20%eth1", "[fe80::20]")),
+    ],
+)
+def test_connect_and_header_hosts(hostname: str, port: int | None, expected: tuple[str, str]) -> None:
+    assert xmlfetch._connect_and_header_hosts(hostname, port, "eth1") == expected

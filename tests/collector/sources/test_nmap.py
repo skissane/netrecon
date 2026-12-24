@@ -185,3 +185,19 @@ def test_parse_force_mac_and_drop_addresses() -> None:
 def test_validate_target_rejects_host_sentinel() -> None:
     with pytest.raises(ValueError, match="invalid address"):
         nmap.validate_target(nmap.HOST_TARGET, [ipaddress.ip_network("192.0.2.0/24")])
+
+
+def test_parse_takes_the_first_mac_and_skips_a_bad_accuracy() -> None:
+    result = nmap.parse(
+        """<nmaprun><host><status state="up"/>
+        <address addr="02:00:5e:00:00:40" addrtype="mac"/>
+        <address addr="02:00:5e:00:00:41" addrtype="mac"/>
+        <ports><port protocol="tcp" portid="80"><state state="open"/></port></ports>
+        <os><osmatch name="Example OS" accuracy="high"/></os>
+        </host></nmaprun>""",
+        SEEN,
+    )
+    assert result.summary == "1 open port (80/tcp)"
+    (observation,) = result.observations
+    assert observation.mac == "02:00:5e:00:00:40"
+    assert [key for key, _value in observation.facts] == ["service"]

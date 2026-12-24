@@ -251,6 +251,8 @@ def test_parse_skips_malformed_record_entries(caplog: pytest.LogCaptureFixture) 
             IPVersion.All,
         ),
         (("192.0.2.248/24",), ["192.0.2.248"], IPVersion.V4Only),
+        # The same address with two prefix lengths.
+        (("2001:db8:0:1::f8/64", "2001:db8:0:1::f8/128"), ["2001:db8:0:1::f8"], IPVersion.V6Only),
         (("fe80::f8/64",), ["fe80::f8"], IPVersion.V6Only),
     ],
 )

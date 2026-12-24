@@ -431,7 +431,8 @@ def test_acknowledge_all_events_and_kind_scope(admin_client: Client) -> None:
     e1.refresh_from_db()
     e2.refresh_from_db()
     e3.refresh_from_db()
-    assert e1.acknowledged and e2.acknowledged
+    assert e1.acknowledged
+    assert e2.acknowledged
     assert not e3.acknowledged
 
     # Acknowledge remaining unfiltered.
@@ -841,6 +842,23 @@ def test_cast_page_requires_login(client: Client) -> None:
     assert response["Location"] == "/admin/login/?next=/admin/cast/"
 
 
+def test_cast_page_htmx_requires_login_redirects_full_window(client: Client) -> None:
+    response = client.get("/admin/cast/", headers={"HX-Request": "true"})
+    assert response.status_code == 204
+    assert response["HX-Redirect"] == "/admin/login/?next=/admin/cast/"
+
+
+def test_cast_page_htmx_partial_response(admin_client: Client) -> None:
+    response = admin_client.get("/admin/cast/", headers={"HX-Request": "true"})
+    assert response.status_code == 200
+    content = response.content.decode()
+    assert "<html" not in content
+    assert "breadcrumbs" not in content
+    assert "htmx.min.js" not in content
+    assert "0 Cast devices" in content
+    assert "Collector: not started yet." in content
+
+
 def test_cast_links_in_top_bar_and_now_page(admin_client: Client) -> None:
     assert 'href="/admin/cast/"' in admin_client.get("/admin/").content.decode()
     assert 'href="/admin/cast/"' in admin_client.get("/admin/now/").content.decode()
@@ -851,7 +869,11 @@ def test_cast_page_empty_state_and_chrome(admin_client: Client, settings: Settin
     response = admin_client.get("/admin/cast/")
     assert response.status_code == 200
     content = response.content.decode()
-    assert '<meta http-equiv="refresh" content="45">' in content
+    assert '<meta http-equiv="refresh"' not in content
+    assert "core/vendor/htmx.min.js" in content
+    assert 'hx-get="/admin/cast/"' in content
+    assert 'hx-trigger="every 45s [' in content
+    assert "HX-Request" in response["Vary"]
     assert "core/local_times.js" in content
     assert "0 Cast devices" in content
     assert "No Google Cast devices discovered yet." in content

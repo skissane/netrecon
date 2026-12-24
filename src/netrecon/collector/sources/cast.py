@@ -32,6 +32,7 @@ from django.db import transaction
 from django.db.models import Q
 from django.utils import timezone
 from pychromecast.const import CAST_TYPE_CHROMECAST
+from pychromecast.controllers.media import MediaController
 from pychromecast.error import ChromecastConnectionError, RequestTimeout
 from pychromecast.models import CastInfo, HostServiceInfo
 
@@ -285,6 +286,20 @@ def correlate_polls(
     return updates, observations
 
 
+def _refresh_media_status(controller: MediaController, deadline: float) -> None:
+    """Ask for the media status, if there's a session and time left before ``deadline``."""
+    remaining = deadline - time.monotonic()
+    if remaining <= 0.1:
+        return
+    controller.block_until_active(timeout=min(remaining, 2.0))
+    remaining = deadline - time.monotonic()
+    if not controller.is_active or remaining <= 0.1:
+        return
+    done = threading.Event()
+    controller.update_status(callback_function=lambda _ok, _resp: done.set())
+    done.wait(timeout=remaining)
+
+
 def probe_pychromecast(address: IPAddress, *, port: int = CAST_PORT, timeout: float = HOST_TIMEOUT) -> RawCastResponse:
     """Connect to one Cast device over TCP ``port`` and read receiver/media status.
 
@@ -315,14 +330,7 @@ def probe_pychromecast(address: IPAddress, *, port: int = CAST_PORT, timeout: fl
 
         media_controller = cast.media_controller
         if app_id and not is_stand_by and media_controller.namespace in namespaces:
-            remaining = deadline - time.monotonic()
-            if remaining > 0.1:
-                media_controller.block_until_active(timeout=min(remaining, 2.0))
-                remaining = deadline - time.monotonic()
-                if media_controller.is_active and remaining > 0.1:
-                    done = threading.Event()
-                    media_controller.update_status(callback_function=lambda _ok, _resp: done.set())
-                    done.wait(timeout=remaining)
+            _refresh_media_status(media_controller, deadline)
 
         media = media_controller.status
         return RawCastResponse(
@@ -518,6 +526,24 @@ def _sync_cast_activities(
         Activity.objects.bulk_create(to_create)
 
 
+def _save_status(interface: Interface, snap: CastSnapshot, polled_at: datetime) -> None:
+    """Record a poll. One that failed clears what was playing but keeps when the device last answered."""
+    defaults: dict[str, object] = {
+        "reachable": snap.reachable,
+        "app_id": snap.app_id,
+        "app_name": snap.app_name,
+        "player_state": snap.player_state,
+        "content_id": snap.content_id,
+        "title": snap.title,
+        "subtitle": snap.subtitle,
+        "polled_at": polled_at,
+        "last_error": snap.error,
+    }
+    if snap.reachable:
+        defaults["last_reachable_at"] = polled_at
+    CastStatus.objects.update_or_create(interface=interface, defaults=defaults)
+
+
 def run(
     interface: lan.Link,
     *,
@@ -566,40 +592,8 @@ def run(
             prev_polls = _prev_polls(open_by_device.keys() | snapshots_by_device.keys())
             for update in updates:
                 iface = interfaces_by_mac.get(update.mac)
-                if iface is None:
-                    continue
-                snap = update.snapshot
-                if snap.reachable:
-                    CastStatus.objects.update_or_create(
-                        interface=iface,
-                        defaults={
-                            "reachable": True,
-                            "app_id": snap.app_id,
-                            "app_name": snap.app_name,
-                            "player_state": snap.player_state,
-                            "content_id": snap.content_id,
-                            "title": snap.title,
-                            "subtitle": snap.subtitle,
-                            "polled_at": started,
-                            "last_reachable_at": started,
-                            "last_error": "",
-                        },
-                    )
-                else:
-                    CastStatus.objects.update_or_create(
-                        interface=iface,
-                        defaults={
-                            "reachable": False,
-                            "app_id": "",
-                            "app_name": "",
-                            "player_state": CastStatus.PlayerState.UNKNOWN,
-                            "content_id": "",
-                            "title": "",
-                            "subtitle": "",
-                            "polled_at": started,
-                            "last_error": snap.error,
-                        },
-                    )
+                if iface is not None:
+                    _save_status(iface, update.snapshot, started)
             _sync_cast_activities(open_by_device, snapshots_by_device, prev_polls, started, stale_after=gap)
     except Exception as exc:
         logger.exception("Source %s failed", SOURCE)
