@@ -37,9 +37,7 @@ workflows:
     '.github/workflows/fix.yml':
         - 'actions/checkout@v7.0.1'
         - 'sjktools/repoutils@v0.6.8'
-    '.github/workflows/image.yml':
-        - 'actions/checkout@v7.0.1'
-        - 'sjktools/repoutils@v0.6.8'
+    '.github/workflows/image.yml': []
     '.github/workflows/inspect-secrets.yml':
         - 'sjktools/repoutils@v0.6.8'
 dependencies:

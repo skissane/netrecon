@@ -230,8 +230,8 @@ Run it with `sudo ./install/install.py [options]` from a checkout of the repo. R
 
 ## 10. CI/CD
 
-- **`ci.yml`** runs on PRs and on pushes to `main`: ruff, ruff format check, mypy, djlint, pytest with coverage (Codecov), and a test build of the image without pushing.
-- **`image.yml`** runs on pushes to `main` and on `v*` tags. It builds with `docker/build-push-action` and pushes to `ghcr.io/<owner>/netrecon` using `GITHUB_TOKEN` (`packages: write`). Tags: `sha-<commit>` and `latest` from `main`, and semver tags from git tags. Platform `linux/amd64` only.
+- **`ci.yml`** runs on PRs and on pushes to `master`: ruff, ruff format check, mypy, djlint, pytest with coverage, and a build and smoke test of the image. On `master`, its `publish` job pushes that tested image to `ghcr.io/<owner>/netrecon` using `GITHUB_TOKEN` (`packages: write`), tagged `sha-<commit>` and `latest`. Platform `linux/amd64` only.
+- **`image.yml`** runs on `v*` tags and adds the version tag to the commit's `sha-<commit>` image, without rebuilding it.
 - **Dependabot** updates pip/uv packages, GitHub Actions and the Docker base image.
 
 ## 11. Privacy rules for the public repo (go in `AGENTS.md`)

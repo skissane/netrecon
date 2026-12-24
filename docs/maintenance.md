@@ -19,6 +19,15 @@ Use a fine-grained personal access token for this repository with Contents read 
 A `GITHUB_TOKEN` push would trigger no CI run.
 Without the secret, `dependabot-push` fails and the PR keeps failing `just requirements-check` until fixed by hand.
 
+## Container image
+
+On pushes to master, CI's `check-and-build` job builds the image, smoke-tests it and saves it as the one-day artifact `docker-image`.
+Its `publish` job pushes that same image to `ghcr.io/skissane/netrecon` as `sha-<commit>` and `latest`, and runs nothing from the repository beside its `packages: write` token.
+If `check-and-build` fails on master, that commit gets no image and can't be installed without `--build`.
+
+Pushing a `v*` tag runs `image.yml`, which adds the version (`v1.2.3` becomes `1.2.3`) to the commit's `sha-<commit>` image without rebuilding it.
+It fails if CI hasn't published that image, so tag a commit on master, and re-run the workflow if the tag came before CI finished.
+
 ## Labels and dependency updates
 
 pyproject.toml declares every label, including the phase and decision labels, and all of them exist on GitHub.
