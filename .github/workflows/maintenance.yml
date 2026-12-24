@@ -1,54 +1,16 @@
 name: Maintenance patches
 
 on:
-  schedule:
-    - cron: '17 6 * * 2'
-  workflow_dispatch:
   pull_request:
 
 concurrency:
-  group: maintenance-${{ github.event.pull_request.number || github.ref }}
+  group: maintenance-${{ github.event.pull_request.number }}
   cancel-in-progress: true
 
 permissions:
   contents: read
 
 jobs:
-  tools:
-    if: github.event_name != 'pull_request' && github.ref == 'refs/heads/master'
-    runs-on: ubuntu-latest
-    timeout-minutes: 15
-    steps:
-      - uses: actions/checkout@v7.0.1
-        with:
-          persist-credentials: false
-      - uses: sjktools/repoutils/.github/actions/setup-uv-just@v0.6.7
-        with:
-          uv-version: "0.13.7"
-          just-version: "1.58.0"
-          enable-cache: false
-      # bump-uv.yml bumps uv.
-      - name: Select a stable just release at least a week old
-        shell: bash
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: |
-          gh api "repos/casey/just/releases?per_page=100" |
-            jq -er '[.[] | select(.draft or .prerelease | not)
-              | select((.published_at | fromdateiso8601) <= now - 604800)
-              | .tag_name | select(test("^[0-9]+\\.[0-9]+\\.[0-9]+$"))]
-              | max_by(split(".") | map(tonumber))' > "$RUNNER_TEMP/just.version"
-      - name: Update matching pins
-        run: |
-          bash .github/update-tools.sh "$(cat "$RUNNER_TEMP/just.version")"
-          git diff --exit-code -- . ':(exclude)justfile' ':(exclude).github/workflows/*.yml'
-          git diff > maintenance.patch
-      - uses: actions/upload-artifact@v7.0.2
-        with:
-          name: tools-${{ github.sha }}
-          path: maintenance.patch
-          retention-days: 7
-
   corrections:
     if: >-
       github.event_name == 'pull_request' &&

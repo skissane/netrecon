@@ -1,15 +1,10 @@
 # Repository maintenance
 
 Repository maintainers own **Maintenance patches** in Actions.
-Both use only contents read on GitHub-hosted runners, disable checkout credential persistence and setup caching, and upload run artifacts for seven days.
-Neither pushes, merges, comments, publishes or needs a deployment environment.
+Its one job uses only contents read on a GitHub-hosted runner, disables checkout credential persistence and setup caching, and uploads a run artifact for seven days.
+It doesn't push, merge, comment, publish or need a deployment environment.
 CI's `dependabot-push` job (see [Dependabot lock corrections](#dependabot-lock-corrections)), [PR Fixes](#pr-fixes), [Bump uv](#bump-uv), [Bump just](#bump-just) and [Claude](#claude-workflows) are the only automated pushes, and [Dependabot merge](#dependabot-merge) is the only automated merge.
 
-* **tools** runs Tuesday at 06:17 UTC or by manual dispatch on master.
-  It checks the latest 100 releases of just, skips prereleases and releases younger than seven days, and only raises versions.
-  Review the justfile and workflow pins together.
-  **Bump uv** handles uv.
-  [Bump just](#bump-just) opens a PR for the same kind of bump, and this patch needs no token.
 * **corrections** runs on same-repository Dependabot PRs authored and triggered by the bot.
   It reproduces the bot's package versions from the merge base, aligns direct dependency minimums, formats Python, templates and the justfile, and refreshes actions.lock.
   A different package selection fails the job for manual review.
@@ -44,7 +39,6 @@ After merging, a maintainer with issues write access runs `uv run --only-group r
 Dependabot checks uv packages, GitHub Actions and Docker images weekly with a seven-day cooldown.
 All three request `dependencies` and `type:maintenance` in place of automatic ecosystem labels.
 The only exception to version updates is the uv image, which **Bump uv** updates with the other uv pins.
-To bump just by hand, run `bash .github/update-tools.sh JUST_VERSION` with the chosen stable version.
 
 ## PR Fixes
 
@@ -95,7 +89,8 @@ To bump by hand, run `uv run --only-group repoutils repoutils dependabot-uv bump
 It opens a PR raising the justfile's `minimum-version` and every just pin in the workflows to just's newest minor release that is at least seven days old.
 It does nothing if there is no such release or that version's PR is open.
 It opens the PR with `JUST_BUMP_TOKEN` in the `just-bump` environment, which only master can deploy to.
-After merging the PR, upgrade your local just, as the justfile refuses an older one.
+To bump by hand, run `uv run --only-group repoutils repoutils just-version bump`.
+After merging a bump, upgrade your local just, as the justfile refuses an older one.
 
 Setup:
 
