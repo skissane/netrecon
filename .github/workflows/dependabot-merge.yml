@@ -16,8 +16,8 @@ name: Dependabot merge
 # that can't get Workflows write, and a merge made with it starts no CI (nor a
 # release) on the default branch.
 #
-# The main ruleset has no bypass, so each merge also needs an up-to-date head
-# with the required checks passing.
+# The token's owner can bypass the rulesets, so the command's own checks are
+# the gate.
 on:
   workflow_dispatch:
     inputs:
