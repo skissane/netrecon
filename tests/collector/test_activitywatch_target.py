@@ -30,7 +30,9 @@ def make_desktop(mac: str = "02:00:5e:00:00:01") -> Device:
 @pytest.fixture
 def call(monkeypatch: pytest.MonkeyPatch) -> Callable[..., dict[str, object]]:
     def run(**request: object) -> dict[str, object]:
-        text = json.dumps({"host_keys": ["junk", "ssh-rsa !", KEY_LINE], "os_user": "alice", **request})
+        text = json.dumps(
+            {"host_keys": ["junk", "ssh-rsa !", "ssh-rsa aGVsbG8=", KEY_LINE], "os_user": "alice", **request}
+        )
         monkeypatch.setattr("sys.stdin", io.StringIO(text))
         out = io.StringIO()
         call_command("activitywatch_target", stdout=out)
@@ -75,10 +77,28 @@ def test_ports(call: Callable[..., dict[str, object]]) -> None:
 def test_waits_for_the_ssh_source(call: Callable[..., dict[str, object]], monkeypatch: pytest.MonkeyPatch) -> None:
     now = timezone.now()
     CollectorHeartbeat.objects.create(pk=1, started=now, last_alive=now)
-    monkeypatch.setattr(time, "sleep", lambda _seconds: make_desktop())
+    sleeps = 0
+
+    def sleep(_seconds: float) -> None:
+        nonlocal sleeps
+        sleeps += 1
+        if sleeps == 2:
+            make_desktop()
+
+    monkeypatch.setattr(time, "sleep", sleep)
     assert call()["port"] == 5601
+    assert sleeps == 2
     request = ScanRequest.objects.get()
     assert (request.source, request.target, request.handled) == ("ssh", "", None)
+
+
+def test_reuses_a_queued_ssh_run(call: Callable[..., dict[str, object]], monkeypatch: pytest.MonkeyPatch) -> None:
+    now = timezone.now()
+    CollectorHeartbeat.objects.create(pk=1, started=now, last_alive=now)
+    queued = ScanRequest.objects.create(source="ssh", created=now)
+    monkeypatch.setattr(time, "sleep", lambda _seconds: make_desktop())
+    assert call()["port"] == 5601
+    assert ScanRequest.objects.get() == queued
 
 
 def test_device_errors(call: Callable[..., dict[str, object]], monkeypatch: pytest.MonkeyPatch) -> None:

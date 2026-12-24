@@ -144,6 +144,25 @@ def test_ssh_errors(
     assert "docker: command not found" in capfd.readouterr().err
 
 
+def test_system_errors(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    system = aw_deploy.System()
+    with pytest.raises(aw_deploy.DeployError, match="sleep: timed out"):
+        system.run(["sleep", "10"], timeout=0.05)
+    monkeypatch.setenv("PATH", str(tmp_path))
+    with pytest.raises(aw_deploy.DeployError, match="docker: command not found"):
+        system.run(["docker", "ps"])
+    with pytest.raises(aw_deploy.DeployError, match="ssh: command not found"):
+        system.ssh("desktop", "true")
+
+
+def test_interrupted(monkeypatch: pytest.MonkeyPatch) -> None:
+    def interrupt(*_args: object) -> None:
+        raise KeyboardInterrupt
+
+    monkeypatch.setattr(aw_deploy, "deploy", interrupt)
+    assert run() == 130
+
+
 def test_bad_port(capfd: pytest.CaptureFixture[str]) -> None:
     with pytest.raises(SystemExit):
         run("--port", "80")
