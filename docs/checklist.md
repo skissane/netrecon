@@ -53,7 +53,7 @@ Not failures: clients behind a mesh point are untested ([#41](https://github.com
 - [ ] `journalctl CONTAINER_NAME=netrecon-collector-1 | grep 'host probes'` shows `host probes via <bridge gateway> on <interface>`, not `no bridge gateway`.
 - [ ] On **This machine**'s detail page, `ssh` facts show the host's SSH banner, HASSH and host key fingerprint, and `netbios` shows a hostname if Samba is running.
   Clicking **Scan this machine** completes an on-demand nmap scan without recording the bridge IP or bridge MAC.
-- [ ] On an ActivityWatch desktop, after `aw_setup.py`, an admin target and a fresh login, `sudo python3 aw_setup.py --user USER --check` passes and the **Health** page's target check is OK.
+- [ ] On an ActivityWatch desktop, after `python3 install/aw_deploy.py ADMIN@DESKTOP --user USER` on netrecon's host and a fresh login, the same command with `--check` passes and the **Health** page's target check is OK.
 - [ ] After `ai_usage_setup.py` and an admin target per tool, `python3 install/ai_usage_setup.py --check` passes, **AI usage samples** show the limits `/usage` shows, and `claude` still works without a new login a day later.
 - [ ] `systemctl is-active netrecon-upgrade.path` is active, `/var/opt/netrecon/upgrade/status.json` shows `state: "idle"` with `preflight.ok: true`, and from inside the `web` container `/upgrade/status.json` is readable and read-only while `/upgrade/request` is writable.
 - [ ] `touch /var/opt/netrecon/upgrade/request` triggers `netrecon-upgrade.service`, transitions `status.json` from `running` to `ok`, captures `netrecon-upgrade` and `install.py --check` in `/var/opt/netrecon/upgrade/upgrade.log`, and ignores a second `touch` while running.
