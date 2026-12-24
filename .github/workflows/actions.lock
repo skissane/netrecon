@@ -6,6 +6,8 @@ workflows:
     '.github/workflows/autofix-comment.yml':
         - 'actions/checkout@v7.0.1'
         - 'sjktools/repoutils@v0.6.9'
+    '.github/workflows/bump-github-releases.yml':
+        - 'sjktools/repoutils@v0.6.9'
     '.github/workflows/bump-just.yml':
         - 'sjktools/repoutils@v0.6.9'
     '.github/workflows/bump-uv.yml':

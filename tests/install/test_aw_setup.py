@@ -5,6 +5,7 @@ import json
 import os
 import pwd
 import socket
+import tomllib
 from collections.abc import Callable, Sequence
 from datetime import UTC, datetime
 from pathlib import Path
@@ -379,6 +380,23 @@ def test_setup_errors(
     monkeypatch.setattr(system, "run", lambda args, timeout=600: "arm64\n" if args[0] == "dpkg" else "")
     with pytest.raises(aw_setup.SetupError, match="no pinned release for arm64"):
         aw_setup.ensure_awatcher(system)
+
+
+def test_awatcher_pin_matches_pins_file() -> None:
+    source = Path(aw_setup.__file__)
+    pins = tomllib.loads((source.parent / "awatcher-pins.toml").read_text())
+    [(name, digest)] = pins["releases"][pins["current"]].items()
+    assert aw_setup.AWATCHER_URL == f"https://github.com/{pins['repo']}/releases/download/{pins['current']}/{name}"
+    # Read from the source, as the `pins` fixture replaces AWATCHER_SHA256.
+    assert f'AWATCHER_SHA256 = "{digest.removeprefix("sha256:")}"' in source.read_text()
+
+
+def test_deb_version() -> None:
+    url = "https://github.com/2e3s/awatcher/releases/download/v1.2.3/"
+    assert aw_setup.deb_version(f"{url}awatcher_1.2.3-1_amd64.deb") == "1.2.3-1"
+    assert aw_setup.deb_version(f"{url}awatcher_1.2.3%2Bgit-1_amd64.deb") == "1.2.3+git-1"
+    with pytest.raises(ValueError, match="no version in the file name"):
+        aw_setup.deb_version(f"{url}awatcher.deb")
 
 
 def test_ensure_sshd_installs(system: FakeSystem, monkeypatch: pytest.MonkeyPatch) -> None:

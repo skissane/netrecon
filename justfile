@@ -287,6 +287,16 @@ just-fmt:
 just-fmt-check:
     {{ quote(just_executable()) }} --justfile {{ quote(justfile()) }} --fmt --check
 
+# Report whether a pinned GitHub release has a newer release past its cooldown (not in check, as a new release would fail unrelated PRs)
+[positional-arguments]
+github-releases-check *args:
+    {{ repoutils }} github-releases check "$@"
+
+# Pin the newest release past its cooldown of each pinned GitHub release that has one (--pr: on a new branch, in a new PR, as bump-github-releases.yml does)
+[positional-arguments]
+github-releases-bump *args:
+    {{ repoutils }} github-releases bump "$@"
+
 # Run every check (no fixes, no tests)
 check: requirements-check lint-workflows whitespace-check screenshots-dir-check sentence-per-line-check links-check doubled-spaces-check prose-check blame-ignore-revs-check lock-platforms-check check-pins actions-lock-check secrets-workflows-check variables-workflows-check check-justfile check-build-hooks check-workflows check-checkout-credentials check-dependabot lint fmt-check mypy templates-lint templates-fmt-check just-fmt-check duplicate-code-check check-repoutils-group check-labels check-agents-md
 
