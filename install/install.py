@@ -773,33 +773,40 @@ def find_network(system: System, overrides: Overrides) -> Network:
     return detect_network(link, route, overrides)
 
 
-def choose_ip_range(
-    system: System, network: Network, given: str | None, previous: str | None, *, yes: bool, dry_run: bool
-) -> ipaddress.IPv4Network:
-    """The collector's IP range: from ``--ip-range`` or asked for, then checked with ARP and confirmed."""
-    if given is None:
-        if not system.interactive():
-            raise InstallError("no terminal to prompt on; use --ip-range")
-        print(
-            "The collector needs its own IPv4 address, outside the router's DHCP pool.",
-            file=sys.stderr,
-        )
-        hint = f" [{previous}]" if previous else f" (an address in {network.subnet}, or a /32)"
-        given = system.ask(f"IP range for the collector{hint}: ").strip() or previous
-        if not given:
-            raise InstallError("no IP range given")
-    ip_range = parse_ip_range(given, network)
-    targets = list(ip_range)
+def ask_ip_range(system: System, network: Network, previous: str | None) -> str:
+    if not system.interactive():
+        raise InstallError("no terminal to prompt on; use --ip-range")
+    print(
+        "The collector needs its own IPv4 address, outside the router's DHCP pool.",
+        file=sys.stderr,
+    )
+    hint = f" [{previous}]" if previous else f" (an address in {network.subnet}, or a /32)"
+    given = system.ask(f"IP range for the collector{hint}: ").strip() or previous
+    if not given:
+        raise InstallError("no IP range given")
+    return given
+
+
+def check_ip_range_unused(system: System, network: Network, ip_range: ipaddress.IPv4Network, *, dry_run: bool) -> None:
+    """Raise if any address in ``ip_range`` answers ARP."""
     try:
-        answered = system.arp_probe(network.interface, network.mac, network.host_ip, targets)
+        answered = system.arp_probe(network.interface, network.mac, network.host_ip, list(ip_range))
     except PermissionError:
         if not dry_run:
             raise InstallError("the ARP check needs root; run with sudo") from None
         system.warn(f"skipping ARP check of {ip_range} (needs root)")
-    else:
-        if answered:
-            found = ", ".join(f"{ip} ({mac})" for ip, mac in sorted(answered.items()))
-            raise InstallError(f"addresses in {ip_range} are in use: {found}")
+        return
+    if answered:
+        found = ", ".join(f"{ip} ({mac})" for ip, mac in sorted(answered.items()))
+        raise InstallError(f"addresses in {ip_range} are in use: {found}")
+
+
+def choose_ip_range(
+    system: System, network: Network, given: str | None, previous: str | None, *, yes: bool, dry_run: bool
+) -> ipaddress.IPv4Network:
+    """The collector's IP range: from ``--ip-range`` or asked for, then checked with ARP and confirmed."""
+    ip_range = parse_ip_range(given if given is not None else ask_ip_range(system, network, previous), network)
+    check_ip_range_unused(system, network, ip_range, dry_run=dry_run)
     if not yes:
         if not system.interactive():
             raise InstallError("no terminal to prompt on; use --yes to confirm the IP range")

@@ -460,28 +460,33 @@ class CheckResult:
     detail: str
 
 
+def check_script(paths: Paths) -> CheckResult:
+    try:
+        up_to_date = paths.script.read_bytes() == paths.source.read_bytes()
+    except FileNotFoundError:
+        return CheckResult("script", FAILED, f"{paths.script} not found")
+    return CheckResult("script", OK, str(paths.script)) if up_to_date else CheckResult("script", FAILED, "out of date")
+
+
+def check_authorized_key(line: Line | None, key: str | None, sources: Sequence[str] | None) -> CheckResult:
+    """Check netrecon's ``authorized_keys`` line against the key and addresses expected, where known."""
+    if line is None:
+        return CheckResult("authorized_keys", FAILED, "no netrecon line")
+    if key is not None and line.key != key:
+        return CheckResult("authorized_keys", FAILED, "different key")
+    missing = [addr for addr in sources or () if addr not in line.sources]
+    if missing:
+        return CheckResult("authorized_keys", FAILED, f"missing {','.join(missing)}")
+    return CheckResult("authorized_keys", OK, f"from {','.join(line.sources)}")
+
+
 def check(args: argparse.Namespace, system: System, paths: Paths) -> None:
     key, expected_sources = resolve_check_config(system, args)
-    results = []
-    try:
-        installed_ok = paths.script.read_bytes() == paths.source.read_bytes()
-    except FileNotFoundError:
-        results.append(CheckResult("script", FAILED, f"{paths.script} not found"))
-    else:
-        detail = str(paths.script) if installed_ok else "out of date"
-        results.append(CheckResult("script", OK if installed_ok else FAILED, detail))
     try:
         line = parse_line(paths.authorized_keys.read_text())
     except FileNotFoundError:
         line = None
-    if line is None:
-        results.append(CheckResult("authorized_keys", FAILED, "no netrecon line"))
-    elif key is not None and line.key != key:
-        results.append(CheckResult("authorized_keys", FAILED, "different key"))
-    elif expected_sources is not None and (missing := [addr for addr in expected_sources if addr not in line.sources]):
-        results.append(CheckResult("authorized_keys", FAILED, f"missing {','.join(missing)}"))
-    else:
-        results.append(CheckResult("authorized_keys", OK, f"from {','.join(line.sources)}"))
+    results = [check_script(paths), check_authorized_key(line, key, expected_sources)]
     command = shlex.split(line.command) if line and line.command else [str(paths.script)]
     tools = usable_tools(find_tools(system))
     if not tools:

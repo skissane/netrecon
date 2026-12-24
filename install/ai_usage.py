@@ -36,7 +36,7 @@ import subprocess
 import sys
 import tempfile
 import time
-from collections.abc import Callable, Iterator, Sequence
+from collections.abc import Callable, Iterator, Mapping, Sequence
 from pathlib import Path
 from typing import Any
 
@@ -175,6 +175,22 @@ def _failure(entry: dict[str, Any]) -> str:
 # --- codex ---------------------------------------------------------------------------
 
 
+def _codex_result(reply: Mapping[str, Any], method: str) -> dict[str, Any]:
+    """The result in a reply to ``method``. Raises ``ProbeError`` with the code and message if it's an error."""
+    result = reply.get("result")
+    if "error" not in reply and isinstance(result, dict):
+        return result
+    error = reply.get("error")
+    details = []
+    if isinstance(error, dict):
+        if isinstance(error.get("code"), int):
+            details.append(str(error["code"])[:12])
+        if isinstance(error.get("message"), str):
+            details.append(" ".join(error["message"].split())[:150])
+    suffix = f" ({', '.join(details)})" if details else ""
+    raise ProbeError(f"{method} failed{suffix}")
+
+
 def codex_request(
     proc: subprocess.Popen[bytes], pending: bytearray, request_id: int, method: str, params: dict[str, Any]
 ) -> dict[str, Any]:
@@ -192,23 +208,10 @@ def codex_request(
         if end >= 0:
             line = pending[:end]
             del pending[: end + 1]
-            if not line.strip():
-                continue
-            reply = json.loads(line)
-            if not isinstance(reply, dict) or reply.get("id") != request_id:
-                continue
-            result = reply.get("result")
-            if "error" in reply or not isinstance(result, dict):
-                error = reply.get("error")
-                details = []
-                if isinstance(error, dict):
-                    if isinstance(error.get("code"), int):
-                        details.append(str(error["code"])[:12])
-                    if isinstance(error.get("message"), str):
-                        details.append(" ".join(error["message"].split())[:150])
-                suffix = f" ({', '.join(details)})" if details else ""
-                raise ProbeError(f"{method} failed{suffix}")
-            return result
+            reply = json.loads(line) if line.strip() else None
+            if isinstance(reply, dict) and reply.get("id") == request_id:
+                return _codex_result(reply, method)
+            continue
         remaining = deadline - time.monotonic()
         if remaining <= 0 or not select.select([proc.stdout], [], [], remaining)[0]:
             raise ProbeError(f"timeout waiting for {method}")

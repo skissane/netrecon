@@ -4,13 +4,13 @@ import contextlib
 import re
 import statistics
 from collections import defaultdict
-from collections.abc import Collection, Mapping, Sequence
+from collections.abc import Collection, Iterable, Mapping, Sequence
 from dataclasses import dataclass, replace
 from datetime import datetime, timedelta
 from urllib.parse import urlencode
 
 from django.contrib import admin, messages
-from django.db.models import F, Window
+from django.db.models import F, QuerySet, Window
 from django.db.models.functions import RowNumber
 from django.http import HttpRequest, HttpResponse
 from django.template.defaultfilters import pluralize
@@ -691,6 +691,128 @@ def filter_section_limits(section: TargetSection, limits_key: str, *, show_hidde
     )
 
 
+@dataclass(frozen=True)
+class _LimitHistory:
+    """One limit's points, oldest first, and its latest group and name."""
+
+    group: str
+    name: str
+    points: list[LimitPoint]
+    # From the latest sample, if that has the limit.
+    latest: AiUsageLimit | None
+
+
+def _limit_histories(
+    historical_samples: Sequence[AiUsageSample], latest_sample: AiUsageSample | None
+) -> dict[str, _LimitHistory]:
+    """Each limit's history by key, ordered by group. The latest sample may be older than the history's cutoff."""
+    points: dict[str, list[LimitPoint]] = defaultdict(list)
+    latest: dict[str, AiUsageLimit] = {}
+    names: dict[str, tuple[str, str]] = {}
+    samples = list(historical_samples)
+    if latest_sample is not None:
+        latest = {limit.key: limit for limit in latest_sample.limits.all()}
+        samples.append(latest_sample)
+    for sample in samples:
+        for limit in sample.limits.all():
+            names[limit.key] = (limit.group, limit.name)
+            limit_points = points[limit.key]
+            # The latest sample is usually the last of the historical ones too.
+            if sample is latest_sample and limit_points and limit_points[-1].taken_at >= sample.taken_at:
+                continue
+            limit_points.append(
+                LimitPoint(taken_at=sample.taken_at, used_fraction=limit.used_fraction, resets_at=limit.resets_at)
+            )
+    return {
+        key: _LimitHistory(*names[key], points[key], latest.get(key))
+        for key in sorted(points, key=lambda key: (names[key][0].casefold(), key))
+    }
+
+
+def _overview_row(
+    key: str,
+    limit: AiUsageLimit,
+    *,
+    label: str,
+    hidden: bool,
+    period: timedelta | None,
+    burndown: BurndownSummary | None,
+    now: datetime,
+) -> LimitOverviewRow:
+    used_pct = max(0.0, limit.used_fraction) * 100.0
+    return LimitOverviewRow(
+        key=key,
+        hidden=hidden,
+        period=period,
+        group=limit.group,
+        label=label,
+        used_pct=used_pct,
+        bar_pct=min(100.0, used_pct),
+        is_exceeded=limit.used_fraction >= 1.0,
+        resets_at=limit.resets_at,
+        resets_at_iso=format_utc_iso(limit.resets_at) if limit.resets_at else "",
+        reset_countdown=_reset_countdown(limit.resets_at, now),
+        pacing_status=burndown.status if burndown is not None else "",
+        pacing_label=burndown.status_label if burndown is not None else "",
+    )
+
+
+def _history_chart(points: Sequence[LimitPoint], range_cutoff: datetime | None, now: datetime) -> UsageHistoryChart:
+    """A chart of ``points`` from ``range_cutoff`` to now, or of just the time they span without one."""
+    span_start, span_end = points[0].taken_at, points[-1].taken_at
+    if range_cutoff is not None:
+        span_start = min(range_cutoff, span_start)
+        span_end = max(now, span_end)
+    return build_usage_history_chart(points, span_start=span_start, span_end=span_end, resets=detect_resets(points))
+
+
+def _detail_card(
+    key: str,
+    history: _LimitHistory,
+    *,
+    label: str,
+    hidden: bool,
+    period: timedelta | None,
+    burndown: BurndownSummary | None,
+    range_cutoff: datetime | None,
+    now: datetime,
+) -> LimitDetailCard:
+    last_point = history.points[-1]
+    shown_points = [point for point in history.points if range_cutoff is None or point.taken_at >= range_cutoff]
+    shown_points = shown_points or [last_point]
+
+    burndown_chart: BurndownChart | None = None
+    burndown_note = ""
+    if burndown is not None:
+        burndown_chart = build_burndown_chart(
+            burndown.period_points,
+            period_start=burndown.period_start,
+            resets_at=burndown.resets_at,
+            now=now,
+        )
+    elif last_point.resets_at is None:
+        burndown_note = "No reset time"
+    else:
+        burndown_note = "Period length unknown"
+
+    return LimitDetailCard(
+        key=key,
+        hidden=hidden,
+        period=period,
+        group=history.group,
+        label=label,
+        used_pct=max(0.0, last_point.used_fraction) * 100.0,
+        resets_at=last_point.resets_at,
+        resets_at_iso=format_utc_iso(last_point.resets_at) if last_point.resets_at else "",
+        reset_countdown=_reset_countdown(last_point.resets_at, now),
+        history_chart=_history_chart(shown_points, range_cutoff, now),
+        burndown=burndown,
+        burndown_chart=burndown_chart,
+        burndown_note=burndown_note,
+        sample_count=len(shown_points),
+    )
+
+
 def _build_target_section(
     target: AiUsageTarget,
     *,
@@ -703,117 +825,31 @@ def _build_target_section(
 ) -> TargetSection:
     device_name, device_is_unnamed = _device_display_name(target.device)
 
-    all_points_by_key: dict[str, list[LimitPoint]] = defaultdict(list)
-    meta_by_key: dict[str, tuple[str, str]] = {}
-    for sample in historical_samples:
-        for limit in sample.limits.all():
-            all_points_by_key[limit.key].append(
-                LimitPoint(taken_at=sample.taken_at, used_fraction=limit.used_fraction, resets_at=limit.resets_at)
-            )
-            meta_by_key[limit.key] = (limit.group, limit.name)
-
-    latest_limits_by_key: dict[str, AiUsageLimit] = {}
-    if latest_sample is not None:
-        for limit in latest_sample.limits.all():
-            latest_limits_by_key[limit.key] = limit
-            meta_by_key[limit.key] = (limit.group, limit.name)
-            if not all_points_by_key[limit.key] or all_points_by_key[limit.key][-1].taken_at < latest_sample.taken_at:
-                all_points_by_key[limit.key].append(
-                    LimitPoint(
-                        taken_at=latest_sample.taken_at,
-                        used_fraction=limit.used_fraction,
-                        resets_at=limit.resets_at,
-                    )
-                )
-
-    ordered_keys = sorted(
-        set(latest_limits_by_key) | set(all_points_by_key),
-        key=lambda k: (meta_by_key.get(k, ("", ""))[0].casefold(), k),
-    )
-
     overview_limits: list[LimitOverviewRow] = []
     detail_limits: list[LimitDetailCard] = []
-
-    for key in ordered_keys:
-        group, name = meta_by_key.get(key, ("", ""))
-        label = _limit_display_label(key, group, name, target.tool)
-        full_points = all_points_by_key[key]
-        window = infer_window_duration(key, name, full_points)
-        burndown = build_burndown(full_points, window=window, now=now)
-
-        latest_limit = latest_limits_by_key.get(key)
-        if latest_limit is not None:
-            used_pct = max(0.0, latest_limit.used_fraction) * 100.0
+    for key, history in _limit_histories(historical_samples, latest_sample).items():
+        label = _limit_display_label(key, history.group, history.name, target.tool)
+        hidden = key in hidden_keys
+        period = infer_window_duration(key, history.name, history.points)
+        burndown = build_burndown(history.points, window=period, now=now)
+        if history.latest is not None:
             overview_limits.append(
-                LimitOverviewRow(
-                    key=key,
-                    hidden=key in hidden_keys,
-                    period=window,
-                    group=group,
-                    label=label,
-                    used_pct=used_pct,
-                    bar_pct=min(100.0, used_pct),
-                    is_exceeded=latest_limit.used_fraction >= 1.0,
-                    resets_at=latest_limit.resets_at,
-                    resets_at_iso=format_utc_iso(latest_limit.resets_at) if latest_limit.resets_at else "",
-                    reset_countdown=_reset_countdown(latest_limit.resets_at, now),
-                    pacing_status=burndown.status if burndown is not None else "",
-                    pacing_label=burndown.status_label if burndown is not None else "",
+                _overview_row(
+                    key, history.latest, label=label, hidden=hidden, period=period, burndown=burndown, now=now
                 )
             )
-
-        window_points = (
-            [p for p in full_points if p.taken_at >= range_cutoff] if range_cutoff is not None else list(full_points)
+        detail_limits.append(
+            _detail_card(
+                key,
+                history,
+                label=label,
+                hidden=hidden,
+                period=period,
+                burndown=burndown,
+                range_cutoff=range_cutoff,
+                now=now,
+            )
         )
-        if not window_points and full_points:
-            window_points = [full_points[-1]]
-
-        if window_points:
-            resets = detect_resets(window_points)
-            span_start = range_cutoff if range_cutoff is not None else window_points[0].taken_at
-            span_end = max(now, window_points[-1].taken_at) if range_cutoff is not None else window_points[-1].taken_at
-            if span_start > window_points[0].taken_at:
-                span_start = window_points[0].taken_at
-            history_chart = build_usage_history_chart(
-                window_points,
-                span_start=span_start,
-                span_end=span_end,
-                resets=resets,
-            )
-
-            burndown_chart: BurndownChart | None = None
-            burndown_note = ""
-            if burndown is not None:
-                burndown_chart = build_burndown_chart(
-                    burndown.period_points,
-                    period_start=burndown.period_start,
-                    resets_at=burndown.resets_at,
-                    now=now,
-                )
-            elif full_points[-1].resets_at is None:
-                burndown_note = "No reset time"
-            else:
-                burndown_note = "Period length unknown"
-
-            last_point = full_points[-1]
-            detail_limits.append(
-                LimitDetailCard(
-                    key=key,
-                    hidden=key in hidden_keys,
-                    period=window,
-                    group=group,
-                    label=label,
-                    used_pct=max(0.0, last_point.used_fraction) * 100.0,
-                    resets_at=last_point.resets_at,
-                    resets_at_iso=format_utc_iso(last_point.resets_at) if last_point.resets_at else "",
-                    reset_countdown=_reset_countdown(last_point.resets_at, now),
-                    history_chart=history_chart,
-                    burndown=burndown,
-                    burndown_chart=burndown_chart,
-                    burndown_note=burndown_note,
-                    sample_count=len(window_points),
-                )
-            )
 
     last_poll = target.last_success_at or target.last_attempt_at
     freshness_label = (
@@ -852,6 +888,56 @@ def _build_target_section(
     )
 
 
+def _newest_samples(samples: QuerySet[AiUsageSample], per_target: int) -> QuerySet[AiUsageSample]:
+    """The ``per_target`` newest of each target's ``samples``, with their limits."""
+    return (
+        samples.annotate(
+            row=Window(RowNumber(), partition_by=[F("target_id")], order_by=[F("taken_at").desc(), F("pk").desc()])
+        )
+        .filter(row__lte=per_target)
+        .prefetch_related("limits")
+    )
+
+
+def _history_cutoff(range_cutoff: datetime | None, latest_samples: Iterable[AiUsageSample]) -> datetime | None:
+    """``range_cutoff``, or the start of the earliest active period if that's sooner: a 24-hour view
+    still needs a 7-day limit's whole current period for its burn-down chart."""
+    if range_cutoff is None:
+        return None
+    cutoff = range_cutoff
+    for sample in latest_samples:
+        for limit in sample.limits.all():
+            window = infer_window_duration(limit.key, limit.name, ())
+            if limit.resets_at is not None and window is not None:
+                cutoff = min(cutoff, limit.resets_at - window)
+    return cutoff
+
+
+def _sample_history(samples: QuerySet[AiUsageSample]) -> tuple[dict[int, list[AiUsageSample]], set[int]]:
+    """Each target's newest samples, oldest first, and the targets that had more than ``MAX_SAMPLES_PER_TARGET``."""
+    history: dict[int, list[AiUsageSample]] = defaultdict(list)
+    for sample in _newest_samples(samples, MAX_SAMPLES_PER_TARGET + 1):
+        history[sample.target_id].append(sample)
+    truncated = {target_id for target_id, kept in history.items() if len(kept) > MAX_SAMPLES_PER_TARGET}
+    for target_id, kept in history.items():
+        kept.sort(key=lambda sample: (sample.taken_at, sample.pk))
+        history[target_id] = kept[-MAX_SAMPLES_PER_TARGET:]
+    return history, truncated
+
+
+def _summary_counts(sections: Sequence[TargetSection], ignored_count: int) -> list[str]:
+    error_count = sum(1 for section in sections if section.last_error)
+    disabled_count = sum(1 for section in sections if not section.enabled)
+    counts: list[str] = []
+    if error_count:
+        counts.append(f"{error_count} with error{pluralize(error_count)}")
+    if disabled_count:
+        counts.append(f"{disabled_count} disabled")
+    if ignored_count:
+        counts.append(f"{ignored_count} ignored")
+    return counts
+
+
 def ai_usage_page(request: HttpRequest) -> HttpResponse:
     """Render the AI tool usage overview, history charts, and burn-down/pacing view."""
     now = timezone.now()
@@ -885,58 +971,13 @@ def ai_usage_page(request: HttpRequest) -> HttpResponse:
         ignored_count = AiUsageTarget.objects.filter(device__ignored=True).count()
 
     targets = list(targets_qs)
-    target_ids = [target.pk for target in targets]
 
-    latest_by_target: dict[int, AiUsageSample] = {}
-    history_by_target: dict[int, list[AiUsageSample]] = defaultdict(list)
-    truncated_targets: set[int] = set()
-
-    if target_ids:
-        latest_samples = (
-            AiUsageSample.objects.filter(target_id__in=target_ids)
-            .annotate(
-                row=Window(RowNumber(), partition_by=[F("target_id")], order_by=[F("taken_at").desc(), F("pk").desc()])
-            )
-            .filter(row=1)
-            .prefetch_related("limits")
-        )
-        for sample in latest_samples:
-            latest_by_target[sample.target_id] = sample
-
-        # Extend fetch cutoff back to the earliest active period start so 24h views
-        # still have full current-period history for 7-day burn-down charts.
-        fetch_cutoff = range_cutoff
-        if fetch_cutoff is not None:
-            for latest_sample in latest_by_target.values():
-                for limit in latest_sample.limits.all():
-                    if limit.resets_at is None:
-                        continue
-                    window = infer_window_duration(limit.key, limit.name, ())
-                    if window is not None:
-                        period_start = limit.resets_at - window
-                        if period_start < fetch_cutoff:
-                            fetch_cutoff = period_start
-
-        history_qs = AiUsageSample.objects.filter(target_id__in=target_ids)
-        if fetch_cutoff is not None:
-            history_qs = history_qs.filter(taken_at__gte=fetch_cutoff)
-        history_samples = (
-            history_qs.annotate(
-                row=Window(RowNumber(), partition_by=[F("target_id")], order_by=[F("taken_at").desc(), F("pk").desc()])
-            )
-            .filter(row__lte=MAX_SAMPLES_PER_TARGET + 1)
-            .prefetch_related("limits")
-        )
-        for sample in history_samples:
-            history_by_target[sample.target_id].append(sample)
-
-        for tid, samples in history_by_target.items():
-            if len(samples) > MAX_SAMPLES_PER_TARGET:
-                truncated_targets.add(tid)
-                samples.sort(key=lambda s: (s.taken_at, s.pk))
-                history_by_target[tid] = samples[-MAX_SAMPLES_PER_TARGET:]
-            else:
-                samples.sort(key=lambda s: (s.taken_at, s.pk))
+    samples = AiUsageSample.objects.filter(target__in=targets)
+    latest_by_target = {sample.target_id: sample for sample in _newest_samples(samples, 1)}
+    history_cutoff = _history_cutoff(range_cutoff, latest_by_target.values())
+    if history_cutoff is not None:
+        samples = samples.filter(taken_at__gte=history_cutoff)
+    history_by_target, truncated_targets = _sample_history(samples)
 
     hidden_keys_by_tool: dict[str, set[str]] = defaultdict(set)
     for tool, key in AiUsageLimitPreference.objects.filter(hidden=True).values_list("tool", "key"):
@@ -961,16 +1002,6 @@ def ai_usage_page(request: HttpRequest) -> HttpResponse:
         filter_section_limits(section, params.limits_key, show_hidden=params.show_hidden) for section in all_sections
     )
 
-    error_count = sum(1 for section in sections if section.last_error)
-    disabled_count = sum(1 for section in sections if not section.enabled)
-    summary_counts: list[str] = []
-    if error_count:
-        summary_counts.append(f"{error_count} with error{pluralize(error_count)}")
-    if disabled_count:
-        summary_counts.append(f"{disabled_count} disabled")
-    if ignored_count:
-        summary_counts.append(f"{ignored_count} ignored")
-
     context = {
         **admin.site.each_context(request),
         "title": "AI usage",
@@ -979,7 +1010,7 @@ def ai_usage_page(request: HttpRequest) -> HttpResponse:
         "schedule_row": schedule_row,
         "sections": sections,
         "target_count": len(sections),
-        "summary_counts": summary_counts,
+        "summary_counts": _summary_counts(sections, ignored_count),
         "range_key": params.range_key,
         "range_links": _range_links(params),
         "limits_key": params.limits_key,

@@ -242,6 +242,28 @@ def _os_matches(host: ET.Element) -> list[tuple[int, str, ET.Element]]:
     ]
 
 
+@dataclasses.dataclass(frozen=True)
+class _HostScan:
+    """What nmap found on one host that's up."""
+
+    open_ports: list[str]
+    facts: set[tuple[str, str]]
+    # The likeliest operating system's accuracy and label.
+    best_os: tuple[int, str] | None
+
+
+def _parse_host(host: ET.Element) -> _HostScan:
+    open_ports, facts = _open_ports(host)
+    for hostname in host.findall("hostnames/hostname"):
+        facts |= _attribute_fact(hostname, "name", "hostname")
+    os_matches = _os_matches(host)
+    for _accuracy, os_label, osmatch in os_matches:
+        facts.add(("os", os_label))
+        for osclass in osmatch.findall("osclass"):
+            facts |= _attribute_fact(osclass, "type", "device_type")
+    return _HostScan(open_ports, facts, best_os=os_matches[0][:2] if os_matches else None)
+
+
 def parse(
     xml_text: str,
     seen: datetime,
@@ -278,22 +300,15 @@ def parse(
             continue
         any_host_up = True
 
-        open_ports, facts = _open_ports(host)
-        all_open_ports.update(open_ports)
-        for hostname in host.findall("hostnames/hostname"):
-            facts |= _attribute_fact(hostname, "name", "hostname")
-        for accuracy, os_label, osmatch in _os_matches(host):
-            facts.add(("os", os_label))
-            if accuracy > best_os_accuracy:
-                best_os_accuracy, best_os_label = accuracy, os_label
-            for osclass in osmatch.findall("osclass"):
-                facts |= _attribute_fact(osclass, "type", "device_type")
+        scan = _parse_host(host)
+        all_open_ports.update(scan.open_ports)
+        if scan.best_os is not None and scan.best_os[0] > best_os_accuracy:
+            best_os_accuracy, best_os_label = scan.best_os
 
         address, xml_mac = _host_addresses(host)
-        if force_mac is not None:
-            mac = _valid_mac(force_mac)
-        else:
-            mac = xml_mac or _valid_mac(fallback_mac) or (_valid_mac(known_macs.get(address)) if address else None)
+        known_mac = known_macs.get(address) if address else None
+        candidates = (xml_mac, fallback_mac, known_mac) if force_mac is None else (force_mac,)
+        mac = next((mac for raw_mac in candidates if (mac := _valid_mac(raw_mac)) is not None), None)
         if mac is None:
             logger.warning("Skipping nmap host %s: no known MAC address", address or "(unknown)")
             continue
@@ -304,7 +319,7 @@ def parse(
                 source=SOURCE,
                 seen=seen,
                 address=None if drop_addresses else address,
-                facts=tuple(sorted(facts)),
+                facts=tuple(sorted(scan.facts)),
             )
         )
 
