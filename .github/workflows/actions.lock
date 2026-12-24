@@ -36,11 +36,10 @@ workflows:
         - 'sjktools/repoutils@v0.6.8'
     '.github/workflows/fix.yml':
         - 'actions/checkout@v7.0.1'
-        - 'actions/upload-artifact@v7.0.2'
         - 'sjktools/repoutils@v0.6.8'
     '.github/workflows/image.yml':
         - 'actions/checkout@v7.0.1'
-        - 'docker/login-action@v4.8.0'
+        - 'sjktools/repoutils@v0.6.8'
     '.github/workflows/inspect-secrets.yml':
         - 'sjktools/repoutils@v0.6.8'
 dependencies:
@@ -109,6 +108,7 @@ dependencies:
             - 'actions/upload-artifact@v7.0.2'
             - 'anthropics/claude-code-action@v1.0.298'
             - 'astral-sh/setup-uv@v10.4.2'
+            - 'docker/login-action@v4.8.0'
             - 'extractions/setup-just@v4.0.0'
     'skissane/exolot@v0.7.0':
         ref: 'v0.7.0'

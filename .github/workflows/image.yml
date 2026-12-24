@@ -13,8 +13,10 @@ concurrency:
   cancel-in-progress: false
   queue: max
 
-permissions:
-  contents: read
+permissions: {}
+
+env:
+  PYTHONUNBUFFERED: "1"
 
 jobs:
   publish:
@@ -28,27 +30,22 @@ jobs:
         with:
           persist-credentials: false
 
-      - name: Log in to GHCR
-        uses: docker/login-action@v4.8.0
-        with:
-          registry: ghcr.io
-          username: ${{ github.actor }}
-          password: ${{ secrets.GITHUB_TOKEN }}
-
-      - name: Build, tag and push
+      - name: Build
+        id: build
         env:
-          OWNER: ${{ github.repository_owner }}
           SHA: ${{ github.sha }}
           REF_TYPE: ${{ github.ref_type }}
           REF_NAME: ${{ github.ref_name }}
         run: |
-          image="ghcr.io/${OWNER,,}/netrecon"
-          docker build --build-arg NETRECON_COMMIT_ID="$SHA" -t "$image:sha-$SHA" .
-          docker push "$image:sha-$SHA"
+          docker build --build-arg NETRECON_COMMIT_ID="$SHA" -t netrecon:build .
           if [ "$REF_TYPE" = tag ]; then
-            docker tag "$image:sha-$SHA" "$image:${REF_NAME#v}"
-            docker push "$image:${REF_NAME#v}"
-          else
-            docker tag "$image:sha-$SHA" "$image:latest"
-            docker push "$image:latest"
+            echo "version=${REF_NAME#v}" >> "$GITHUB_OUTPUT"
           fi
+
+      - name: Push to GHCR
+        uses: sjktools/repoutils/.github/actions/ghcr-push@v0.6.8
+        with:
+          local-image: netrecon:build
+          sha-prefix: sha-
+          latest: ${{ github.ref_type != 'tag' }}
+          extra-tag: ${{ steps.build.outputs.version }}

@@ -1,6 +1,6 @@
 set minimum-version := '1.58.0'
 
-repoutils := 'uv run --only-group repoutils repoutils'
+repoutils := "uv run --project " + quote(justfile_directory()) + " --only-group repoutils repoutils"
 
 # Dummy assignment, so every recipe run sets up the repo's local Git config
 # (see `repoutils git-config-setup`). `eager` makes just evaluate it even though
@@ -198,17 +198,16 @@ coverage:
     uv run --group dev pytest --cov=src/netrecon --cov=install --cov-report=term --cov-report=xml --junitxml=junit.xml -o junit_family=legacy
 
 # Measure changed lines and branches against the merge base
-patch-coverage base='origin/master': coverage (diff-cover base)
+patch-coverage base='': coverage (diff-cover base)
 
-# Report changed-line and branch coverage from an existing coverage.xml
-[positional-arguments]
-diff-cover base='origin/master' *args:
-    base="$1"; shift; uv run --locked --group dev diff-cover coverage.xml --branch-coverage --compare-branch="$base" "$@"
+# Report coverage of the lines changed since base (default: origin/$GITHUB_BASE_REF if set, else origin/master) from an existing coverage.xml (extra args go to diff-cover)
+diff-cover base='' *args:
+    uv run --locked --group dev diff-cover coverage.xml --compare-branch={{ quote(if base != '' { base } else if env('GITHUB_BASE_REF', '') != '' { 'origin/' + env('GITHUB_BASE_REF') } else { 'origin/master' }) }} --branch-coverage {{ args }}
 
 # Wait for the base commit's project coverage status (owner/repo and SHA)
 [positional-arguments]
 wait-for-base-coverage *args:
-    uv run --locked --only-group repoutils repoutils wait-for-base-coverage "$@"
+    {{ repoutils }} wait-for-base-coverage "$@"
 
 # Post a patch coverage report (default patch-coverage.md) to a PR as a comment, or update the existing one (--output <file> writes it there instead)
 [positional-arguments]
