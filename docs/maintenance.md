@@ -1,20 +1,10 @@
 # Repository maintenance
 
-Repository maintainers own **Maintenance patches** in Actions.
-Its one job uses only contents read on a GitHub-hosted runner, disables checkout credential persistence and setup caching, and uploads a run artifact for seven days.
-It doesn't push, merge, comment, publish or need a deployment environment.
-CI's `dependabot-push` job (see [Dependabot lock corrections](#dependabot-lock-corrections)), [PR Fixes](#pr-fixes), [Bump uv](#bump-uv), [Bump just](#bump-just) and [Claude](#claude-workflows) are the only automated pushes, and [Dependabot merge](#dependabot-merge) is the only automated merge.
+Dependabot PRs are corrected in two ways.
+CI's `dependabot-push` job pushes the `pyproject.toml` minimums and `uv.lock` without being asked (see [Dependabot lock corrections](#dependabot-lock-corrections)).
+For formatting or a stale `actions.lock`, comment `/autofix` on the PR (see [PR Fixes](#pr-fixes)).
 
-* **corrections** runs on same-repository Dependabot PRs authored and triggered by the bot.
-  It reproduces the bot's package versions from the merge base, aligns direct dependency minimums, formats Python, templates and the justfile, and refreshes actions.lock.
-  A different package selection fails the job for manual review.
-  CI's `dependabot-push` already pushes the `pyproject.toml` and `uv.lock` part (see [Dependabot lock corrections](#dependabot-lock-corrections)), so the patch matters for formatting and actions.lock.
-
-Download the artifact named for the exact checkout SHA.
-An empty patch means no changes.
-Treat the patch as untrusted, inspect it and check that the branch still points at that SHA.
-Run `git apply --check maintenance.patch` then `git apply maintenance.patch` in a clean checkout and run `just check` before proposing changes.
-Never feed PR artifacts directly into a privileged job.
+`dependabot-push`, [PR Fixes](#pr-fixes), [Bump uv](#bump-uv), [Bump just](#bump-just) and [Claude](#claude-workflows) are the only automated pushes, and [Dependabot merge](#dependabot-merge) is the only automated merge.
 
 ## Dependabot lock corrections
 
@@ -197,7 +187,7 @@ The main ruleset follows the default branch (master), blocks deletion and force 
 Admins follow the same rules, with zero required approvals so a sole maintainer can merge after CI passes.
 CI's `test`, `check-and-build` and `coverage` jobs are required.
 GitHub Actions reported `test` successfully on [ordinary PR #161](https://github.com/skissane/netrecon/actions/runs/49062716918/job/150917839749) and [Dependabot PR #141](https://github.com/skissane/netrecon/actions/runs/49052308814/job/150884011165).
-Keep conditional reports and maintenance jobs optional because they can be skipped.
+Keep conditional jobs, such as the reports, optional because they can be skipped.
 
 The Actions defaults limit token access to read, disable bot PR approval and require approval for all external fork contributors.
 Thirty days of log and artifact retention allows time to investigate failures while limiting storage.
