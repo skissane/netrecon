@@ -54,7 +54,9 @@ Posting needs a `SCREENSHOTS_TOKEN` Actions secret: a fine-grained personal acce
 `just check-justfile` checks recipe names and dependencies against the repoutils standard.
 The omissions in `pyproject.toml` explain which recipes do not apply here.
 `just check-pins` checks tool versions and consistent action references.
-`just duplicate-code-check` fails on copy-pasted blocks of more than 20 lines in `src`, found with pylint.
+`just duplicate-code-check` fails on copy-pasted blocks of more than 10 lines in `src` and `tests`, found with pylint.
+Lower `min-similarity-lines` in `pyproject.toml` when a refactor allows it, and never raise it.
+If removing a copy would make the code worse, wrap it in `# pylint: disable=duplicate-code` and `# pylint: enable=duplicate-code`.
 `just check-agents-md` checks this file stays within the 32 KiB that Codex reads.
 `just actions-lock-check` verifies the workflow lock and `just actions-lock` refreshes it.
 
@@ -84,13 +86,14 @@ Running any `just` recipe points Git's `blame.ignoreRevsFile` at that file, and 
 - `src/netrecon/` is the Django project: `settings.py`, `urls.py`, the custom admin site (`admin_site.py`) and gunicorn's settings (`gunicorn_conf.py`: the access log).
 - `src/netrecon/core/` holds shared pieces: the `/healthz/` view, the SQLite connection class (`database.py`, which creates the database file group-writable) and management commands: `ensure_superuser`, and `migrate_with_backup`, which the `migrate` service runs.
 - `src/netrecon/inventory/` holds the data model (devices, interfaces, address sightings, facts, scan runs, events) and its admin, plus pure MAC and IP helpers in `addresses.py`.
-- `src/netrecon/collector/` is the long-running collector (`manage.py collector`): `scheduler.py` runs jobs on their intervals, `runner.py` defines the jobs (one per source) and starts the scheduler, `lan.py` finds the LAN interface and the host's bridge gateway, `ingest.py` writes observations to the inventory, `health.py` holds the health checks (shown on the admin's Health page and printed by `manage.py healthcheck`, which `install.py --check` runs), `xmlfetch.py` holds the bounded HTTP fetch and hardened XML parser for device descriptions, `multicast.py` sends the SSDP and WS-Discovery multicast queries and collects the replies, `packets.py` holds the stateless packet parsers for passive discovery, `sshkey.py` holds netrecon's SSH client key (for the ActivityWatch and AI usage sources), `adb_server.py` runs netrecon's own adb server and holds its adb key, and `sources/` holds one module per discovery source, plus `adb_pair.py`, which carries out the Android page's requests.
+- `src/netrecon/collector/` is the long-running collector (`manage.py collector`): `scheduler.py` runs jobs on their intervals, `runner.py` defines the jobs (one per source) and starts the scheduler, `lan.py` finds the LAN interface and the host's bridge gateway, `ingest.py` writes observations to the inventory, `health.py` holds the health checks (shown on the admin's Health page and printed by `manage.py healthcheck`, which `install.py --check` runs), `httpclient.py` bounds an HTTP exchange in time and size, `xmlfetch.py` fetches device descriptions with it and holds the hardened XML parser, `probing.py` holds what sources that query devices share (time budgets, target selection, TCP I/O and reading saved replies), `correlate.py` ties replies to MACs, `scans.py` records the run of a source with a list of targets, `multicast.py` sends the SSDP and WS-Discovery multicast queries and collects the replies, `packets.py` holds the stateless packet parsers for passive discovery, `sshkey.py` holds netrecon's SSH client key (for the ActivityWatch and AI usage sources), `adb_server.py` runs netrecon's own adb server and holds its adb key, and `sources/` holds one module per discovery source, plus `adb_pair.py`, which carries out the Android page's requests.
 - `install/install.py` and `install/upgrade.py` are the host installer and `netrecon-upgrade` command: standard library only, run by the host's own Python (3.12 or later), and tested in `tests/install/` without Django.
   `install/aw_setup.py` is the same kind of script, run on a desktop to set it up for the ActivityWatch source.
   `install/ai_usage_setup.py` sets a machine up for the AI usage source, installing `install/ai_usage.py` as the forced command netrecon's key runs there.
 - `src/netrecon/cloudflare/` is `netrecon-cf`, a workstation command for the Cloudflare configuration netrecon runs behind (#192): `api.py` is the REST client, `credentials.py` finds the token (`CLOUDFLARE_API_TOKEN` or `cf`'s stored OAuth token), `dump.py` fetches and normalizes, `check.py` validates the normalized dump against what netrecon needs, and `apply.py` plans and makes the writes that make the check pass.
   It doesn't use Django, so the Health page's drift check (#196) can reuse it.
 - `tests/fixtures/` holds synthetic tool output for the parser tests.
+  `tests/collector/fakes.py` holds the fake sockets and local servers the source tests share.
 - `screenshot_tests/` holds the screenshot tests and their made-up network.
   They write to `screenshots/`.
 - `compose/` holds the static Compose file and an example of the per-host env file.

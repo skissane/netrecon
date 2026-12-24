@@ -21,7 +21,6 @@ import contextlib
 import dataclasses
 import http.client
 import io
-import ipaddress
 import json
 import logging
 import socket
@@ -37,7 +36,7 @@ import paramiko
 from django.db import transaction
 from django.utils import timezone
 
-from netrecon.collector import events, sshkey
+from netrecon.collector import ingest, scans, sshkey
 from netrecon.collector.sources import ssh
 from netrecon.inventory.activity_rules import apply_owner_rules
 from netrecon.inventory.addresses import IPAddress
@@ -92,7 +91,8 @@ class AwEvent:
     data: Mapping[str, object]
 
 
-def _parse_time(value: object) -> datetime | None:
+def parse_time(value: object) -> datetime | None:
+    """An ISO 8601 time with an offset, in UTC."""
     if not isinstance(value, str):
         return None
     try:
@@ -155,7 +155,7 @@ def parse_events(text: str) -> list[AwEvent]:
         if not isinstance(item, dict):
             continue
         event_id = item.get("id")
-        start = _parse_time(item.get("timestamp"))
+        start = parse_time(item.get("timestamp"))
         duration = item.get("duration", 0)
         if not isinstance(event_id, int) or isinstance(event_id, bool) or start is None:
             continue
@@ -248,21 +248,7 @@ def pinned_host_keys(device: Device) -> dict[str, str]:
 
 def target_address(device: Device) -> IPAddress | None:
     """The device's latest IPv4 address, else its latest global or unique local IPv6 address."""
-    sightings = AddressSighting.objects.filter(interface__device=device, interface__is_self=False).order_by(
-        "-last_seen", "-pk"
-    )
-    ipv4 = sightings.filter(family=AddressSighting.Family.IPV4).values_list("address", flat=True).first()
-    if ipv4 is not None:
-        return ipaddress.ip_address(ipv4)
-    ipv6 = (
-        sightings.filter(
-            family=AddressSighting.Family.IPV6,
-            scope__in=(AddressSighting.AddressScope.GLOBAL, AddressSighting.AddressScope.ULA),
-        )
-        .values_list("address", flat=True)
-        .first()
-    )
-    return ipaddress.ip_address(ipv6) if ipv6 is not None else None
+    return ingest.latest_address(AddressSighting.objects.filter(interface__device=device, interface__is_self=False))
 
 
 class _ResponseBytes:
@@ -536,12 +522,11 @@ def run(*, timeout: float, puller: Puller) -> bool:
         # Nothing set up: no ScanRun, and no health check (see health.sources).
         return True
     started = timezone.now()
-    scan = ScanRun.objects.create(source=SOURCE, started=started)
     deadline = time.monotonic() + timeout
+    # Counts only: window titles stay out of the scan log.
     lines: list[str] = []
     errors: list[str] = []
-    count = 0
-    try:
+    with scans.recorded(SOURCE, started, lines=lines, errors=errors) as scan:
         for target in targets:
             label = f"{target.os_user}@{target.device.pk}:{target.port}"
             if not target.device.is_online(started):
@@ -570,24 +555,9 @@ def run(*, timeout: float, puller: Puller) -> bool:
                 stored = store(target, result, now=now)
                 _record(target, now, "", stored)
             pulled = sum(len(events) for events in result.events.values())
-            count += pulled
+            scan.observation_count += pulled
             lines.append(
                 f"{label}: {len(result.buckets)} buckets, {pulled} events, "
                 f"{stored.created} new, {stored.updated} updated"
             )
-    except Exception as exc:
-        logger.exception("Source %s failed", SOURCE)
-        scan.status = ScanRun.Status.FAILED
-        scan.error = str(exc) or type(exc).__name__
-    else:
-        scan.status = ScanRun.Status.FAILED if errors else ScanRun.Status.OK
-        scan.error = "; ".join(errors)
-        scan.observation_count = count
-        logger.info("Source %s: %s", SOURCE, "; ".join(lines))
-    # Counts only: window titles stay out of the scan log.
-    scan.set_raw_output("\n".join(lines))
-    scan.finished = timezone.now()
-    scan.save()
-    if scan.status == ScanRun.Status.FAILED:
-        events.check_source_failures(SOURCE)
     return scan.status == ScanRun.Status.OK

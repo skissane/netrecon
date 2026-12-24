@@ -19,7 +19,6 @@ Three layers are kept separate:
 import concurrent.futures
 import contextlib
 import dataclasses
-import ipaddress
 import logging
 import threading
 import time
@@ -388,24 +387,6 @@ def probe_all(
     return results
 
 
-def _latest_address_for_interface(interface_id: int) -> IPAddress | None:
-    sightings = AddressSighting.objects.filter(interface_id=interface_id).order_by("-last_seen", "-pk")
-    ipv4 = sightings.filter(family=AddressSighting.Family.IPV4).values_list("address", flat=True).first()
-    if ipv4 is not None:
-        return ipaddress.ip_address(ipv4)
-    ipv6 = (
-        sightings.filter(
-            family=AddressSighting.Family.IPV6,
-            scope__in=(AddressSighting.AddressScope.GLOBAL, AddressSighting.AddressScope.ULA),
-        )
-        .values_list("address", flat=True)
-        .first()
-    )
-    if ipv6 is not None:
-        return ipaddress.ip_address(ipv6)
-    return None
-
-
 def candidate_targets() -> list[CastTarget]:
     """Select non-self interfaces known to advertise ``_googlecast._tcp`` or already tracked."""
     interfaces = (
@@ -418,7 +399,7 @@ def candidate_targets() -> list[CastTarget]:
     )
     targets: list[CastTarget] = []
     for interface in interfaces:
-        address = _latest_address_for_interface(interface.pk)
+        address = ingest.latest_address(AddressSighting.objects.filter(interface=interface))
         if address is not None:
             targets.append(CastTarget(interface_id=interface.pk, mac=interface.mac, address=address))
     return targets

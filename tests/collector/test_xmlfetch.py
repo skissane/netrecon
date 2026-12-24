@@ -1,15 +1,14 @@
-import contextlib
 import http.server
 import ipaddress
 import socket
 import threading
 import time
-from collections.abc import Iterator
 from typing import override
 
 import pytest
 
 from netrecon.collector import xmlfetch
+from tests.collector.fakes import http_server
 
 
 def test_parse_xml() -> None:
@@ -85,19 +84,6 @@ def test_validate_url(url: str, expected: str | None) -> None:
     assert xmlfetch.validate_url(url, allowed) == expected
 
 
-@contextlib.contextmanager
-def _http_server(handler_cls: type[http.server.BaseHTTPRequestHandler]) -> Iterator[str]:
-    server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), handler_cls)
-    thread = threading.Thread(target=server.serve_forever, daemon=True)
-    thread.start()
-    try:
-        yield f"http://127.0.0.1:{server.server_port}"
-    finally:
-        server.shutdown()
-        server.server_close()
-        thread.join(timeout=5)
-
-
 def test_fetch_bounds() -> None:
     release_slow = threading.Event()
 
@@ -138,7 +124,7 @@ def test_fetch_bounds() -> None:
                     pass
 
     try:
-        with _http_server(Handler) as base:
+        with http_server(Handler) as base:
             assert xmlfetch.fetch(f"{base}/ok.xml", timeout=5.0) == (
                 "<root><device><friendlyName>OK</friendlyName></device></root>"
             )
@@ -197,7 +183,7 @@ def test_fetch_post() -> None:
             self.end_headers()
             self.wfile.write(body)
 
-    with _http_server(Handler) as base:
+    with http_server(Handler) as base:
         result = xmlfetch.fetch(
             f"{base}/get",
             timeout=5.0,

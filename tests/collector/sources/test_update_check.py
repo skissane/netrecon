@@ -8,6 +8,7 @@ from typing import override
 
 import pytest
 
+from netrecon.collector import httpclient
 from netrecon.collector.sources import update_check
 from netrecon.collector.sources.update_check import (
     CompareResponse,
@@ -17,6 +18,7 @@ from netrecon.collector.sources.update_check import (
     ShaResponse,
 )
 from netrecon.inventory.models import Event, ScanRun, UpdateCheckState
+from tests.collector.fakes import http_server
 from tests.fixtures import read_fixture
 
 T0 = datetime(2026, 6, 1, 12, 0, tzinfo=UTC)
@@ -39,14 +41,8 @@ def _local_server(
         def log_message(self, format: str, *args: object) -> None:
             return
 
-    server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Handler)
-    thread = threading.Thread(target=server.serve_forever, daemon=True)
-    thread.start()
-    try:
-        yield f"http://127.0.0.1:{server.server_port}"
-    finally:
-        server.shutdown()
-        server.server_close()
+    with http_server(Handler) as url:
+        yield url
 
 
 def test_parse_sha_body() -> None:
@@ -104,7 +100,7 @@ def test_fetch_master_sha_http_outcomes() -> None:
         ok = update_check.fetch_master_sha("ok/repo", timeout=5.0, api_base=base, now=T0)
         assert ok == ShaResponse(Outcome.OK, sha=SHA_NEW)
         assert seen_headers["accept"] == "application/vnd.github.sha"
-        assert seen_headers["user-agent"] == update_check.USER_AGENT
+        assert seen_headers["user-agent"] == httpclient.USER_AGENT
 
         rl = update_check.fetch_master_sha("rl/repo", timeout=5.0, api_base=base, now=T0)
         assert rl.outcome == Outcome.RATE_LIMITED
@@ -191,6 +187,27 @@ def test_check_ghcr_image_http_outcomes() -> None:
         )
         err = update_check.check_ghcr_image("example/err", SHA_NEW, timeout=5.0, ghcr_base=base)
         assert err == GhcrResponse(Outcome.ERROR, error="GHCR manifest HTTP 503")
+
+
+def test_check_ghcr_image_times_out_mid_headers() -> None:
+    release = threading.Event()
+
+    def handle(req: http.server.BaseHTTPRequestHandler, method: str) -> None:
+        if method == "GET":
+            req.send_response(200)
+            req.end_headers()
+            req.wfile.write(read_fixture("ghcr_token.json").encode())
+            return
+        # A status and one header, then nothing until the client gives up.
+        req.wfile.write(b"HTTP/1.1 200 OK\r\nX-Partial: yes\r\n")
+        release.wait(5)
+
+    with _local_server(handle) as base:
+        try:
+            result = update_check.check_ghcr_image("example/ok", SHA_NEW, timeout=0.5, ghcr_base=base)
+        finally:
+            release.set()
+    assert result == GhcrResponse(Outcome.ERROR, error="GHCR manifest: timed out")
 
 
 @pytest.mark.django_db

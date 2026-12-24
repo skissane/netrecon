@@ -1,7 +1,6 @@
 import contextlib
 import ipaddress
 import json
-import socket
 import threading
 import time
 from collections.abc import Iterator
@@ -17,6 +16,7 @@ from pytest_django.fixtures import Settings
 from netrecon.collector.sources import activitywatch as aw
 from netrecon.collector.sources import ai_usage
 from netrecon.inventory.models import AiUsageLimit, AiUsageSample, AiUsageTarget, ScanRun
+from tests.collector.fakes import SshServer
 from tests.collector.sources.test_activitywatch import new_key, pin
 from tests.fixtures import read_fixture
 from tests.inventory.factories import T0, make_interface, make_sighting
@@ -291,31 +291,14 @@ class ExecServer(paramiko.ServerInterface):
         return True
 
 
-class ExecFixture:
+class ExecFixture(SshServer[ExecServer]):
     def __init__(self, output: bytes, stderr: bytes = b"") -> None:
         self.stderr = stderr
-        self.host_key = new_key()
         self.client_key = new_key()
-        self.server = ExecServer(self.client_key, output)
-        self.listener = socket.create_server(("127.0.0.1", 0))
-        self.port = self.listener.getsockname()[1]
-        self.transports: list[paramiko.Transport] = []
-        self.thread = threading.Thread(target=self._serve, daemon=True)
-        self.thread.start()
+        super().__init__(new_key(), ExecServer(self.client_key, output))
 
-    def _serve(self) -> None:
-        self.listener.settimeout(10)
-        try:
-            conn, _ = self.listener.accept()
-        except OSError:
-            return
-        transport = paramiko.Transport(conn)
-        self.transports.append(transport)
-        transport.add_server_key(self.host_key)
-        try:
-            transport.start_server(server=self.server)
-        except paramiko.SSHException, EOFError, OSError:
-            return
+    @override
+    def serve(self, transport: paramiko.Transport) -> None:
         channel = transport.accept(timeout=5)
         if channel is None or not self.server.ready.wait(5):
             return
@@ -327,12 +310,6 @@ class ExecFixture:
             channel.close()
         except paramiko.SSHException, EOFError, OSError:
             return  # the client hung up early, as it does on oversized output
-
-    def close(self) -> None:
-        self.listener.close()
-        for transport in self.transports:
-            transport.close()
-        self.thread.join(5)
 
     def run(self, tool: str, *, timeout: float = 10) -> str:
         deadline = time.monotonic() + timeout

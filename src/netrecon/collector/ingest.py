@@ -13,7 +13,7 @@ from datetime import datetime, timedelta
 
 from django.conf import settings
 from django.db import transaction
-from django.db.models import Count, Max, Min
+from django.db.models import Count, Max, Min, QuerySet
 from django.utils import timezone
 
 from netrecon.collector import oui
@@ -172,6 +172,19 @@ def _fact(interface: Interface, observation: Observation, key: str, value: str, 
     changed = _extend(fact, seen)
     if changed:
         fact.save(update_fields=changed)
+
+
+def latest_address(sightings: QuerySet[AddressSighting]) -> IPAddress | None:
+    """The latest IPv4 address in ``sightings``, else the latest global or unique local IPv6 address."""
+    addresses = sightings.order_by("-last_seen", "-pk").values_list("address", flat=True)
+    address = (
+        addresses.filter(family=AddressSighting.Family.IPV4).first()
+        or addresses.filter(
+            family=AddressSighting.Family.IPV6,
+            scope__in=(AddressSighting.AddressScope.GLOBAL, AddressSighting.AddressScope.ULA),
+        ).first()
+    )
+    return ipaddress.ip_address(address) if address is not None else None
 
 
 def recent_macs(since: datetime) -> dict[IPAddress, str]:

@@ -1,12 +1,12 @@
 import errno
 import ipaddress
-import selectors
 import socket
-from typing import Any
+from typing import Any, override
 
 import pytest
 
 from netrecon.collector import lan, multicast
+from tests.collector.fakes import FakeSocket, OnceSelector, use_fake_sockets
 
 LINK = lan.Link(
     name="eth1",
@@ -15,77 +15,30 @@ LINK = lan.Link(
 )
 
 
-class FakeSocket:
-    """Answers once from the family's documentation address; ``fail`` lists
-    the families whose ``sendto`` raises ENETUNREACH."""
+class PartialSocket(FakeSocket):
+    """Replies on both families, except the families in ``fail``, whose
+    ``sendto`` raises ENETUNREACH."""
 
     fail: frozenset[int] = frozenset()
-    created: list[FakeSocket] = []
 
-    def __init__(self, family: int, _type: int, _proto: int) -> None:
-        self.family = family
-        self.closed = False
-        self.sent: list[tuple[bytes, Any]] = []
-        FakeSocket.created.append(self)
-
-    def setsockopt(self, *_args: object) -> None:
-        pass
-
-    def bind(self, _address: object) -> None:
-        pass
-
-    def setblocking(self, _flag: bool) -> None:
-        pass
-
+    @override
     def sendto(self, data: bytes, address: Any) -> int:
         if self.family in self.fail:
             raise OSError(errno.ENETUNREACH, "Network is unreachable")
-        self.sent.append((data, address))
-        return len(data)
+        return super().sendto(data, address)
 
+    @override
     def recvfrom(self, _bufsize: int) -> tuple[bytes, tuple[Any, ...]]:
         if self.family == socket.AF_INET:
             return b"v4", ("192.0.2.20", 9)
         return b"v6", ("2001:db8:0:1::20", 9, 0, 0)
 
-    def close(self) -> None:
-        self.closed = True
-
-    def __enter__(self) -> FakeSocket:
-        return self
-
-    def __exit__(self, *_exc: object) -> None:
-        self.close()
-
-
-class OnceSelector:
-    def __init__(self) -> None:
-        self.registered: list[Any] = []
-        self.calls = 0
-
-    def register(self, fileobj: Any, _events: int) -> None:
-        self.registered.append(fileobj)
-
-    def select(self, timeout: float | None = None) -> list[tuple[Any, int]]:
-        self.calls += 1
-        if self.calls == 1:
-            return [(type("Key", (), {"fileobj": sock})(), selectors.EVENT_READ) for sock in self.registered]
-        return []
-
-    def __enter__(self) -> OnceSelector:
-        return self
-
-    def __exit__(self, *_exc: object) -> None:
-        pass
-
 
 @pytest.fixture
-def fake_net(monkeypatch: pytest.MonkeyPatch) -> type[FakeSocket]:
-    FakeSocket.created = []
-    monkeypatch.setattr(socket, "socket", FakeSocket)
-    monkeypatch.setattr(socket, "if_nametoindex", lambda _name: 7)
-    monkeypatch.setattr(selectors, "DefaultSelector", OnceSelector)
-    return FakeSocket
+def fake_net(monkeypatch: pytest.MonkeyPatch) -> type[PartialSocket]:
+    PartialSocket.created.clear()
+    use_fake_sockets(monkeypatch, PartialSocket, OnceSelector)
+    return PartialSocket
 
 
 def _query() -> list[tuple[Any, str]]:
@@ -102,7 +55,7 @@ def _query() -> list[tuple[Any, str]]:
     )
 
 
-def test_query_sends_every_packet_and_collects_replies(fake_net: type[FakeSocket]) -> None:
+def test_query_sends_every_packet_and_collects_replies(fake_net: type[PartialSocket]) -> None:
     assert [text for _ip, text in _query()] == ["v4", "v6"]
     sock4, sock6 = fake_net.created
     assert sock4.sent == [(b"a", ("239.255.255.250", 9)), (b"b", ("239.255.255.250", 9))]
@@ -111,7 +64,7 @@ def test_query_sends_every_packet_and_collects_replies(fake_net: type[FakeSocket
 
 
 def test_query_skips_a_family_that_fails(
-    fake_net: type[FakeSocket], monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+    fake_net: type[PartialSocket], monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
 ) -> None:
     monkeypatch.setattr(fake_net, "fail", frozenset({socket.AF_INET6}))
     assert _query() == [(ipaddress.ip_address("192.0.2.20"), "v4")]
@@ -119,7 +72,7 @@ def test_query_skips_a_family_that_fails(
     assert all(sock.closed for sock in fake_net.created)
 
 
-def test_query_raises_when_every_family_fails(fake_net: type[FakeSocket], monkeypatch: pytest.MonkeyPatch) -> None:
+def test_query_raises_when_every_family_fails(fake_net: type[PartialSocket], monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(fake_net, "fail", frozenset({socket.AF_INET, socket.AF_INET6}))
     with pytest.raises(OSError, match="unreachable"):
         _query()

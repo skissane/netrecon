@@ -6,7 +6,7 @@ import socket
 import struct
 import threading
 import time
-from collections.abc import Callable, Iterator
+from collections.abc import Iterator
 from datetime import UTC, datetime
 from typing import Any
 
@@ -14,6 +14,7 @@ import pytest
 
 from netrecon.collector import lan
 from netrecon.collector.sources import lockdownd, neigh
+from tests.collector.fakes import StartServer, tcp_servers
 from tests.fixtures import read_fixture
 
 SEEN = datetime(2026, 1, 1, 12, 0, tzinfo=UTC)
@@ -121,55 +122,10 @@ def link(*addresses: str) -> lan.Link:
     return lan.Link(name="lo", mac=None, addresses=tuple(ipaddress.ip_interface(a) for a in addresses))
 
 
-def test_filter_targets(monkeypatch: pytest.MonkeyPatch) -> None:
-    interface = link("192.0.2.248/24", "2001:db8::1/64")
-    targets = [ipaddress.IPv4Address(a) for a in ("192.0.2.40", "192.0.2.40", "192.0.2.248", "192.0.2.255")]
-    targets += [ipaddress.IPv4Address(a) for a in ("192.0.2.0", "198.51.100.1", "192.0.2.41", "192.0.2.42")]
-    monkeypatch.setattr(lockdownd, "MAX_TARGETS", 2)
-    assert lockdownd._filter_targets(interface, targets) == [
-        ipaddress.IPv4Address("192.0.2.40"),
-        ipaddress.IPv4Address("192.0.2.41"),
-    ]
-
-
-Handler = Callable[[socket.socket], None]
-
-
 @pytest.fixture
-def server(monkeypatch: pytest.MonkeyPatch) -> Iterator[Callable[[Handler], ipaddress.IPv4Address]]:
-    """Start a one-connection TCP server on loopback that runs a handler, and
-    point the source at its port."""
-    listeners: list[socket.socket] = []
-    threads: list[threading.Thread] = []
-
-    def start(handler: Handler) -> ipaddress.IPv4Address:
-        listener = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
-        listener.bind(("127.0.0.2", 0))
-        listener.listen(1)
-        listeners.append(listener)
-        monkeypatch.setattr(lockdownd, "LOCKDOWND_PORT", listener.getsockname()[1])
-
-        def serve() -> None:
-            try:
-                conn, _ = listener.accept()
-            except OSError:
-                return
-            with conn:
-                try:
-                    handler(conn)
-                except OSError:
-                    pass
-
-        thread = threading.Thread(target=serve, daemon=True)
-        thread.start()
-        threads.append(thread)
-        return ipaddress.IPv4Address("127.0.0.2")
-
-    yield start
-    for listener in listeners:
-        listener.close()
-    for thread in threads:
-        thread.join(5)
+def server(monkeypatch: pytest.MonkeyPatch) -> Iterator[StartServer]:
+    with tcp_servers(lambda port: monkeypatch.setattr(lockdownd, "LOCKDOWND_PORT", port)) as start:
+        yield start
 
 
 def read_request(conn: socket.socket) -> dict[str, Any]:
@@ -190,7 +146,7 @@ def lockdown(conn: socket.socket) -> None:
     reply(conn, {"Request": "GetValue", "Value": VALUES})
 
 
-def test_probe(server: Callable[[Handler], ipaddress.IPv4Address]) -> None:
+def test_probe(server: StartServer) -> None:
     address = server(lockdown)
     result = lockdownd.probe(address, time.monotonic() + 5)
     assert result is not None
@@ -200,7 +156,7 @@ def test_probe(server: Callable[[Handler], ipaddress.IPv4Address]) -> None:
     assert plistlib.loads(get_value)["Value"] == VALUES
 
 
-def test_probe_other_service(server: Callable[[Handler], ipaddress.IPv4Address]) -> None:
+def test_probe_other_service(server: StartServer) -> None:
     def other(conn: socket.socket) -> None:
         read_request(conn)
         reply(conn, {"Type": "com.example.other"})
@@ -208,7 +164,7 @@ def test_probe_other_service(server: Callable[[Handler], ipaddress.IPv4Address])
     assert lockdownd.probe(server(other), time.monotonic() + 5) is None
 
 
-def test_probe_get_value_closed(server: Callable[[Handler], ipaddress.IPv4Address]) -> None:
+def test_probe_get_value_closed(server: StartServer) -> None:
     def close_after_query_type(conn: socket.socket) -> None:
         read_request(conn)
         reply(conn, QUERY_TYPE)
@@ -218,7 +174,7 @@ def test_probe_get_value_closed(server: Callable[[Handler], ipaddress.IPv4Addres
     assert result[1] is None
 
 
-def test_probe_refuses_huge_reply(server: Callable[[Handler], ipaddress.IPv4Address]) -> None:
+def test_probe_refuses_huge_reply(server: StartServer) -> None:
     def huge(conn: socket.socket) -> None:
         read_request(conn)
         conn.sendall(struct.pack(">I", lockdownd.MAX_REPLY_BYTES + 1))
@@ -226,9 +182,7 @@ def test_probe_refuses_huge_reply(server: Callable[[Handler], ipaddress.IPv4Addr
     assert lockdownd.probe(server(huge), time.monotonic() + 5) is None
 
 
-def test_probe_stops_trickling_peer(
-    server: Callable[[Handler], ipaddress.IPv4Address], monkeypatch: pytest.MonkeyPatch
-) -> None:
+def test_probe_stops_trickling_peer(server: StartServer, monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(lockdownd, "HOST_TIMEOUT", 0.5)
     done = threading.Event()
 
@@ -257,7 +211,7 @@ def test_probe_after_deadline() -> None:
     assert lockdownd.probe(ADDR, time.monotonic() - 1) is None
 
 
-def test_query(server: Callable[[Handler], ipaddress.IPv4Address]) -> None:
+def test_query(server: StartServer) -> None:
     address = server(lockdown)
     results = lockdownd.query(link("127.0.0.1/8"), [address], timeout=5)
     assert [result[0] for result in results] == [address]

@@ -8,8 +8,6 @@ per address, never reaching authentication, so no failed-login log entries.
 """
 
 import base64
-import binascii
-import concurrent.futures
 import dataclasses
 import hashlib
 import ipaddress
@@ -25,8 +23,9 @@ from datetime import datetime
 from cryptography.hazmat.primitives.asymmetric import ec, x25519
 from cryptography.hazmat.primitives.serialization import Encoding, PublicFormat
 
-from netrecon.collector import lan
+from netrecon.collector import correlate, lan, probing
 from netrecon.collector.ingest import Observation
+from netrecon.collector.probing import ProtocolError
 from netrecon.collector.sources import neigh
 from netrecon.inventory.addresses import IPAddress
 
@@ -99,10 +98,6 @@ MAX_HOST_KEY_BYTES = 16 * 1024
 _MAX_FACT_VALUE_CHARS = 2048
 _PROBE_WINDOW = 50.0
 _NEIGH_RESERVE = 5.0
-
-
-class ProtocolError(Exception):
-    """An SSH peer sent malformed or oversized pre-authentication bytes."""
 
 
 @dataclasses.dataclass(frozen=True)
@@ -397,33 +392,9 @@ def observations(
 ) -> list[Observation]:
     """Correlate SSH responses with neighbour-table entries and recent sightings.
     Responses from addresses with no known MAC are dropped."""
-    ip_to_mac: dict[IPAddress, str] = dict(known or {})
-    for neighbour in neighbours:
-        if neighbour.address is not None:
-            ip_to_mac[neighbour.address] = neighbour.mac
-
-    result: list[Observation] = []
-    unmapped = 0
-    for response in responses:
-        mac = ip_to_mac.get(response.address)
-        if mac is None:
-            unmapped += 1
-            continue
-        facts = response_facts(response)
-        if not facts:
-            continue
-        result.append(
-            Observation(
-                mac=mac,
-                source=SOURCE,
-                seen=seen,
-                address=response.address,
-                facts=facts,
-            )
-        )
-    if unmapped:
-        logger.info("ssh: %d of %d replies have no known MAC", unmapped, len(responses))
-    return result
+    replies = [(response.address, response_facts(response)) for response in responses]
+    result = correlate.observe_each(replies, correlate.macs_by_address(neighbours, known), source=SOURCE, seen=seen)
+    return [observation for observation in result if observation.facts]
 
 
 def host_observation(response: SshResponse, host_mac: str, seen: datetime) -> Observation | None:
@@ -441,32 +412,14 @@ def host_observation(response: SshResponse, host_mac: str, seen: datetime) -> Ob
     )
 
 
-def _parse_ip(value: object) -> IPAddress | None:
-    if not isinstance(value, str):
-        return None
-    try:
-        return ipaddress.ip_address(value.strip())
-    except ValueError:
-        return None
-
-
-def _b64(value: object) -> bytes | None:
-    if not isinstance(value, str):
-        return None
-    try:
-        return base64.b64decode(value, validate=True)
-    except binascii.Error, ValueError:
-        return None
-
-
 def _parse_reply_entry(entry: object) -> SshResponse | None:
     if not isinstance(entry, dict):
         logger.warning("ssh: skipping malformed reply %r", entry)
         return None
-    address = _parse_ip(entry.get("address"))
-    raw_banner = _b64(entry.get("banner"))
-    raw_kexinit = _b64(entry.get("kexinit")) if entry.get("kexinit") is not None else None
-    raw_host_key = _b64(entry.get("hostkey")) if entry.get("hostkey") is not None else None
+    address = probing.parse_ip(entry.get("address"))
+    raw_banner = probing.decode_base64(entry.get("banner"))
+    raw_kexinit = probing.decode_base64(entry.get("kexinit")) if entry.get("kexinit") is not None else None
+    raw_host_key = probing.decode_base64(entry.get("hostkey")) if entry.get("hostkey") is not None else None
     if address is None or raw_banner is None:
         logger.warning("ssh: skipping malformed reply %r", entry)
         return None
@@ -489,31 +442,17 @@ def parse(
     """Parse ``run``'s JSON output into observations. ``known`` maps addresses
     to MACs for those not in the neighbour table; ``host_mac`` receives any
     ``"host"`` probe reply without recording an address sighting."""
-    if not text.strip():
-        return []
-    try:
-        payload = json.loads(text)
-    except json.JSONDecodeError:
-        logger.warning("ssh: invalid JSON output")
-        return []
-    if not isinstance(payload, dict):
-        logger.warning("ssh: output is not a JSON object")
-        return []
-    raw_replies = payload.get("replies", [])
-    raw_neighbours = payload.get("neighbours", [])
-    if not isinstance(raw_replies, list) or not isinstance(raw_neighbours, list):
-        logger.warning("ssh: malformed output")
-        return []
+    payload = probing.load_output(text, "ssh", {"replies": list, "neighbours": list})
 
     responses: list[SshResponse] = []
-    for entry in raw_replies:
+    for entry in payload["replies"]:
         if not isinstance(entry, dict):
             continue
         parsed = _parse_reply_entry(entry)
         if parsed is not None:
             responses.append(parsed)
 
-    neighbours = neigh.parse(json.dumps(raw_neighbours), seen)
+    neighbours = neigh.parse(json.dumps(payload["neighbours"]), seen)
     result = observations(responses, neighbours, seen, known)
     raw_host = payload.get("host")
     if raw_host is not None and host_mac is not None:
@@ -525,14 +464,6 @@ def parse(
     return result
 
 
-def _recv_chunk(sock: socket.socket, limit: int, deadline: float) -> bytes:
-    remaining = deadline - time.monotonic()
-    if remaining <= 0:
-        raise TimeoutError("timed out")
-    sock.settimeout(remaining)
-    return sock.recv(limit)
-
-
 def _read_banner(sock: socket.socket, deadline: float) -> tuple[bytes, bytes, int]:
     """Read until the ``SSH-`` identification line ends with LF.
 
@@ -540,7 +471,7 @@ def _read_banner(sock: socket.socket, deadline: float) -> tuple[bytes, bytes, in
     """
     buf = bytearray()
     while len(buf) < MAX_BANNER_BYTES:
-        chunk = _recv_chunk(sock, min(4096, MAX_BANNER_BYTES - len(buf)), deadline)
+        chunk = probing.recv(sock, min(4096, MAX_BANNER_BYTES - len(buf)), deadline)
         if not chunk:
             break
         buf.extend(chunk)
@@ -572,7 +503,7 @@ class _PacketReader:
         while len(self._buf) < size:
             if self._bytes_read >= MAX_HOST_BYTES:
                 raise ProtocolError("exceeded byte cap")
-            chunk = _recv_chunk(
+            chunk = probing.recv(
                 self._sock, min(4096, size - len(self._buf), MAX_HOST_BYTES - self._bytes_read), self._deadline
             )
             if not chunk:
@@ -604,14 +535,6 @@ class _PacketReader:
                 raise ProtocolError("too many skipped packets")
 
 
-def _send(sock: socket.socket, data: bytes, deadline: float) -> None:
-    remaining = deadline - time.monotonic()
-    if remaining <= 0:
-        raise TimeoutError("timed out")
-    sock.settimeout(remaining)
-    sock.sendall(data)
-
-
 def _exchange(sock: socket.socket, reader: _PacketReader, server: KexInit, deadline: float) -> bytes | None:
     """Run the key exchange up to the server's reply and return its host key
     blob. Stops before ``SSH_MSG_NEWKEYS``, so no keys are ever derived."""
@@ -619,19 +542,19 @@ def _exchange(sock: socket.socket, reader: _PacketReader, server: KexInit, deadl
     if chosen is None:
         return None
     kex, host_key_algorithm = chosen
-    _send(sock, frame_packet(build_kexinit(kex, host_key_algorithm, server, os.urandom(16))), deadline)
+    probing.send(sock, frame_packet(build_kexinit(kex, host_key_algorithm, server, os.urandom(16))), deadline)
     if kex.startswith("diffie-hellman-group-exchange-"):
         request = bytes([SSH_MSG_KEX_DH_GEX_REQUEST]) + struct.pack(">III", *_GEX_BITS)
-        _send(sock, frame_packet(request), deadline)
+        probing.send(sock, frame_packet(request), deadline)
         if parse_gex_group(reader.packet()) is None:
             raise ProtocolError("invalid group")
-        _send(sock, frame_packet(bytes([SSH_MSG_KEX_DH_GEX_INIT]) + _mpint(dh_public_value())), deadline)
+        probing.send(sock, frame_packet(bytes([SSH_MSG_KEX_DH_GEX_INIT]) + _mpint(dh_public_value())), deadline)
         return reply_host_key(reader.packet(), SSH_MSG_KEX_DH_GEX_REPLY)
     if kex.startswith("diffie-hellman-"):
         init = bytes([SSH_MSG_KEXDH_INIT]) + _mpint(dh_public_value())
     else:
         init = bytes([SSH_MSG_KEXDH_INIT]) + _string(ecdh_public_key(kex))
-    _send(sock, frame_packet(init), deadline)
+    probing.send(sock, frame_packet(init), deadline)
     return reply_host_key(reader.packet(), SSH_MSG_KEXDH_REPLY)
 
 
@@ -689,7 +612,7 @@ def probe(
             kexinit_payload: bytes | None = None
             host_key_blob: bytes | None = None
             try:
-                _send(sock, CLIENT_BANNER, host_deadline)
+                probing.send(sock, CLIENT_BANNER, host_deadline)
                 reader = _PacketReader(sock, leftover, bytes_read, host_deadline)
                 payload = reader.packet()
                 if payload[0] != SSH_MSG_KEXINIT:
@@ -746,7 +669,7 @@ def query(
     filtered = _filter_targets(interface, targets)
     if not filtered:
         return []
-    source_v4 = next((addr.ip for addr in interface.addresses if isinstance(addr.ip, ipaddress.IPv4Address)), None)
+    source_v4 = probing.ipv4_address(interface)
     ifindex = 0
     if any(isinstance(t, ipaddress.IPv6Address) and t.is_link_local for t in filtered):
         try:
@@ -758,17 +681,11 @@ def query(
                 return []
 
     deadline = time.monotonic() + timeout
-    results: list[tuple[IPAddress, RawReply]] = []
-    # Every probe ends by ``deadline``, so the pool's shutdown can't outlast it.
-    with concurrent.futures.ThreadPoolExecutor(max_workers=MAX_WORKERS, thread_name_prefix="ssh") as pool:
-        futures = {
-            pool.submit(probe, target, deadline, source_v4=source_v4, ifindex=ifindex): target for target in filtered
-        }
-        for future, target in futures.items():
-            reply = future.result()
-            if reply is not None:
-                results.append((target, reply))
-    return results
+
+    def probe_one(target: IPAddress) -> RawReply | None:
+        return probe(target, deadline, source_v4=source_v4, ifindex=ifindex)
+
+    return probing.probe_all(probe_one, filtered, max_workers=MAX_WORKERS, name="ssh")
 
 
 def query_host(address: ipaddress.IPv4Address, *, timeout: float = HOST_TIMEOUT) -> RawReply | None:
@@ -792,10 +709,6 @@ def _encode_reply(address: IPAddress, reply: RawReply) -> dict[str, str | None]:
     }
 
 
-def _remaining(deadline: float, reserve: float = 0.0) -> float:
-    return max(0.0, deadline - time.monotonic() - reserve)
-
-
 def run(
     interface: lan.Link,
     targets: Sequence[IPAddress],
@@ -807,16 +720,16 @@ def run(
     also probing the host via ``host`` (its Docker bridge gateway), read the
     neighbour table, and return all as JSON."""
     deadline = time.monotonic() + timeout
-    probe_budget = min(_PROBE_WINDOW, _remaining(deadline, _NEIGH_RESERVE))
+    probe_budget = min(_PROBE_WINDOW, probing.remaining(deadline, _NEIGH_RESERVE))
     host_reply: RawReply | None = None
     if host is not None and probe_budget > 0:
         host_reply = query_host(host, timeout=min(HOST_TIMEOUT, probe_budget))
-    lan_budget = min(_PROBE_WINDOW, _remaining(deadline, _NEIGH_RESERVE))
+    lan_budget = min(_PROBE_WINDOW, probing.remaining(deadline, _NEIGH_RESERVE))
     replies = query(interface, targets, timeout=lan_budget) if lan_budget > 0 else []
-    neigh_raw = neigh.run(interface.name, timeout=max(1.0, _remaining(deadline)))
+    neighbours = neigh.table(interface.name, timeout=max(1.0, probing.remaining(deadline)))
     payload: dict[str, object] = {
         "replies": [_encode_reply(address, reply) for address, reply in replies],
         "host": _encode_reply(host, host_reply) if host is not None and host_reply is not None else None,
-        "neighbours": json.loads(neigh_raw) if neigh_raw.strip() else [],
+        "neighbours": neighbours,
     }
     return json.dumps(payload, indent=2) + "\n"

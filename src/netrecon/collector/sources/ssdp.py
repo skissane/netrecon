@@ -13,7 +13,7 @@ import time
 from collections.abc import Mapping, Sequence
 from datetime import datetime
 
-from netrecon.collector import lan, multicast, xmlfetch
+from netrecon.collector import correlate, lan, multicast, probing, xmlfetch
 from netrecon.collector.ingest import Observation
 from netrecon.collector.sources import neigh
 from netrecon.inventory.addresses import IPAddress
@@ -148,91 +148,32 @@ def observations(
     descriptions to produce observations with MACs, addresses, and deduplicated
     facts per MAC. ``known`` maps addresses to MACs for those not in the
     neighbour table."""
-    ip_to_mac: dict[IPAddress, str] = dict(known or {})
-    for neighbour in neighbours:
-        if neighbour.address is not None:
-            ip_to_mac[neighbour.address] = neighbour.mac
-
-    addresses_by_mac: dict[str, list[IPAddress]] = {}
-    facts_by_mac: dict[str, set[tuple[str, str]]] = {}
-    unmapped = 0
+    replies = []
     for response in responses:
-        mac = ip_to_mac.get(response.address)
-        if mac is None:
-            unmapped += 1
-            continue
-        mac_addresses = addresses_by_mac.setdefault(mac, [])
-        if response.address not in mac_addresses:
-            mac_addresses.append(response.address)
         description = descriptions.get(response.location) if response.location else None
-        if description is not None:
-            facts_by_mac.setdefault(mac, set()).update(description_facts(description))
-
-    if unmapped:
-        logger.info("%d of %d SSDP responses have no known MAC", unmapped, len(responses))
-
-    result: list[Observation] = []
-    for mac, mac_addresses in addresses_by_mac.items():
-        mac_facts = tuple(sorted(facts_by_mac.get(mac, ())))
-        for index, address in enumerate(mac_addresses):
-            result.append(
-                Observation(
-                    mac=mac,
-                    source=SOURCE,
-                    seen=seen,
-                    address=address,
-                    facts=mac_facts if index == 0 else (),
-                )
-            )
-    return result
+        replies.append(((response.address,), description_facts(description) if description is not None else ()))
+    return correlate.observe_by_mac(
+        replies,
+        correlate.macs_by_address(neighbours, known),
+        source=SOURCE,
+        seen=seen,
+        label="SSDP responses",
+    )
 
 
 def parse(text: str, seen: datetime, known: Mapping[IPAddress, str] | None = None) -> list[Observation]:
     """Parse ``run``'s JSON output into observations. ``known`` maps addresses
     to MACs for those not in the neighbour table."""
-    if not text.strip():
-        return []
-    try:
-        payload = json.loads(text)
-    except json.JSONDecodeError:
-        logger.warning("Skipping SSDP output: invalid JSON")
-        return []
-    if not isinstance(payload, dict):
-        logger.warning("Skipping SSDP output: expected a JSON object")
-        return []
-    raw_responses = payload.get("responses", [])
-    raw_descriptions = payload.get("descriptions", {})
-    raw_neighbours = payload.get("neighbours", [])
-    if not isinstance(raw_responses, list):
-        logger.warning("Skipping SSDP output: 'responses' is not a list")
-        return []
-    if not isinstance(raw_descriptions, dict):
-        logger.warning("Skipping SSDP output: 'descriptions' is not an object")
-        return []
-    if not isinstance(raw_neighbours, list):
-        logger.warning("Skipping SSDP output: 'neighbours' is not a list")
-        return []
+    payload = probing.load_output(text, "SSDP", {"responses": list, "descriptions": dict, "neighbours": list})
 
     parsed_responses: list[SsdpResponse] = []
-    for entry in raw_responses:
-        if not isinstance(entry, dict):
-            logger.warning("Skipping malformed SSDP response %r: expected an object", entry)
-            continue
-        raw_address = entry.get("address")
-        raw_text = entry.get("raw")
-        if not isinstance(raw_address, str) or not isinstance(raw_text, str):
-            logger.warning("Skipping malformed SSDP response %r: wrong field types", entry)
-            continue
-        address = xmlfetch.parse_address(raw_address)
-        if address is None:
-            logger.warning("Skipping unparseable SSDP responder address %r", raw_address)
-            continue
+    for address, raw_text in multicast.parse_replies(payload["responses"], "SSDP"):
         parsed_response = parse_msearch_response(raw_text, address)
         if parsed_response is not None:
             parsed_responses.append(parsed_response)
 
     parsed_descriptions: dict[str, DeviceDescription] = {}
-    for url, xml_text in raw_descriptions.items():
+    for url, xml_text in payload["descriptions"].items():
         if not isinstance(url, str) or not isinstance(xml_text, str):
             logger.warning("Skipping malformed SSDP description entry for %r", url)
             continue
@@ -240,7 +181,7 @@ def parse(text: str, seen: datetime, known: Mapping[IPAddress, str] | None = Non
         if description is not None:
             parsed_descriptions[url] = description
 
-    neighbours = neigh.parse(json.dumps(raw_neighbours), seen)
+    neighbours = neigh.parse(json.dumps(payload["neighbours"]), seen)
     return observations(parsed_responses, parsed_descriptions, neighbours, seen, known)
 
 
@@ -266,10 +207,6 @@ def discover(interface: lan.Link, *, timeout: float = _MSEARCH_WINDOW) -> list[t
     )
 
 
-def _remaining(deadline: float, reserve: float = 0.0) -> float:
-    return max(0.0, deadline - time.monotonic() - reserve)
-
-
 def run(interface: lan.Link, *, timeout: float = 60.0) -> str:
     """Run SSDP ``M-SEARCH`` discovery on ``interface``, fetch validated UPnP
     device descriptions within ``timeout``, read the neighbour table, and
@@ -277,7 +214,7 @@ def run(interface: lan.Link, *, timeout: float = 60.0) -> str:
     deadline = time.monotonic() + timeout
     allowed_networks = tuple(addr.network for addr in interface.addresses)
 
-    discover_budget = min(_MSEARCH_WINDOW, _remaining(deadline, _NEIGH_RESERVE))
+    discover_budget = min(_MSEARCH_WINDOW, probing.remaining(deadline, _NEIGH_RESERVE))
     raw_responses = discover(interface, timeout=discover_budget) if discover_budget > 0 else []
 
     urls_to_fetch: list[str] = []
@@ -297,7 +234,7 @@ def run(interface: lan.Link, *, timeout: float = 60.0) -> str:
 
     descriptions: dict[str, str] = {}
     for url in urls_to_fetch:
-        budget = _remaining(deadline, _NEIGH_RESERVE)
+        budget = probing.remaining(deadline, _NEIGH_RESERVE)
         if budget <= 0:
             logger.warning("SSDP: out of time; %d of %d descriptions fetched", len(descriptions), len(urls_to_fetch))
             break
@@ -305,12 +242,10 @@ def run(interface: lan.Link, *, timeout: float = 60.0) -> str:
         if xml_text is not None:
             descriptions[url] = xml_text
 
-    neigh_timeout = max(1.0, _remaining(deadline))
-    neigh_raw = neigh.run(interface.name, timeout=neigh_timeout)
-    neighbours_data = json.loads(neigh_raw) if neigh_raw.strip() else []
+    neighbours = neigh.table(interface.name, timeout=max(1.0, probing.remaining(deadline)))
     payload = {
         "responses": [{"address": str(address), "raw": raw_text} for address, raw_text in raw_responses],
         "descriptions": descriptions,
-        "neighbours": neighbours_data,
+        "neighbours": neighbours,
     }
     return json.dumps(payload, indent=2) + "\n"

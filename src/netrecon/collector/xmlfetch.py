@@ -5,12 +5,9 @@ URLs must be plain ``http`` to a literal LAN or link-local address; fetches have
 an overall deadline and a size cap; the parser refuses DTDs and entities.
 """
 
-import contextlib
 import http.client
 import ipaddress
 import logging
-import socket
-import threading
 import time
 import urllib.parse
 import xml.etree.ElementTree as ET
@@ -18,14 +15,12 @@ import xml.parsers.expat as pyexpat
 from collections.abc import Mapping, Sequence
 from typing import NoReturn
 
-from netrecon.collector import lan
+from netrecon.collector import httpclient, lan
 from netrecon.inventory.addresses import IPAddress
 
 logger = logging.getLogger(__name__)
 
 MAX_XML_BYTES = 256 * 1024
-_READ_CHUNK_BYTES = 16 * 1024
-USER_AGENT = "netrecon"
 
 
 class _XmlSecurityError(Exception):
@@ -161,64 +156,21 @@ def fetch(
         path = f"{path}?{parsed.query}"
 
     conn = http.client.HTTPConnection(connect_host, port or 80, timeout=timeout)
-    expired = threading.Event()
-    watchdog: threading.Timer | None = None
+    request_headers = {"Host": host_header, "User-Agent": httpclient.USER_AGENT, "Connection": "close"}
+    request_headers.update(headers or {})
     try:
-        conn.connect()
-        # Keep our own reference: the connection drops its own once a
-        # "Connection: close" response is under way.
-        sock = conn.sock
-
-        def abort() -> None:
-            expired.set()
-            with contextlib.suppress(OSError):
-                sock.shutdown(socket.SHUT_RDWR)
-
-        remaining = deadline - time.monotonic()
-        if remaining <= 0:
-            logger.debug("%s: timed out", url)
-            return None
-        watchdog = threading.Timer(remaining, abort)
-        watchdog.daemon = True
-        watchdog.start()
-
-        request_headers = {"Host": host_header, "User-Agent": USER_AGENT, "Connection": "close"}
-        request_headers.update(headers or {})
-        conn.request(method, path, body=body, headers=request_headers)
-        response = conn.getresponse()
-        if response.status != 200:
-            logger.debug("%s: HTTP %d", url, response.status)
-            return None
-
-        raw_length = response.getheader("Content-Length")
-        if raw_length is not None:
-            try:
-                content_length = int(raw_length)
-            except ValueError:
-                content_length = -1
-            if content_length > max_bytes:
-                logger.warning("%s: Content-Length %d exceeds %d", url, content_length, max_bytes)
+        with httpclient.connected(conn, deadline) as expired:
+            conn.request(method, path, body=body, headers=request_headers)
+            response = conn.getresponse()
+            if response.status != 200:
+                logger.debug("%s: HTTP %d", url, response.status)
                 return None
-
-        chunks = bytearray()
-        while chunk := response.read1(_READ_CHUNK_BYTES):
-            chunks.extend(chunk)
-            if len(chunks) > max_bytes:
-                logger.warning("%s: body exceeds %d bytes", url, max_bytes)
-                return None
-        if expired.is_set():
-            logger.debug("%s: timed out", url)
-            return None
-
-        charset = response.headers.get_content_charset() or "utf-8"
-        try:
-            return chunks.decode(charset, errors="replace")
-        except LookupError:
-            return chunks.decode("utf-8", errors="replace")
-    except (OSError, http.client.HTTPException) as error:
-        logger.debug("%s: %s", url, "timed out" if expired.is_set() else error)
+            return httpclient.decode_body(
+                response, httpclient.read_body(response, max_bytes=max_bytes, expired=expired)
+            )
+    except httpclient.ResponseTooLarge as error:
+        logger.warning("%s: %s", url, error)
         return None
-    finally:
-        if watchdog is not None:
-            watchdog.cancel()
-        conn.close()
+    except (OSError, http.client.HTTPException) as error:
+        logger.debug("%s: %s", url, error)
+        return None

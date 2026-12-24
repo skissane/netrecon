@@ -10,7 +10,7 @@ import logging
 import selectors
 import socket
 import time
-from collections.abc import Sequence
+from collections.abc import Iterator, Sequence
 from typing import Any
 
 from netrecon.collector import lan, xmlfetch
@@ -130,3 +130,21 @@ def query(
                     return responses
 
     return responses
+
+
+def parse_replies(entries: Sequence[object], label: str) -> Iterator[tuple[IPAddress, str]]:
+    """``query``'s replies back from the JSON objects a source saved them as."""
+    for entry in entries:
+        if not isinstance(entry, dict):
+            logger.warning("Skipping malformed %s response %r: expected an object", label, entry)
+            continue
+        raw_address = entry.get("address")
+        raw_text = entry.get("raw")
+        if not isinstance(raw_address, str) or not isinstance(raw_text, str):
+            logger.warning("Skipping malformed %s response %r: wrong field types", label, entry)
+            continue
+        address = xmlfetch.parse_address(raw_address)
+        if address is None:
+            logger.warning("Skipping unparseable %s responder address %r", label, raw_address)
+            continue
+        yield address, raw_text

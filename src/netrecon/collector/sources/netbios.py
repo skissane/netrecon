@@ -21,7 +21,7 @@ from collections.abc import Mapping, Sequence
 from datetime import datetime
 from typing import Any
 
-from netrecon.collector import lan
+from netrecon.collector import correlate, lan, probing
 from netrecon.collector.ingest import Observation
 from netrecon.collector.sources import neigh
 from netrecon.inventory.addresses import IPAddress
@@ -222,41 +222,13 @@ def observations(
     """Correlate NetBIOS responses with neighbour-table entries and recent
     sightings to produce observations with MACs, addresses, and deduplicated
     facts per MAC. Responses from addresses with no known MAC are dropped."""
-    ip_to_mac: dict[IPAddress, str] = dict(known or {})
-    for neighbour in neighbours:
-        if neighbour.address is not None:
-            ip_to_mac[neighbour.address] = neighbour.mac
-
-    addresses_by_mac: dict[str, list[IPAddress]] = {}
-    facts_by_mac: dict[str, set[tuple[str, str]]] = {}
-    unmapped = 0
-    for response in responses:
-        mac = ip_to_mac.get(response.address)
-        if mac is None:
-            unmapped += 1
-            continue
-        mac_addresses = addresses_by_mac.setdefault(mac, [])
-        if response.address not in mac_addresses:
-            mac_addresses.append(response.address)
-        facts_by_mac.setdefault(mac, set()).update(response_facts(response))
-
-    if unmapped:
-        logger.info("%d of %d NetBIOS responses have no known MAC", unmapped, len(responses))
-
-    result: list[Observation] = []
-    for mac, mac_addresses in addresses_by_mac.items():
-        mac_facts = tuple(sorted(facts_by_mac.get(mac, ())))
-        for index, address in enumerate(mac_addresses):
-            result.append(
-                Observation(
-                    mac=mac,
-                    source=SOURCE,
-                    seen=seen,
-                    address=address,
-                    facts=mac_facts if index == 0 else (),
-                )
-            )
-    return result
+    return correlate.observe_by_mac(
+        [((response.address,), response_facts(response)) for response in responses],
+        correlate.macs_by_address(neighbours, known),
+        source=SOURCE,
+        seen=seen,
+        label="NetBIOS responses",
+    )
 
 
 def host_observation(response: NetbiosResponse, host_mac: str, seen: datetime) -> Observation | None:
@@ -274,14 +246,6 @@ def host_observation(response: NetbiosResponse, host_mac: str, seen: datetime) -
     )
 
 
-def _parse_ipv4(text: str) -> ipaddress.IPv4Address | None:
-    try:
-        address = ipaddress.ip_address(text.strip())
-    except ValueError:
-        return None
-    return address if isinstance(address, ipaddress.IPv4Address) else None
-
-
 def _parse_response_entry(entry: object) -> NetbiosResponse | None:
     if not isinstance(entry, dict):
         logger.warning("Skipping malformed NetBIOS response %r: expected an object", entry)
@@ -291,7 +255,7 @@ def _parse_response_entry(entry: object) -> NetbiosResponse | None:
     if not isinstance(raw_address, str) or not isinstance(raw_packet, str):
         logger.warning("Skipping malformed NetBIOS response %r: wrong field types", entry)
         return None
-    address = _parse_ipv4(raw_address)
+    address = probing.parse_ipv4(raw_address)
     if address is None:
         logger.warning("Skipping unparseable NetBIOS responder address %r", raw_address)
         return None
@@ -313,32 +277,15 @@ def parse(
     """Parse ``run``'s JSON output into observations. ``known`` maps addresses
     to MACs for those not in the neighbour table; ``host_mac`` receives any
     ``"host"`` probe reply without recording an address sighting."""
-    if not text.strip():
-        return []
-    try:
-        payload = json.loads(text)
-    except json.JSONDecodeError:
-        logger.warning("Skipping NetBIOS output: invalid JSON")
-        return []
-    if not isinstance(payload, dict):
-        logger.warning("Skipping NetBIOS output: expected a JSON object")
-        return []
-    raw_responses = payload.get("responses", [])
-    raw_neighbours = payload.get("neighbours", [])
-    if not isinstance(raw_responses, list):
-        logger.warning("Skipping NetBIOS output: 'responses' is not a list")
-        return []
-    if not isinstance(raw_neighbours, list):
-        logger.warning("Skipping NetBIOS output: 'neighbours' is not a list")
-        return []
+    payload = probing.load_output(text, "NetBIOS", {"responses": list, "neighbours": list})
 
     parsed_responses: list[NetbiosResponse] = []
-    for entry in raw_responses:
+    for entry in payload["responses"]:
         parsed_response = _parse_response_entry(entry)
         if parsed_response is not None:
             parsed_responses.append(parsed_response)
 
-    neighbours = neigh.parse(json.dumps(raw_neighbours), seen)
+    neighbours = neigh.parse(json.dumps(payload["neighbours"]), seen)
     result = observations(parsed_responses, neighbours, seen, known)
     raw_host = payload.get("host")
     if raw_host is not None and host_mac is not None:
@@ -348,31 +295,6 @@ def parse(
             if obs is not None:
                 result.append(obs)
     return result
-
-
-def _filter_targets(interface: lan.Link, targets: Sequence[ipaddress.IPv4Address]) -> list[ipaddress.IPv4Address]:
-    """Keep deduplicated IPv4 targets within ``interface``'s IPv4 subnets,
-    excluding the interface's own addresses, network addresses, and broadcast
-    addresses, capped at ``MAX_TARGETS``."""
-    v4_interfaces = [addr for addr in interface.addresses if isinstance(addr.ip, ipaddress.IPv4Address)]
-    own_ips = {addr.ip for addr in v4_interfaces}
-    networks = [addr.network for addr in v4_interfaces]
-
-    filtered: list[ipaddress.IPv4Address] = []
-    seen: set[ipaddress.IPv4Address] = set()
-    for target in targets:
-        if target in seen or target in own_ips:
-            continue
-        if not any(
-            target in net and target != net.network_address and target != net.broadcast_address for net in networks
-        ):
-            continue
-        if len(filtered) >= MAX_TARGETS:
-            logger.warning("NetBIOS: more than %d targets; querying the first %d", MAX_TARGETS, MAX_TARGETS)
-            break
-        seen.add(target)
-        filtered.append(target)
-    return filtered
 
 
 def _exchange(
@@ -423,7 +345,7 @@ def _exchange(
                     data, sender = recv_sock.recvfrom(_RECV_BUFFER_BYTES)
                 except OSError:
                     continue
-                sender_ip = _parse_ipv4(str(sender[0]))
+                sender_ip = probing.parse_ipv4(str(sender[0]))
                 if sender_ip is None:
                     continue
                 expected_trn_id = pending.get(sender_ip)
@@ -450,10 +372,10 @@ def query(
     """Send NBSTAT queries to ``targets`` on ``interface`` over a plain IPv4
     UDP socket and collect ``(sender_ip, packet_bytes)`` replies within
     ``timeout`` seconds."""
-    ipv4 = next((addr.ip for addr in interface.addresses if isinstance(addr.ip, ipaddress.IPv4Address)), None)
+    ipv4 = probing.ipv4_address(interface)
     if ipv4 is None:
         return []
-    filtered = _filter_targets(interface, targets)
+    filtered = probing.ipv4_targets(interface, targets, limit=MAX_TARGETS, label="NetBIOS")
     if not filtered:
         return []
 
@@ -473,10 +395,6 @@ def query_host(address: ipaddress.IPv4Address, *, timeout: float = _QUERY_WINDOW
     return replies[0][1] if replies else None
 
 
-def _remaining(deadline: float, reserve: float = 0.0) -> float:
-    return max(0.0, deadline - time.monotonic() - reserve)
-
-
 def run(
     interface: lan.Link,
     targets: Sequence[ipaddress.IPv4Address],
@@ -488,18 +406,16 @@ def run(
     optionally also querying the host via ``host`` (its Docker bridge
     gateway), read the neighbour table, and return all as JSON."""
     deadline = time.monotonic() + timeout
-    query_budget = min(_QUERY_WINDOW, _remaining(deadline, _NEIGH_RESERVE))
+    query_budget = min(_QUERY_WINDOW, probing.remaining(deadline, _NEIGH_RESERVE))
     raw_responses = query(interface, targets, timeout=query_budget) if query_budget > 0 else []
 
     host_packet: bytes | None = None
     if host is not None:
-        host_budget = min(_QUERY_WINDOW, _remaining(deadline, _NEIGH_RESERVE))
+        host_budget = min(_QUERY_WINDOW, probing.remaining(deadline, _NEIGH_RESERVE))
         if host_budget > 0:
             host_packet = query_host(host, timeout=host_budget)
 
-    neigh_timeout = max(1.0, _remaining(deadline))
-    neigh_raw = neigh.run(interface.name, timeout=neigh_timeout)
-    neighbours_data = json.loads(neigh_raw) if neigh_raw.strip() else []
+    neighbours = neigh.table(interface.name, timeout=max(1.0, probing.remaining(deadline)))
     payload: dict[str, object] = {
         "responses": [
             {"address": str(address), "packet": base64.b64encode(packet).decode("ascii")}
@@ -510,6 +426,6 @@ def run(
             if host is not None and host_packet is not None
             else None
         ),
-        "neighbours": neighbours_data,
+        "neighbours": neighbours,
     }
     return json.dumps(payload, indent=2) + "\n"

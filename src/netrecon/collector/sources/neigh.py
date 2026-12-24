@@ -40,6 +40,13 @@ def run(interface: str, *, timeout: float = 10) -> str:
     return run_tool(["ip", "-j", "neigh", "show", "dev", interface], timeout=timeout)
 
 
+def table(interface: str, *, timeout: float) -> list[dict[str, Any]]:
+    """``run``'s entries, for sources that save them beside their own replies."""
+    text = run(interface, timeout=timeout)
+    entries: list[dict[str, Any]] = json.loads(text) if text.strip() else []
+    return entries
+
+
 def _skipped(entry: dict[str, Any], *, include_stale: bool) -> bool:
     """Whether ``entry``'s state leaves it out."""
     states = entry.get("state", [])

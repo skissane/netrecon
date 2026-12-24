@@ -22,7 +22,7 @@ from typing import Any, override
 
 from zeroconf import IPVersion, ServiceBrowser, ServiceInfo, ServiceListener, Zeroconf, ZeroconfServiceTypes
 
-from netrecon.collector import lan
+from netrecon.collector import correlate, lan, probing
 from netrecon.collector.ingest import Observation
 from netrecon.collector.sources import neigh
 from netrecon.inventory.addresses import IPAddress
@@ -234,74 +234,22 @@ def observations(
     """Correlate mDNS records with neighbour-table entries to produce
     observations with MACs, addresses, and deduplicated facts per MAC.
     ``known`` maps addresses to MACs for those not in the neighbour table."""
-    ip_to_mac: dict[IPAddress, str] = dict(known or {})
-    for neighbour in neighbours:
-        if neighbour.address is not None:
-            ip_to_mac[neighbour.address] = neighbour.mac
-
-    addresses_by_mac: dict[str, list[IPAddress]] = {}
-    facts_by_mac: dict[str, set[tuple[str, str]]] = {}
-    unmapped = 0
-    for record in records:
-        matched_macs: set[str] = set()
-        for address in record.addresses:
-            mac = ip_to_mac.get(address)
-            if mac is None:
-                continue
-            matched_macs.add(mac)
-            mac_addresses = addresses_by_mac.setdefault(mac, [])
-            if address not in mac_addresses:
-                mac_addresses.append(address)
-        if not matched_macs:
-            unmapped += 1
-            continue
-        facts = record_facts(record)
-        for mac in matched_macs:
-            facts_by_mac.setdefault(mac, set()).update(facts)
-
-    if unmapped:
-        logger.info("%d of %d mDNS records have no known MAC", unmapped, len(records))
-
-    result: list[Observation] = []
-    for mac, mac_addresses in addresses_by_mac.items():
-        mac_facts = tuple(sorted(facts_by_mac.get(mac, ())))
-        for index, address in enumerate(mac_addresses):
-            result.append(
-                Observation(
-                    mac=mac,
-                    source=SOURCE,
-                    seen=seen,
-                    address=address,
-                    facts=mac_facts if index == 0 else (),
-                )
-            )
-    return result
+    return correlate.observe_by_mac(
+        [(record.addresses, record_facts(record)) for record in records],
+        correlate.macs_by_address(neighbours, known),
+        source=SOURCE,
+        seen=seen,
+        label="mDNS records",
+    )
 
 
 def parse(text: str, seen: datetime, known: Mapping[IPAddress, str] | None = None) -> list[Observation]:
     """Parse ``run``'s JSON output into observations. ``known`` maps
     addresses to MACs for those not in the neighbour table."""
-    if not text.strip():
-        return []
-    try:
-        payload = json.loads(text)
-    except json.JSONDecodeError:
-        logger.warning("Skipping mDNS output: invalid JSON")
-        return []
-    if not isinstance(payload, dict):
-        logger.warning("Skipping mDNS output: expected a JSON object")
-        return []
-    raw_records = payload.get("records", [])
-    raw_neighbours = payload.get("neighbours", [])
-    if not isinstance(raw_records, list):
-        logger.warning("Skipping mDNS output: 'records' is not a list")
-        return []
-    if not isinstance(raw_neighbours, list):
-        logger.warning("Skipping mDNS output: 'neighbours' is not a list")
-        return []
+    payload = probing.load_output(text, "mDNS", {"records": list, "neighbours": list})
 
-    records = [record for entry in raw_records if (record := _record_from_dict(entry)) is not None]
-    neighbours = neigh.parse(json.dumps(raw_neighbours), seen)
+    records = [record for entry in payload["records"] if (record := _record_from_dict(entry)) is not None]
+    neighbours = neigh.parse(json.dumps(payload["neighbours"]), seen)
     return observations(records, neighbours, seen, known)
 
 
@@ -361,10 +309,6 @@ def _zeroconf_interfaces(interface: lan.Link) -> tuple[list[str], IPVersion]:
     raise ValueError(f"Interface {interface.name} has no IPv4 or IPv6 addresses")
 
 
-def _remaining(deadline: float, reserve: float = 0.0) -> float:
-    return max(0.0, deadline - time.monotonic() - reserve)
-
-
 def browse(interface: lan.Link, service_type: str, *, window: float) -> list[ServiceInfo]:
     """Browse ``interface`` for one service type for ``window`` seconds, then resolve its instances."""
     interfaces, ip_version = _zeroconf_interfaces(interface)
@@ -377,7 +321,7 @@ def browse(interface: lan.Link, service_type: str, *, window: float) -> list[Ser
         deadline = time.monotonic() + _RESOLVE_TIMEOUT
         infos = []
         for type_, name in listener.snapshot():
-            info = zc.get_service_info(type_, name, timeout=int(_remaining(deadline) * 1000))
+            info = zc.get_service_info(type_, name, timeout=int(probing.remaining(deadline) * 1000))
             if info is not None:
                 infos.append(info)
         return infos
@@ -394,20 +338,20 @@ def run(interface: lan.Link, *, timeout: float = 60.0) -> str:
     zc = Zeroconf(interfaces=interfaces, ip_version=ip_version)
     browser: ServiceBrowser | None = None
     try:
-        find_timeout = min(_FIND_TYPES_TIMEOUT, _remaining(deadline, _NEIGH_RESERVE))
+        find_timeout = min(_FIND_TYPES_TIMEOUT, probing.remaining(deadline, _NEIGH_RESERVE))
         discovered = ZeroconfServiceTypes.find(zc=zc, timeout=find_timeout) if find_timeout > 0 else ()
         service_types = sorted(set(discovered) | set(SEED_SERVICE_TYPES))
 
         listener = _CollectorListener()
         browser = ServiceBrowser(zc, service_types, listener=listener)
-        browse_wait = min(_BROWSE_WINDOW, _remaining(deadline, _NEIGH_RESERVE))
+        browse_wait = min(_BROWSE_WINDOW, probing.remaining(deadline, _NEIGH_RESERVE))
         if browse_wait > 0:
             time.sleep(browse_wait)
         browser.cancel()
         browser = None
 
         for service_type, name in listener.snapshot():
-            budget = _remaining(deadline, _NEIGH_RESERVE)
+            budget = probing.remaining(deadline, _NEIGH_RESERVE)
             if budget <= 0:
                 logger.warning("mDNS resolve reached timeout budget; stopping early")
                 break
@@ -420,11 +364,9 @@ def run(interface: lan.Link, *, timeout: float = 60.0) -> str:
             browser.cancel()
         zc.close()
 
-    neigh_timeout = max(1.0, _remaining(deadline))
-    neigh_raw = neigh.run(interface.name, timeout=neigh_timeout)
-    neighbours_data = json.loads(neigh_raw) if neigh_raw.strip() else []
+    neighbours = neigh.table(interface.name, timeout=max(1.0, probing.remaining(deadline)))
     payload = {
         "records": [_record_to_dict(record) for record in records],
-        "neighbours": neighbours_data,
+        "neighbours": neighbours,
     }
     return json.dumps(payload, indent=2) + "\n"
