@@ -56,7 +56,7 @@ dev = [
     "types-paramiko>=5.1.0.20261125",
 ]
 screenshots = [
-    "playwright>=1.66.0",
+    "playwright>=1.66.1",
 ]
 
 [tool.repoutils]
