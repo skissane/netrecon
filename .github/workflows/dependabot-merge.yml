@@ -54,7 +54,7 @@ jobs:
 
     steps:
       - name: Merge the pull requests
-        uses: sjktools/repoutils/.github/actions/dependabot-merge@v0.6.9
+        uses: sjktools/repoutils/.github/actions/dependabot-merge@v0.7.0
         with:
           token: ${{ secrets.DEPENDABOT_MERGE_TOKEN }}
           dry-run: ${{ inputs.dry-run }}

@@ -46,6 +46,6 @@ jobs:
 
     steps:
       - name: Open the pull requests
-        uses: sjktools/repoutils/.github/actions/github-releases-bump@v0.6.9
+        uses: sjktools/repoutils/.github/actions/github-releases-bump@v0.7.0
         with:
           token: ${{ secrets.RELEASES_BUMP_TOKEN }}

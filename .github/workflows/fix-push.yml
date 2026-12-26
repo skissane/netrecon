@@ -99,7 +99,7 @@ jobs:
       # and looks for the fixes artifact.
       - name: Check the fix run and find its pull request
         id: resolve
-        uses: sjktools/repoutils/.github/actions/autofix-resolve@v0.6.9
+        uses: sjktools/repoutils/.github/actions/autofix-resolve@v0.7.0
         with:
           run-id: ${{ github.event.workflow_run.id || inputs.run-id }}
 
@@ -139,7 +139,7 @@ jobs:
       # the fix run started from: a plain push would also succeed if the branch
       # had since been reset to an ancestor, and restore the commits removed.
       - name: Push the fixes
-        uses: sjktools/repoutils/.github/actions/push-bundle@v0.6.9
+        uses: sjktools/repoutils/.github/actions/push-bundle@v0.7.0
         with:
           token: ${{ secrets.AUTOFIX_TOKEN }}
           artifact: ${{ needs.resolve.outputs.artifact }}
@@ -183,7 +183,7 @@ jobs:
       # commented on.
       - name: Write the report
         id: write
-        uses: sjktools/repoutils/.github/actions/autofix-report@v0.6.9
+        uses: sjktools/repoutils/.github/actions/autofix-report@v0.7.0
         with:
           kind: ${{ needs.resolve.outputs.kind }}
           number: ${{ needs.resolve.outputs.number }}
@@ -195,7 +195,7 @@ jobs:
           push-result: ${{ needs.push.result }}
 
       - name: Report on the pull request
-        uses: sjktools/repoutils/.github/actions/post-comment@v0.6.9
+        uses: sjktools/repoutils/.github/actions/post-comment@v0.7.0
         with:
           # A workflow_run or workflow_dispatch event, which the action's default
           # skips. No commit: a successful push has just moved the head, and the
