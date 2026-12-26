@@ -3,11 +3,11 @@ revision = 5
 requires-python = ">=3.14.9, <3.15"
 resolution-markers = [
     "sys_platform == 'darwin'",
-    "(platform_machine == 'aarch64' or platform_machine == 'x86_64') and sys_platform == 'linux'",
+    "(platform_machine == 'aarch64' and sys_platform == 'linux') or (platform_machine == 'x86_64' and sys_platform == 'linux')",
 ]
 supported-markers = [
     "sys_platform == 'darwin'",
-    "(platform_machine == 'aarch64' or platform_machine == 'x86_64') and sys_platform == 'linux'",
+    "(platform_machine == 'aarch64' and sys_platform == 'linux') or (platform_machine == 'x86_64' and sys_platform == 'linux')",
 ]
 
 [[package]]
@@ -738,11 +738,11 @@ dev = [
     { name = "pytest-cov", specifier = ">=7.1.0" },
     { name = "pytest-django", specifier = ">=4.14.0" },
     { name = "pytest-xdist", specifier = ">=3.9.0" },
-    { name = "repoutils", specifier = ">=0.6.9" },
+    { name = "repoutils", specifier = ">=0.7.0" },
     { name = "ruff", specifier = ">=0.17.7" },
     { name = "types-paramiko", specifier = ">=5.1.0.20261125" },
 ]
-repoutils = [{ name = "repoutils", specifier = ">=0.6.9" }]
+repoutils = [{ name = "repoutils", specifier = ">=0.7.0" }]
 screenshots = [{ name = "playwright", specifier = ">=1.66.0" }]
 
 [[package]]
@@ -1061,11 +1061,11 @@ wheels = [
 
 [[package]]
 name = "repoutils"
-version = "0.6.9"
+version = "0.7.0"
 source = { registry = "https://pypi.org/simple" }
-sdist = { url = "https://files.pythonhosted.org/packages/45/dc/46742d61f262e8e205130b59e715444010aaa950d0243de891afd748017a/repoutils-0.6.9.tar.gz", hash = "sha256:0bea8168eced604937fd061eee6b240a7522408d172d13b19ece16158c6bbb86", size = 933815, upload-time = "2026-12-24T09:01:46.211Z" }
+sdist = { url = "https://files.pythonhosted.org/packages/d0/87/9b531fdc80fae53d7d617bb2a4e1015d274eb3461ac340606798eba4e7af/repoutils-0.7.0.tar.gz", hash = "sha256:83fcf5d023483b59df3f3768da02ce0d6e8d15cc037d92dc67cba38fef7824de", size = 1014233, upload-time = "2026-12-26T05:01:15.679Z" }
 wheels = [
-    { url = "https://files.pythonhosted.org/packages/7c/78/7a6eac3243b6693af5e902444dc508c7a9aad083fb75a02632ed94395558/repoutils-0.6.9-py3-none-any.whl", hash = "sha256:64bfd5adcdf7942e7abaef05f3b2cc78a8e57e07feef86e1b817d3c46411feaa", size = 466031, upload-time = "2026-12-24T09:01:44.559Z" },
+    { url = "https://files.pythonhosted.org/packages/70/b2/4927ad7100e76a223e5494ccb0cf88bcc328d13fae11955a051c35b42180/repoutils-0.7.0-py3-none-any.whl", hash = "sha256:1ae18f0ce3e99698c376e1a1347fce68b0738152d2ebf3b76fc045e0270c2e33", size = 593762, upload-time = "2026-12-26T05:01:13.915Z" },
 ]
 
 [[package]]
