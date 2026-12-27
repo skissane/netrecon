@@ -6,8 +6,10 @@ service, the containers, the collector's addresses and the web port).
 
 Each check is ok, failed, pending or a warning: pending means the stack has only just
 started and the check can't pass yet, such as a source that hasn't had time to
-run once since the collector started. A warning is worth a look but isn't a fault
-in netrecon, such as an Android device that's switched off, so it doesn't fail anything.
+run once since the collector started. A warning doesn't fail anything: it's worth a
+look but either isn't a fault in netrecon, such as an Android device that's switched
+off, or works now and will break soon without intervention, such as a login that's
+about to expire.
 """
 
 import stat
@@ -443,7 +445,7 @@ def check_activitywatch_target(target: ActivityWatchTarget, now: datetime) -> Ch
 
 
 def check_ai_usage_target(target: AiUsageTarget, now: datetime) -> Check:
-    """The target's last poll worked, and its login isn't about to expire."""
+    """The target's last poll worked and its login hasn't expired; a warning if it's about to."""
     name = f"AI usage {target}"
     if target.last_attempt_at is None:
         return Check(name, Status.PENDING, "no poll yet")
@@ -460,9 +462,10 @@ def check_ai_usage_target(target: AiUsageTarget, now: datetime) -> Check:
             parts.append(sample.cli_version)
         expires = sample.login_expires_at
         if expires is not None:
+            if expires <= now:
+                return Check(name, Status.FAILED, "login expired")
             if expires - now < LOGIN_EXPIRY_WARNING:
-                when = "expired" if expires <= now else f"expires {_in_future(expires, now)}"
-                return Check(name, Status.FAILED, f"login {when}")
+                return Check(name, Status.WARNING, f"login expires {_in_future(expires, now)}")
             parts.append(f"login expires {_in_future(expires, now)}")
     return Check(name, Status.OK, "; ".join(parts))
 
