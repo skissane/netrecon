@@ -1,6 +1,6 @@
 import json
 import subprocess
-from collections.abc import Callable
+from collections.abc import Callable, Sequence
 from copy import deepcopy
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
@@ -8,7 +8,7 @@ from typing import Any, override
 
 import pytest
 
-from netrecon.cloudflare import apply, cli
+from netrecon.cloudflare import apply, cli, published
 from netrecon.cloudflare.api import BASE_URL, CloudflareError, JSONObject
 from tests.cloudflare.fake_api import TOKEN, FakeAPI
 from tests.cloudflare.test_cli import system
@@ -484,7 +484,7 @@ def test_deploy_secret_store_fails(monkeypatch: pytest.MonkeyPatch, capsys: pyte
 
     monkeypatch.setattr(apply, "set_github_secret", fail)
     assert api.run("--deploy", "--yes") == 1
-    assert api.writes == [("POST", TOKENS)]
+    assert api.writes[0] == ("POST", TOKENS)
     err = capsys.readouterr().err
     assert "gh: command not found; fix it, then run apply --deploy --rotate-deploy-token" in err
 
@@ -558,3 +558,65 @@ def test_deploy_alert_for_existing_app(monkeypatch: pytest.MonkeyPatch, capsys: 
     assert api.run("--deploy", "--yes") == 0
     assert not api.writes
     assert "expiry notification not checked" in capsys.readouterr().err
+
+
+def test_deploy_configures_host_before_storing_secrets(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    api = DeployAPI(monkeypatch)
+    own = published.App(hostname="netrecon.example.com", port=8000, emails=("owner@example.com",))
+    monkeypatch.setattr(cli, "_targets", lambda args: [own])
+    events: list[str] = []
+    monkeypatch.setattr(apply, "set_github_secret", lambda name, value: events.append(name))
+    monkeypatch.setattr(apply, "configure_host", lambda host, flags: events.append(f"{host} {' '.join(flags)}"))
+    assert cli.main(["apply", "--ssh", "nethost", "--deploy", "--yes"], system(), api, send=api.send) == 0
+    assert events == [
+        "nethost --cf-deploy-aud=new-aud --cf-deploy-client-ids=made-up.access",
+        "DEPLOY_HOSTNAME",
+        "DEPLOY_CLIENT_ID",
+        "DEPLOY_CLIENT_SECRET",
+    ]
+    out = capsys.readouterr().out
+    plan = out[: out.index("nethost: sudo")]
+    assert plan.rstrip().endswith(
+        "run sudo netrecon-upgrade --cf-deploy-aud=... --cf-deploy-client-ids=... on nethost\n"
+        "  set GitHub secrets DEPLOY_HOSTNAME, DEPLOY_CLIENT_ID and DEPLOY_CLIENT_SECRET in deploy"
+    )
+
+
+def test_deploy_host_fails_secrets_still_stored(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    api = DeployAPI(monkeypatch)
+    own = published.App(hostname="netrecon.example.com", port=8000, emails=("owner@example.com",))
+    monkeypatch.setattr(cli, "_targets", lambda args: [own])
+
+    def fail(host: str, flags: Sequence[str]) -> None:
+        raise CloudflareError(f"{host}: netrecon-upgrade failed (exit 1)")
+
+    monkeypatch.setattr(apply, "configure_host", fail)
+    assert cli.main(["apply", "--ssh", "nethost", "--deploy", "--yes"], system(), api, send=api.send) == 1
+    assert api.secrets["DEPLOY_CLIENT_SECRET"] == "secret-1"
+    err = capsys.readouterr().err
+    assert "nethost: netrecon-upgrade failed (exit 1); run sudo netrecon-upgrade --cf-deploy-aud=new-aud" in err
+
+
+def test_configure_host(monkeypatch: pytest.MonkeyPatch) -> None:
+    calls: list[list[str]] = []
+
+    def run(command: list[str], **kwargs: Any) -> subprocess.CompletedProcess[str]:
+        calls.append(command)
+        return subprocess.CompletedProcess(command, 1 if command[3] == "bad" else 0)
+
+    monkeypatch.setattr(subprocess, "run", run)
+    apply.configure_host("nethost", ["--cf-deploy-aud=x"])
+    assert calls == [["ssh", "-t", "--", "nethost", "sudo netrecon-upgrade --cf-deploy-aud=x"]]
+    with pytest.raises(CloudflareError, match="^bad: netrecon-upgrade failed \\(exit 1\\)$"):
+        apply.configure_host("bad", [])
+
+    def missing(command: list[str], **kwargs: Any) -> None:
+        raise FileNotFoundError
+
+    monkeypatch.setattr(subprocess, "run", missing)
+    with pytest.raises(CloudflareError, match="ssh: command not found"):
+        apply.configure_host("nethost", [])

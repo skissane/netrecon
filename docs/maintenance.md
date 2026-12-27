@@ -39,7 +39,7 @@ Jobs queue, so an older commit's finds master moved on and passes.
 Setup:
 
 1. Create the `deploy` environment with deployment branches limited to master (`just github-settings-ensure` does this from `pyproject.toml`).
-2. Run `uv run netrecon-cf apply --deploy`, which adds `DEPLOY_HOSTNAME`, `DEPLOY_CLIENT_ID` and `DEPLOY_CLIENT_SECRET` to that environment.
+2. Run `uv run netrecon-cf apply --ssh HOST --deploy`, which passes the token to netrecon on `HOST`, then adds `DEPLOY_HOSTNAME`, `DEPLOY_CLIENT_ID` and `DEPLOY_CLIENT_SECRET` to that environment.
 
 ## Labels and dependency updates
 

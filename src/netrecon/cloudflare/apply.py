@@ -6,14 +6,17 @@ are written all at once.
 
 With ``--deploy``, it also sets up the deploy application CI deploys netrecon
 through (#283): a service token, an application for netrecon's deploy path that
-lets in only that token, and the tunnel's Access check for its AUD. It stores the
-token in GitHub's ``deploy`` environment with ``gh secret set``, as Cloudflare
-shows the secret only once, and refreshes a token that expires soon. If the
+lets in only that token, and the tunnel's Access check for its AUD. With
+``--ssh``, it then passes the new token to netrecon's host with ``sudo
+netrecon-upgrade``. Last, it stores the token in GitHub's ``deploy`` environment
+with ``gh secret set``, as Cloudflare shows the secret only once. It refreshes a
+token that expires soon. If the
 account has no notification for expiring service tokens, it adds one that emails
 netrecon's users.
 """
 
 import argparse
+import shlex
 import subprocess
 import sys
 from collections.abc import Collection, Mapping, Sequence
@@ -73,24 +76,35 @@ class DeployChange:
     rotate: deploy.Token | None = None
     # Who Cloudflare's expiring service token alert emails, if it needs creating.
     alert_emails: list[str] = field(default_factory=list)
+    # netrecon's host, to pass a new token's install flags to over SSH.
+    ssh_host: str | None = None
 
     def descriptions(self) -> list[str]:
-        secrets = (
-            f"set GitHub secrets DEPLOY_HOSTNAME, DEPLOY_CLIENT_ID and DEPLOY_CLIENT_SECRET in {GITHUB_ENVIRONMENT}"
-        )
+        """The changes in Cloudflare, made before the tunnels'."""
         if self.create:
             lines = [
                 f"create service token {DEPLOY_NAME} {self.hostname}",
                 f"create Access application {deploy.domain(self.hostname)}",
                 f'create Access policy "{DEPLOY_NAME}": service auth for that token only',
-                secrets,
             ]
         else:
             lines = [f"refresh service token {_token_name(t)} (expires {t.expires_at:%Y-%m-%d})" for t in self.refresh]
         if self.rotate is not None:
-            lines += [f"rotate service token {_token_name(self.rotate)}'s secret", secrets]
+            lines.append(f"rotate service token {_token_name(self.rotate)}'s secret")
         if self.alert_emails:
             lines.append(f'create notification "{ALERT_NAME}": email {", ".join(self.alert_emails)}')
+        return lines
+
+    def last(self) -> list[str]:
+        """What follows every change in Cloudflare: telling netrecon's host, then GitHub, about a new secret."""
+        lines = []
+        if self.create:
+            host = f"on {self.ssh_host}" if self.ssh_host else "(printed, without --ssh)"
+            lines.append(f"run sudo netrecon-upgrade --cf-deploy-aud=... --cf-deploy-client-ids=... {host}")
+        if self.create or self.rotate is not None:
+            lines.append(
+                f"set GitHub secrets DEPLOY_HOSTNAME, DEPLOY_CLIENT_ID and DEPLOY_CLIENT_SECRET in {GITHUB_ENVIRONMENT}"
+            )
         return lines
 
 
@@ -107,8 +121,8 @@ class Plan:
 
     def descriptions(self) -> list[str]:
         tunnels = [f"update tunnel {t.label}: {route}" for t in self.tunnels.values() for route in t.routes]
-        deploys = self.deploy.descriptions() if self.deploy is not None else []
-        return [c.description for c in self.access] + deploys + tunnels + [c.description for c in self.dns]
+        deploys, last = (self.deploy.descriptions(), self.deploy.last()) if self.deploy is not None else ([], [])
+        return [c.description for c in self.access] + deploys + tunnels + [c.description for c in self.dns] + last
 
 
 def _covers(app: Mapping[str, Any], host: str) -> bool:
@@ -329,12 +343,50 @@ def _execute(client: Client, plan: Plan, base: str) -> None:
         result = client.write(change.method, path, change.payload)
         if path.endswith("/apps"):
             created[change.host] = result
-    if plan.deploy is not None:
-        _execute_deploy(client, plan.deploy, base, created)
-    for tunnel in plan.tunnels.values():
-        _update_tunnel(client, tunnel, created)
-    for change in plan.dns:
-        client.write(change.method, change.path, change.payload)
+    # New secrets go to GitHub last, once netrecon's host trusts the token, so a deploy can't start too early.
+    # They go there even if a write fails, as Cloudflare never shows them again.
+    secrets: list[JSONObject] = []
+    try:
+        if plan.deploy is not None:
+            _execute_deploy(client, plan.deploy, base, created, secrets)
+        for tunnel in plan.tunnels.values():
+            _update_tunnel(client, tunnel, created)
+        for change in plan.dns:
+            client.write(change.method, change.path, change.payload)
+        if plan.deploy is not None and plan.deploy.create:
+            _configure_host(plan.deploy, created, secrets[0])
+    finally:
+        if plan.deploy is not None:
+            for token in secrets:
+                _store_token(plan.deploy.hostname, token)
+
+
+def configure_host(host: str, flags: Sequence[str]) -> None:
+    """Run ``sudo netrecon-upgrade`` with ``flags`` on ``host`` over SSH, with a terminal for sudo."""
+    command = ["ssh", "-t", "--", host, shlex.join(["sudo", "netrecon-upgrade", *flags])]
+    try:
+        result = subprocess.run(command, check=False)
+    except FileNotFoundError:
+        raise CloudflareError("ssh: command not found") from None
+    if result.returncode:
+        raise CloudflareError(f"{host}: netrecon-upgrade failed (exit {result.returncode})")
+
+
+def _configure_host(change: DeployChange, created: Mapping[str, JSONObject], token: JSONObject) -> None:
+    """Pass the new deploy application's AUD and token to netrecon's host, or print the command without --ssh."""
+    flags = [
+        f"--cf-deploy-aud={_created(created, deploy.domain(change.hostname), 'aud')}",
+        f"--cf-deploy-client-ids={token.get('client_id')}",
+    ]
+    command = shlex.join(["sudo", "netrecon-upgrade", *flags])
+    if change.ssh_host is None:
+        print(f"on netrecon's host, run: {command}")
+        return
+    print(f"{change.ssh_host}: {command}")
+    try:
+        configure_host(change.ssh_host, flags)
+    except CloudflareError as e:
+        raise CloudflareError(f"{e}; run {command} there") from e
 
 
 def set_github_secret(name: str, value: str) -> None:
@@ -363,12 +415,15 @@ def _store_token(hostname: str, token: JSONObject) -> None:
     print(f"stored service token {client_id} in GitHub environment {GITHUB_ENVIRONMENT}")
 
 
-def _execute_deploy(client: Client, change: DeployChange, base: str, created: dict[str, JSONObject]) -> None:
+def _execute_deploy(
+    client: Client, change: DeployChange, base: str, created: dict[str, JSONObject], secrets: list[JSONObject]
+) -> None:
+    """Make the deploy application's changes, adding each new secret to ``secrets`` for storing."""
     tokens = f"{base}/access/service_tokens"
     if change.create:
         name = f"{DEPLOY_NAME} {change.hostname}"
         token = client.write("POST", tokens, {"name": name, "duration": deploy.TOKEN_DURATION})
-        _store_token(change.hostname, token)
+        secrets.append(token)
         domain = deploy.domain(change.hostname)
         app = client.write("POST", f"{base}/access/apps", {"type": "self_hosted", "domain": domain, "name": name})
         created[domain] = app
@@ -384,7 +439,7 @@ def _execute_deploy(client: Client, change: DeployChange, base: str, created: di
     for expiring in change.refresh:
         client.write("POST", f"{tokens}/{expiring.id}/refresh", {})
     if change.rotate is not None:
-        _store_token(change.hostname, client.write("POST", f"{tokens}/{change.rotate.id}/rotate", {}))
+        secrets.append(client.write("POST", f"{tokens}/{change.rotate.id}/rotate", {}))
     if change.alert_emails:
         alert = {
             "name": ALERT_NAME,
@@ -421,7 +476,7 @@ def _plan_deploy(plan: Plan, raw: JSONObject, target: App, base: str, *, rotate:
         if len(found.allowed) != 1:
             raise CloudflareError("deploy application lets in several service tokens; rotate by hand")
         change.rotate = found.allowed[0]
-    if change.descriptions():
+    if change.descriptions() or change.last():
         plan.deploy = change
 
 
@@ -517,6 +572,8 @@ def run(client: Client, args: argparse.Namespace, targets: Sequence[App]) -> int
     plan = make_plan(
         raw, targets, args.tunnel, deploy_to=own[0] if wants_deploy else None, rotate=args.rotate_deploy_token
     )
+    if plan.deploy is not None:
+        plan.deploy.ssh_host = args.ssh
     if not plan.descriptions():
         print("nothing to do")
         return check.print_reports(raw, targets)

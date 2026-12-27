@@ -56,7 +56,7 @@ def parse_args(argv: Sequence[str] | None) -> argparse.Namespace:
     action.add_argument(
         "--deploy",
         action="store_true",
-        help="also set up CI's deploy application and service token, storing it with gh secret set",
+        help="also set up CI's deploy application and token, passing it to --ssh HOST, then to gh secret set",
     )
     action.add_argument(
         "--rotate-deploy-token",

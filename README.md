@@ -88,11 +88,14 @@ A commit that master has moved on from isn't a failure, as the later commit's jo
 
 To set it up:
 
-1. Run `uv run netrecon-cf apply --ssh HOST --deploy` from a checkout with `gh` logged in.
+1. Upgrade netrecon's host to a version with the deploy endpoint, and run `just github-settings-ensure` to create the `deploy` environment.
+2. Run `uv run netrecon-cf apply --ssh HOST --deploy` from a checkout with `gh` logged in.
    It creates the service token, the Access application for `/api/v1/deploy/` and the tunnel's Access check for its AUD.
-   It stores the hostname and token as the `DEPLOY_HOSTNAME`, `DEPLOY_CLIENT_ID` and `DEPLOY_CLIENT_SECRET` secrets of the `deploy` environment, as Cloudflare shows the secret only once.
-2. Pass the `--cf-deploy-aud=... --cf-deploy-client-ids=...` flags it prints to `sudo netrecon-upgrade`.
-   The installer keeps them on upgrade and clears each with `''`.
+   It then runs `sudo netrecon-upgrade --cf-deploy-aud=... --cf-deploy-client-ids=...` on `HOST` over SSH, so netrecon trusts the token.
+   The installer keeps those flags on upgrade and clears each with `''`.
+   Last, it stores the hostname and token as the `DEPLOY_HOSTNAME`, `DEPLOY_CLIENT_ID` and `DEPLOY_CLIENT_SECRET` secrets of the `deploy` environment, as Cloudflare shows the secret only once.
+   Storing them last means no deploy starts before netrecon trusts the token.
+   Without `--ssh`, it prints the `netrecon-upgrade` command instead.
 
 The job does nothing until `DEPLOY_HOSTNAME` is set.
 The token lasts a year.
