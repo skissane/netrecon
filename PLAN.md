@@ -129,6 +129,7 @@ Each source has three separate layers: **run** (subprocess or socket I/O), **par
 - **ScanRun**: `source`, `started`, `finished`, `status`, `error`, counts, `raw_output` (compressed, kept for N days for debugging and re-parsing).
 - **Event**: `kind` (`new_interface`, `ipv6_only`, `prefix_mismatch`, `collector_error`…), FK to Interface or Device, `created`, `acknowledged`.
 - **CollectorHeartbeat**: a single row the collector updates every loop, so the UI can show "collector last alive at …".
+- **PublishedApp** (Phase 4, app `core`): another app on the host to put behind Cloudflare Access. netrecon stores and exports these and reports drift; `netrecon-cf`, run on a workstation, makes the changes (#279).
 - **ScanRequest** (Phase 4): queued on-demand scans the UI creates and the collector picks up by polling. This replaces a task queue.
 
 **Rules:**

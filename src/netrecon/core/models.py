@@ -1,11 +1,15 @@
+from collections.abc import Callable
 from datetime import date, time
 from typing import override
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from django.conf import settings
 from django.core.exceptions import ValidationError
+from django.core.validators import MaxValueValidator, MinValueValidator
 from django.db import models
 from django.db.models.functions import Cast, Substr
+
+from netrecon.cloudflare import published
 
 
 class Jurisdiction(models.Model):
@@ -129,3 +133,70 @@ class APIToken(models.Model):
     @override
     def __str__(self) -> str:
         return f"{self.name} ({self.user})"
+
+
+def _nonblank_lines(text: str) -> list[str]:
+    return [line.strip() for line in text.splitlines() if line.strip()]
+
+
+class PublishedApp(models.Model):
+    """Another app on netrecon's host to put behind Cloudflare Access (issue #279).
+
+    netrecon only stores these and reports drift: ``netrecon-cf``, run on a
+    workstation, makes the changes. Disabling or deleting one changes nothing in
+    Cloudflare.
+    """
+
+    name = models.CharField(max_length=100, unique=True)
+    hostname = models.CharField(
+        max_length=published.MAX_HOSTNAME, unique=True, help_text="Public hostname, e.g. app.example.com."
+    )
+    port = models.PositiveIntegerField(
+        validators=[MinValueValidator(1), MaxValueValidator(65535)], help_text="HTTP port."
+    )
+    origin = models.CharField(
+        "origin host",
+        max_length=published.MAX_HOSTNAME,
+        blank=True,
+        help_text="Host cloudflared connects to. Blank: keep the tunnel's, or localhost for a new route.",
+    )
+    allowed_emails = models.TextField(help_text="One per line.")
+    enabled = models.BooleanField(default=True, help_text="Disabling doesn't remove it from Cloudflare.")
+
+    class Meta:
+        ordering = ["name"]
+
+    @override
+    def clean(self) -> None:
+        super().clean()
+        cleaners: dict[str, Callable[[str], str]] = {
+            "name": published.clean_name,
+            "hostname": published.clean_hostname,
+            "origin": published.clean_origin,
+            "allowed_emails": lambda value: "\n".join(published.clean_emails(_nonblank_lines(value))),
+        }
+        errors = {}
+        for field, cleaner in cleaners.items():
+            # A blank field that needs a value already has its own error.
+            if value := getattr(self, field):
+                try:
+                    setattr(self, field, cleaner(value))
+                except published.AppError as e:
+                    errors[field] = str(e)
+        if self.hostname in settings.NETRECON_PUBLIC_HOSTS:
+            errors["hostname"] = "netrecon's own hostname"
+        if errors:
+            raise ValidationError(errors)
+
+    @property
+    def emails(self) -> list[str]:
+        return _nonblank_lines(self.allowed_emails)
+
+    def as_app(self) -> published.App:
+        return published.App(
+            hostname=self.hostname, port=self.port, emails=tuple(self.emails), name=self.name, origin=self.origin
+        )
+
+    @override
+    def __str__(self) -> str:
+        return self.name

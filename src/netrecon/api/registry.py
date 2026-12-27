@@ -16,6 +16,7 @@ from collections.abc import Mapping
 
 from ninja import Schema
 
+from netrecon.core.api import PublishedAppOut
 from netrecon.inventory.api import AddressOut, DeviceOut, InterfaceOut, OwnerOut
 
 
@@ -46,6 +47,15 @@ MODELS: Mapping[str, Exposed | Excluded] = {
     "sessions.Session": Excluded("Session data is a credential."),
     "core.APIToken": Excluded("Tokens are managed with the api_token command and the admin only."),
     "core.Jurisdiction": Excluded(_NOT_YET),
+    "core.PublishedApp": Exposed(
+        PublishedAppOut,
+        excluded_fields={
+            "id": "Nothing refers to it.",
+            "allowed_emails": "Exposed as a list, emails.",
+            "enabled": "Only enabled apps are listed.",
+        },
+        extra_fields=frozenset({"emails"}),
+    ),
     "core.School": Excluded(_NOT_YET),
     "core.SchoolTerm": Excluded(_NOT_YET),
     "inventory.Activity": Excluded(_NOT_YET),

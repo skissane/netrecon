@@ -17,6 +17,7 @@ from netrecon.collector import health, runner, sshkey
 from netrecon.collector.health import Check, Source, Status
 from netrecon.collector.sources import activitywatch, fingerbank
 from netrecon.core import cf_access
+from netrecon.core.models import PublishedApp
 from netrecon.inventory.models import (
     ActivityWatchTarget,
     AdbTarget,
@@ -966,6 +967,10 @@ def test_health_page_upgrade_button(client: Client, settings: Settings, tmp_path
     assert 'href="/admin/upgrade/"' in html
 
 
+def own_cloudflare_check() -> Check:
+    return health.cloudflare_checks()[0]
+
+
 @pytest.mark.django_db
 def test_cloudflare_health(settings: Settings, monkeypatch: pytest.MonkeyPatch) -> None:
     fake = FakeAPI()
@@ -976,17 +981,17 @@ def test_cloudflare_health(settings: Settings, monkeypatch: pytest.MonkeyPatch) 
 
     monkeypatch.setattr(api, "urllib_fetch", fetch)
     settings.NETRECON_CF_API_TOKEN = ""
-    assert health.check_cloudflare().status == Status.OK
+    assert own_cloudflare_check().status == Status.OK
     settings.NETRECON_CF_API_TOKEN = TOKEN
     settings.NETRECON_PUBLIC_HOSTS = ["netrecon.example.com"]
     settings.NETRECON_CF_ACCESS_AUD = "aaaa"
     settings.NETRECON_WEB_PORT = 8000
-    assert "skipped" in health.check_cloudflare().detail
+    assert "skipped" in own_cloudflare_check().detail
     assert not fake.requests
     user = User.objects.create(username="netadmin", email="Owner@example.com")
     policies = next(v for k, v in fake.responses.items() if k.endswith("/app-1/policies"))
     policies[0]["include"].append({"email": {"email": "partner@example.com"}})
-    result = health.check_cloudflare()
+    result = own_cloudflare_check()
     assert result.status == Status.OK
     assert "match" in result.detail
     assert not any("/zones" in path or "/organizations" in path for path in fake.requests)
@@ -995,10 +1000,10 @@ def test_cloudflare_health(settings: Settings, monkeypatch: pytest.MonkeyPatch) 
     settings.NETRECON_WEB_PORT = 8080
     user.email = "missing@example.com"
     user.save()
-    result = health.check_cloudflare()
+    result = own_cloudflare_check()
     assert result.status == Status.FAILED
     assert "AUD mismatch" in result.detail
-    assert "do not allow netadmin" in result.detail
+    assert "do not allow missing@example.com" in result.detail
     assert "tunnel" in result.detail
 
     rule = next(v for k, v in fake.responses.items() if k.endswith("/configurations"))["config"]["ingress"][0]
@@ -1007,9 +1012,9 @@ def test_cloudflare_health(settings: Settings, monkeypatch: pytest.MonkeyPatch) 
     settings.NETRECON_WEB_PORT = 8000
     user.email = "owner@example.com"
     user.save()
-    assert health.check_cloudflare().status == Status.OK
+    assert own_cloudflare_check().status == Status.OK
     rule["originRequest"]["access"]["audTag"] = ["stale"]
-    result = health.check_cloudflare()
+    result = own_cloudflare_check()
     assert result.status == Status.FAILED
     assert result.detail == "netrecon.example.com: tunnel audTag mismatch"
     rule["originRequest"] = {}
@@ -1018,16 +1023,59 @@ def test_cloudflare_health(settings: Settings, monkeypatch: pytest.MonkeyPatch) 
 
     policies[0]["include"] = [{"group": {"id": "example"}}]
     settings.NETRECON_CF_ACCESS_AUD = "changed"
-    assert health.check_cloudflare().status == Status.FAILED
+    assert own_cloudflare_check().status == Status.FAILED
     settings.NETRECON_CF_ACCESS_AUD = "aaaa"
     settings.NETRECON_WEB_PORT = 8000
-    assert "unsupported rules" in health.check_cloudflare().detail
+    assert "unsupported rules" in own_cloudflare_check().detail
 
     fake.responses.clear()
-    result = health.check_cloudflare()
+    result = own_cloudflare_check()
     assert result.status == Status.OK
     assert "skipped" in result.detail
     assert TOKEN not in result.detail
+
+
+@pytest.mark.django_db
+def test_published_app_health(settings: Settings, monkeypatch: pytest.MonkeyPatch) -> None:
+    fake = FakeAPI()
+    monkeypatch.setattr(api, "urllib_fetch", lambda url, token, *, timeout: fake(url, token))
+    settings.NETRECON_CF_API_TOKEN = TOKEN
+    app = PublishedApp.objects.create(
+        name="Wiki", hostname="netrecon.example.com", port=8000, allowed_emails="owner@example.com"
+    )
+    PublishedApp.objects.create(name="Off", hostname="off.example.com", port=1, allowed_emails="x", enabled=False)
+    name = "Published app Wiki"
+
+    def app_check() -> Check:
+        own, check = health.cloudflare_checks()
+        assert own.detail.startswith("skipped: requires")
+        return check
+
+    assert app_check() == Check(name, Status.OK, "netrecon.example.com: Access policies and tunnel route match")
+    # The own check is skipped, so this is one fetch for both.
+    assert len(fake.requests) == len(set(fake.requests))
+
+    rule = next(v for k, v in fake.responses.items() if k.endswith("/configurations"))["config"]["ingress"][0]
+    rule["originRequest"] = {"access": {"required": True, "audTag": ["stale"], "teamName": "example"}}
+    app.allowed_emails = "owner@example.com\nother@example.com"
+    app.origin = "web"
+    app.save()
+    detail = (
+        "netrecon.example.com: Access policies do not allow other@example.com;"
+        " expected one tunnel routing to web:8000; tunnel audTag mismatch"
+    )
+    assert app_check() == Check(name, Status.FAILED, detail)
+
+    rule.update(service="http://web:8000", originRequest={})
+    policies = next(v for k, v in fake.responses.items() if k.endswith("/app-1/policies"))
+    policies[1]["include"] = [{"group": {"id": "example"}}]
+    detail = "skipped policy evaluation for netrecon.example.com: unsupported rules"
+    assert app_check() == Check(name, Status.OK, detail)
+
+    fake.responses.clear()
+    assert app_check() == Check(name, Status.OK, "skipped: could not verify Cloudflare configuration")
+    settings.NETRECON_PUBLIC_HOSTS = ["netrecon.example.com"]
+    assert app_check() == Check(name, Status.FAILED, "netrecon.example.com is netrecon's own hostname")
 
 
 @pytest.mark.django_db
@@ -1043,7 +1091,7 @@ def test_cloudflare_health_deadline(settings: Settings, monkeypatch: pytest.Monk
     settings.NETRECON_PUBLIC_HOSTS = ["netrecon.example.com"]
     settings.NETRECON_CF_ACCESS_AUD = "aaaa"
     User.objects.create(username="netadmin", email="owner@example.com")
-    result = health.check_cloudflare()
+    result = own_cloudflare_check()
     assert result.status == Status.OK
     assert result.detail == "skipped: could not verify Cloudflare configuration"
 

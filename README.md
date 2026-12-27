@@ -103,6 +103,7 @@ netrecon has a read-only REST API at `/api/v1/`.
 - `GET /api/v1/devices` lists the devices, with their interfaces and current addresses.
   Filter it with `online=true`, `ignored=false` or `seen_since=2026-01-01T00:00:00Z`, and page through it with `limit` and `offset`.
 - `GET /api/v1/devices/<id>` returns one device.
+- `GET /api/v1/published-apps` returns the enabled [published apps](#published-apps), in the form `netrecon-cf --apps` reads.
 
 Clients authenticate with a token, which you create in the admin under **API tokens** or on the host:
 
@@ -243,16 +244,43 @@ Policy rules other than email and everyone rules fail the check, since it can't 
 `--dry-run` only prints them and `--yes` skips the prompt.
 The token needs edit permissions for what it changes.
 Use `--tunnel` to pick the remotely managed tunnel for a new route, and `--origin` for its HTTP host (default: the existing rule's host, else `localhost`).
+Instead of the flags, `check` and `apply` can read netrecon's own entry from the gitignored `local/cloudflare/netrecon.yaml`:
+
+```yaml
+hostname: netrecon.example.com
+port: 8000
+emails:
+  - owner@example.com
+```
+
 A replaced allow policy gets exactly the given emails and loses its require and exclude rules, but deny policies are kept.
 It never deletes anything, stops when the application, policy, tunnel or DNS record to change is ambiguous, and checks again afterwards.
 A failed write can leave earlier ones in place.
 
 For a read-only drift check on the Health page, pass `--cf-api-token=TOKEN` to the installer.
 Scope the token to one account with read permissions for Account Settings, Access Apps and Policies, and Cloudflare Tunnel.
-Health checks each public hostname against the configured AUD, the email on `netadmin`, and the web port and AUD tag in remotely managed tunnel ingress.
+The Health page checks each public hostname against the configured AUD, the email on `netadmin`, and the web port and AUD tag in remotely managed tunnel ingress.
 Other allowed emails are fine.
 Missing setup or an API error skips the check.
 The installer keeps the token on upgrade, hides it in dry runs and clears it with `--cf-api-token=''`.
+
+### Published apps
+
+`netrecon-cf` can also put other HTTP apps on netrecon's host behind Cloudflare Access, each with its own hostname.
+Add them in the admin under **Published apps**, then pipe the list from the host to your workstation:
+
+```bash
+ssh HOST docker exec netrecon-web-1 python manage.py export_published_apps |
+  uv run netrecon-cf apply --hostname netrecon.example.com --email owner@example.com --apps -
+```
+
+`check` takes `--apps` too, and both read a file as well as stdin (`-`).
+One run covers netrecon and every enabled app, with one plan and one prompt, and an app that can't be planned stops the whole run.
+netrecon is on the internet, so read each app's hostname, port and emails in the plan before you confirm it.
+The list can't change netrecon's own access: an app with its hostname is an error.
+netrecon itself never writes to Cloudflare, and an app you disable or delete stays there until you remove it by hand.
+
+With `--cf-api-token` set, the Health page checks each enabled app: Access lets in the listed emails, the tunnel routes to its port, and the tunnel's AUD tag, if it has one, is the Access application's.
 
 ## Development
 
