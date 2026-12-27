@@ -367,7 +367,7 @@ def test_merge_suggestions_page_and_changelist_button(admin_client: Client) -> N
     suggestions_url = reverse("admin:inventory_device_merge_suggestions")
 
     # Without suggestions, changelist omits the button and suggestions page shows empty state.
-    assert suggestions_url not in admin_client.get(changelist_url).content.decode()
+    assert "Merge suggestions (" not in admin_client.get(changelist_url).content.decode()
     empty_page = admin_client.get(suggestions_url)
     assert empty_page.status_code == 200
     assert "No suggestions." in empty_page.content.decode()
@@ -468,7 +468,7 @@ def test_merge_and_split_permissions(client: Client) -> None:
     suggestions_resp = client.get(suggestions_url)
     assert suggestions_resp.status_code == 200
     assert "Review and merge" not in suggestions_resp.content.decode()
-    assert suggestions_url not in client.get(reverse("admin:inventory_device_changelist")).content.decode()
+    assert "Merge suggestions (" not in client.get(reverse("admin:inventory_device_changelist")).content.decode()
     assert split_url not in client.get(reverse("device_detail", args=[iface_a.device.pk])).content.decode()
 
 

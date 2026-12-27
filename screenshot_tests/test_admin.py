@@ -349,6 +349,13 @@ def test_page(page: Page, path: str, name: str) -> None:
     _screenshot(page, name)
 
 
+def test_pages_menu(page: Page) -> None:
+    """The top bar's Pages menu, open on the "Now" page."""
+    page.goto("/admin/now/")
+    page.locator("details.pages-menu > summary").click()
+    _screenshot(page, "pages-menu")
+
+
 def test_cloudflare(page: Page, settings: Settings, monkeypatch: pytest.MonkeyPatch) -> None:
     """The Cloudflare page, showing the made-up account the netrecon-cf tests use."""
     settings.NETRECON_CF_API_TOKEN = TOKEN

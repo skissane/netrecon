@@ -30,7 +30,11 @@ def test_page_without_token(admin_client: Client, settings: Settings) -> None:
     assert "No API token" in response.content.decode()
     assert admin_client.get("/admin/cloudflare/download/").status_code == 404
     for page in ("/admin/health/", "/admin/settings/"):
-        assert 'href="/admin/cloudflare/"' not in admin_client.get(page).content.decode()
+        # The top bar's Pages menu links to it regardless.
+        content = re.sub(
+            r"<details class=\"pages-menu\".*?</details>", "", admin_client.get(page).content.decode(), flags=re.DOTALL
+        )
+        assert 'href="/admin/cloudflare/"' not in content
 
 
 def test_page_shows_dump(admin_client: Client, fake: FakeAPI) -> None:
