@@ -155,6 +155,7 @@ To set the desktop up by hand instead:
 4. Have the user log out and in again, so GNOME Shell loads the extension.
 
 `sudo python3 aw_setup.py --user USER --check` checks the desktop's side, and the **Health** page shows each target's last pull and whether its window titles are coming through.
+Run it while USER is at the desktop and it's unlocked, because GNOME turns user extensions off on the lock screen: otherwise it reports the window watcher as pending.
 The script adds the GNOME Shell extension to that user's enabled extensions without locking anything, so if it gets turned off, the Health page reports empty window titles.
 
 ## AI tool usage (Claude Code, Codex, Antigravity)
