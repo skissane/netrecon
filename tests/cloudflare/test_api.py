@@ -48,9 +48,9 @@ def test_get_all_uses_total_count() -> None:
 
 
 def test_get_all_uses_capped_per_page() -> None:
-    page = [{"id": i} for i in range(20)]
+    pages = [[{"id": i} for i in range(n, n + 20)] for n in (0, 20, 40)]
     info = {"total_count": 45, "per_page": 20}
-    fetch = Pages([envelope(page, result_info=info), envelope(page, result_info=info), envelope(page[:5])])
+    fetch = Pages([envelope(pages[0], result_info=info), envelope(pages[1], result_info=info), envelope(pages[2][:5])])
     assert len(Client("t", fetch).get_all("/x")) == 45
 
 
@@ -66,10 +66,41 @@ def test_get_all_ignores_bogus_per_page() -> None:
 
 
 def test_get_all_without_result_info_fetches_while_pages_are_full() -> None:
-    full = [{"id": i} for i in range(PER_PAGE)]
-    fetch = Pages([envelope(full), envelope(full), envelope([])])
+    fetch = Pages([envelope([{"id": i} for i in range(n, n + PER_PAGE)]) for n in (0, PER_PAGE)] + [envelope([])])
     assert len(Client("t", fetch).get_all("/x")) == 2 * PER_PAGE
     assert len(fetch.urls) == 3
+
+
+def test_get_all_stops_when_paging_is_ignored() -> None:
+    # Like tokens/permission_groups: the whole list, with no result_info, whatever page is asked for.
+    full = [{"id": i} for i in range(PER_PAGE + 10)]
+    fetch = Pages([envelope(full)] * 3)
+    assert Client("t", fetch).get_all("/x") == full
+    assert len(fetch.urls) == 2
+
+
+def test_get_all_gives_up_after_max_pages() -> None:
+    def fetch(url: str, token: str) -> tuple[int, bytes]:
+        page = int(url.split("page=")[1].split("&")[0])
+        return envelope([{"id": page * PER_PAGE + i} for i in range(PER_PAGE)])
+
+    with pytest.raises(CloudflareError, match=f"^GET /x: more than {api.MAX_PAGES} pages$"):
+        Client("t", fetch).get_all("/x")
+
+
+def test_log() -> None:
+    lines: list[str] = []
+    fetch = Pages([envelope({"a": 1})])
+    client = Client("t", fetch, base_url="https://api", send=lambda *args: envelope({"id": "x"}), log=lines.append)
+    client.with_token("other").get("/x", {"q": "1"})
+    client.write("POST", "/y", {})
+    assert [line.rpartition(" (")[0] or line for line in lines] == [
+        "GET /x?q=1",
+        "GET /x?q=1: 200",
+        "POST /y",
+        "POST /y: 200",
+    ]
+    Client("t", fetch).note("silent")
 
 
 def test_get_all_stops_on_short_page() -> None:

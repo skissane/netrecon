@@ -264,6 +264,7 @@ Call `netrecon.core.school_days.is_school_day_for(school, day)` to classify a lo
 It uses `CLOUDFLARE_API_TOKEN` if set, otherwise the token `cf` stores after `npx -y cf@latest auth login`.
 Secrets are redacted and timestamps dropped, so two dumps differ only where the configuration did.
 Use `--account` if the token reaches more than one account, and `-o -` to print instead.
+Every command takes `-v` to log each request and SSH command to stderr, and gives up on a request after 10 seconds and on an SSH command after 60.
 
 `uv run netrecon-cf check --ssh HOST` checks the live configuration against what netrecon needs: an Access application covering its hostname whose policies allow only its users' emails, a tunnel ingress rule routing to its web port with matching `originRequest.access` settings if enabled, and a proxied CNAME DNS record pointing at that tunnel.
 It gets the public hostnames, web port and active users' emails from netrecon by running `export_published_apps` on `HOST`, so your user there needs to be in the `docker` group.
