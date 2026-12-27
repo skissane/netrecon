@@ -64,4 +64,4 @@ Not failures: clients behind a mesh point are untested ([#41](https://github.com
 - [ ] After the port 5555 TV reboots, adb reconnects by itself (write down whether its network debugging survives the reboot).
 - [ ] After an Android 14+ TV reboots and wireless debugging is switched back on, adb reconnects without a new pairing code.
 - [ ] After creating an API token as the README describes, the `curl` command there lists the online devices, and returns 401 once the token is revoked.
-- [ ] After adding a **Published app**, `netrecon-cf apply --apps -` as the README describes shows it in the plan, its hostname asks for a Cloudflare login and then serves the app, and its **Health** check is OK.
+- [ ] After adding a **Published app**, `netrecon-cf apply --ssh HOST` shows it in the plan, its hostname asks for a Cloudflare login and then serves the app, and its **Health** check is OK.

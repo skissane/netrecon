@@ -2,9 +2,10 @@
 
 import argparse
 import os
+import subprocess
 import sys
 import tempfile
-from collections.abc import Callable, Sequence
+from collections.abc import Sequence
 from pathlib import Path
 
 from netrecon.cloudflare import apply, check, credentials, dump, published
@@ -14,9 +15,7 @@ PROG = "netrecon-cf"
 # src/netrecon/cloudflare/cli.py -> the checkout's root.
 REPO_ROOT = Path(__file__).resolve().parents[3]
 DEFAULT_OUTPUT = REPO_ROOT / "local" / "cloudflare" / "dump.yaml"
-# netrecon's own entry, when it isn't given with --hostname.
-OWN_FILE = REPO_ROOT / "local" / "cloudflare" / "netrecon.yaml"
-TTY = "/dev/tty"
+EXPORT_COMMAND = "docker exec netrecon-web-1 python manage.py export_published_apps"
 
 
 def parse_args(argv: Sequence[str] | None) -> argparse.Namespace:
@@ -33,7 +32,7 @@ def parse_args(argv: Sequence[str] | None) -> argparse.Namespace:
     )
     common = argparse.ArgumentParser(add_help=False)
     common.add_argument("--account", help="account id or name (default: the only account)")
-    common.add_argument("--hostname", help=f"public hostname serving netrecon (default: read {OWN_FILE})")
+    common.add_argument("--hostname", help="public hostname serving netrecon (default: from --ssh or --apps)")
     common.add_argument(
         "--email",
         action="append",
@@ -45,7 +44,9 @@ def parse_args(argv: Sequence[str] | None) -> argparse.Namespace:
         type=int,
         help=f"netrecon web port (default: {check.DEFAULT_WEB_PORT})",
     )
-    common.add_argument("--apps", help="YAML file of other apps, from export_published_apps, - for stdin")
+    source = common.add_mutually_exclusive_group()
+    source.add_argument("--ssh", metavar="HOST", help="get netrecon's settings and published apps from its host")
+    source.add_argument("--apps", type=Path, metavar="FILE", help="read them from export_published_apps' output")
     commands.add_parser("check", parents=[common], help="check the configuration against what netrecon needs")
     action = commands.add_parser("apply", parents=[common], help="fix the configuration so check passes")
     action.add_argument("--yes", action="store_true", help="skip confirmation")
@@ -63,6 +64,8 @@ def _own_flags_problem(args: argparse.Namespace) -> str | None:
     """What's wrong with the flags describing netrecon's own entry, if anything."""
     if args.hostname is None:
         origin = getattr(args, "origin", None)
+        if args.ssh is None and args.apps is None:
+            return "give --ssh, --apps or --hostname"
         return "--email, --port and --origin need --hostname" if args.emails or args.port or origin else None
     if not args.emails:
         return "--hostname needs --email"
@@ -98,16 +101,10 @@ def run_dump(args: argparse.Namespace, system: credentials.System, fetch: Fetch)
     print(f"wrote {args.output}")
 
 
-def _own_app(args: argparse.Namespace, own_file: Path) -> published.App:
+def _own_app(args: argparse.Namespace) -> published.App | None:
+    """netrecon's own entry from the flags, if they're given."""
     if args.hostname is None:
-        try:
-            data = own_file.read_bytes()
-        except FileNotFoundError:
-            raise published.AppError(f"no --hostname and no {own_file}") from None
-        try:
-            return published.parse_app(data)
-        except published.AppError as e:
-            raise published.AppError(f"{own_file}: {e}") from e
+        return None
     return published.App(
         hostname=published.clean_hostname(args.hostname),
         port=args.port or check.DEFAULT_WEB_PORT,
@@ -116,37 +113,40 @@ def _own_app(args: argparse.Namespace, own_file: Path) -> published.App:
     )
 
 
-def _targets(args: argparse.Namespace, own_file: Path) -> list[published.App]:
-    own = _own_app(args, own_file)
-    if args.apps is None:
+def _ssh_export(host: str) -> bytes:
+    """The export from netrecon's host; ssh asks for any password on the terminal and prints its own errors."""
+    result = subprocess.run(
+        ["ssh", "--", host, EXPORT_COMMAND], stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, check=False
+    )
+    if result.returncode:
+        raise published.AppError(f"{host}: export failed (exit {result.returncode})")
+    return result.stdout
+
+
+def _targets(args: argparse.Namespace) -> list[published.App]:
+    own = _own_app(args)
+    if own is not None and args.ssh is None and args.apps is None:
         return [own]
-    data = sys.stdin.buffer.read() if args.apps == "-" else Path(args.apps).read_bytes()
+    source = args.apps if args.ssh is None else args.ssh
+    data = args.apps.read_bytes() if args.ssh is None else _ssh_export(args.ssh)
     try:
-        return published.combine(own, published.parse_apps(data))
+        targets = published.parse_export(data).targets(own)
     except published.AppError as e:
-        raise published.AppError(f"{'stdin' if args.apps == '-' else args.apps}: {e}") from e
+        raise published.AppError(f"{source}: {e}") from e
+    if not targets:
+        raise published.AppError(f"{source}: no public hostnames or published apps")
+    return targets
 
 
-def _ask_terminal(prompt: str) -> str:
-    """``input``, for when stdin is the apps file."""
-    try:
-        with open(TTY, "r+b", buffering=0) as tty:
-            tty.write(prompt.encode())
-            return tty.readline().decode(errors="replace")
-    except OSError as e:
-        raise CloudflareError("no terminal to confirm on; use --yes") from e
-
-
-def _run(args: argparse.Namespace, system: credentials.System, fetch: Fetch, send: Send, own_file: Path) -> int:
+def _run(args: argparse.Namespace, system: credentials.System, fetch: Fetch, send: Send) -> int:
     if args.command == "dump":
         run_dump(args, system, fetch)
         return 0
-    targets = _targets(args, own_file)
+    targets = _targets(args)
     client = Client(credentials.find_token(system), fetch, send=send)
     if args.command == "check":
         return check.print_reports(dump.fetch(client, args.account), targets)
-    ask: Callable[[str], str] = _ask_terminal if args.apps == "-" else input
-    return apply.run(client, args, targets, ask)
+    return apply.run(client, args, targets)
 
 
 def main(
@@ -155,11 +155,10 @@ def main(
     fetch: Fetch = urllib_fetch,
     *,
     send: Send = urllib_send,
-    own_file: Path = OWN_FILE,
 ) -> int:
     args = parse_args(argv)
     try:
-        return _run(args, system or credentials.default_system(), fetch, send, own_file)
+        return _run(args, system or credentials.default_system(), fetch, send)
     except (CloudflareError, credentials.CredentialsError, published.AppError) as e:
         print(f"{PROG}: {e}", file=sys.stderr)
         return 1

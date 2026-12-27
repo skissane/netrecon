@@ -1,27 +1,24 @@
 """Management command: export_published_apps.
 
-Prints the enabled published apps as YAML for ``netrecon-cf check`` and
-``netrecon-cf apply``, e.g. ``docker exec netrecon-web-1 python manage.py
-export_published_apps``.
+Prints netrecon's own public hostnames, port and users' emails, and the enabled
+published apps, as YAML. ``netrecon-cf check`` and ``netrecon-cf apply`` run it
+with ``--ssh``.
 """
 
 from typing import Any, override
 
-from django.conf import settings
 from django.core.management.base import BaseCommand, CommandError
 
 from netrecon.cloudflare import published
-from netrecon.core.models import PublishedApp
+from netrecon.core import published_apps
 
 
 class Command(BaseCommand):
-    help = "Print the enabled published apps as YAML, for netrecon-cf."
+    help = "Print netrecon's own entry and the enabled published apps as YAML, for netrecon-cf."
 
     @override
     def handle(self, *args: Any, **options: Any) -> None:
-        apps = [app.as_app() for app in PublishedApp.objects.filter(enabled=True)]
-        # NETRECON_PUBLIC_HOSTS can change after an app is saved.
-        for app in apps:
-            if app.hostname in settings.NETRECON_PUBLIC_HOSTS:
-                raise CommandError(f"{app.hostname} is netrecon's own hostname")
-        self.stdout.write(published.to_yaml(apps), ending="")
+        export = published_apps.export()
+        if any(not app.emails for app in export.netrecon):
+            raise CommandError("no active user has an email address")
+        self.stdout.write(published.to_yaml(export), ending="")

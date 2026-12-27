@@ -1,18 +1,18 @@
-"""Tests for ``netrecon-cf check`` and ``apply`` with other apps (--apps) and netrecon's own file."""
+"""Tests for ``netrecon-cf check`` and ``apply`` with other apps (--apps) and from netrecon's host (--ssh)."""
 
-import io
+import os
 from pathlib import Path
-from types import SimpleNamespace
 from typing import override
 
 import pytest
 
 from netrecon.cloudflare import cli, published
-from netrecon.cloudflare.published import App
+from netrecon.cloudflare.published import App, Export
 from tests.cloudflare.test_apply import ARGS, DNS, WritableAPI
 from tests.cloudflare.test_cli import system
 
 OWN = ARGS[1:]
+NETRECON = App("netrecon.example.com", 8000, ("owner@example.com",))
 WIKI = App("wiki.example.com", 8082, ("a@example.com", "b@example.com"), "Wiki")
 PHOTOS = App("photos.example.com", 8081, ("a@example.com",), "Photos", "photos-host")
 TUNNEL = "home (11111111-2222-3333-4444-555555555555)"
@@ -38,7 +38,7 @@ class AppsAPI(WritableAPI):
 @pytest.fixture
 def apps_file(tmp_path: Path) -> Path:
     path = tmp_path / "apps.yaml"
-    path.write_text(published.to_yaml([WIKI, PHOTOS]))
+    path.write_text(published.to_yaml(Export((), (WIKI, PHOTOS))))
     return path
 
 
@@ -147,19 +147,12 @@ def test_check(apps_file: Path, capsys: pytest.CaptureFixture[str]) -> None:
     assert "All 5 checks passed\nwiki.example.com:\nFAILED   Access app: no Access application covers" in out
 
 
-@pytest.mark.parametrize(
-    ("apps", "message"),
-    [
-        ([App("netrecon.example.com", 1, ("a@example.com",), "x")], "netrecon.example.com is netrecon's own hostname"),
-        ([WIKI, WIKI], "duplicate hostname: wiki.example.com"),
-    ],
-)
-def test_bad_apps_file(tmp_path: Path, apps: list[App], message: str, capsys: pytest.CaptureFixture[str]) -> None:
+def test_bad_apps_file(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
     api = AppsAPI()
     path = tmp_path / "apps.yaml"
-    path.write_text(published.to_yaml(apps))
+    path.write_text(published.to_yaml(Export((), (WIKI, WIKI))))
     assert api.run("--apps", str(path), "--yes") == 1
-    assert capsys.readouterr().err == f"netrecon-cf: {path}: {message}\n"
+    assert capsys.readouterr().err == f"netrecon-cf: {path}: duplicate hostname: wiki.example.com\n"
     assert not api.requests
 
 
@@ -168,67 +161,91 @@ def test_missing_apps_file(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -
     assert capsys.readouterr().err == f"netrecon-cf: {tmp_path / 'nope'}: No such file or directory\n"
 
 
-def set_stdin(monkeypatch: pytest.MonkeyPatch, data: bytes) -> None:
-    monkeypatch.setattr("sys.stdin", SimpleNamespace(buffer=io.BytesIO(data)))
+class FakeSSH:
+    """An ``ssh`` on ``PATH`` that records its arguments, and prints and returns what it's told."""
+
+    def __init__(self, directory: Path) -> None:
+        self.args = directory / "args"
+        self.output = directory / "output"
+        self.status = directory / "status"
+        self.reply(b"")
+        script = directory / "ssh"
+        script.write_text(
+            f"#!/bin/sh\nprintf '%s\\n' \"$@\" >'{self.args}'\ncat '{self.output}'\nexit $(cat '{self.status}')\n"
+        )
+        script.chmod(0o755)
+
+    def reply(self, output: bytes, status: int = 0) -> None:
+        self.output.write_bytes(output)
+        self.status.write_text(str(status))
 
 
-@pytest.mark.parametrize(("answer", "status"), [("y\n", 0), ("n\n", 1), ("", 1)])
-def test_apps_on_stdin_asks_the_terminal(
-    answer: str, status: int, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+@pytest.fixture
+def ssh(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> FakeSSH:
+    directory = tmp_path / "bin"
+    directory.mkdir()
+    monkeypatch.setenv("PATH", f"{directory}{os.pathsep}{os.environ['PATH']}")
+    return FakeSSH(directory)
+
+
+def test_ssh_needs_no_other_flags(
+    ssh: FakeSSH, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
     api = AppsAPI()
-    prompt = "apply? [y/N] "
-    # A file stands in for the terminal: the prompt overwrites its start, and the answer follows.
-    tty = tmp_path / "tty"
-    tty.write_text("." * len(prompt) + answer)
-    monkeypatch.setattr(cli, "TTY", str(tty))
-    set_stdin(monkeypatch, published.to_yaml([WIKI]).encode())
-    assert api.run("--apps", "-") == status
-    assert tty.read_text() == prompt + answer
-    assert bool(api.writes) == (status == 0)
-    assert ("cancelled" in capsys.readouterr().out) == (status == 1)
+    ssh.reply(published.to_yaml(Export((NETRECON,), (WIKI,))).encode())
+    monkeypatch.setattr("builtins.input", lambda prompt: "y")
+    assert cli.main(["apply", "--ssh", "host"], system(), api, send=api.send) == 0
+    assert ssh.args.read_text().splitlines() == ["--", "host", cli.EXPORT_COMMAND]
+    out = capsys.readouterr().out
+    assert "  netrecon.example.com: port 8000, allow owner@example.com\n" in out
+    assert out.count("All 5 checks passed") == 2
+    assert out.count("install.py") == 1
+    assert cli.main(["check", "--ssh", "host"], system(), api) == 0
 
 
-def test_apps_on_stdin_without_terminal(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
-) -> None:
+def test_flags_override_the_exported_entry(ssh: FakeSSH, capsys: pytest.CaptureFixture[str]) -> None:
+    # As when netrecon has the wrong settings.
+    wrong = App("netrecon.example.com", 1, ("wrong@example.com",))
+    ssh.reply(published.to_yaml(Export((wrong,), ())).encode())
+    assert cli.main(["check", *OWN, "--ssh", "host"], system(), AppsAPI()) == 0
+    assert "allows only owner@example.com" in capsys.readouterr().out
+
+
+def test_plan_names_removed_emails(ssh: FakeSSH, capsys: pytest.CaptureFixture[str]) -> None:
     api = AppsAPI()
-    monkeypatch.setattr(cli, "TTY", str(tmp_path / "none"))
-    set_stdin(monkeypatch, published.to_yaml([WIKI]).encode())
-    assert api.run("--apps", "-") == 1
-    assert not api.writes
-    assert capsys.readouterr().err == "netrecon-cf: no terminal to confirm on; use --yes\n"
+    ssh.reply(published.to_yaml(Export((App(NETRECON.hostname, 8000, ("new@example.com",)),), ())).encode())
+    assert cli.main(["apply", "--ssh", "host", "--dry-run"], system(), api, send=api.send) == 0
+    assert 'policy "Owner": allow new@example.com; removes owner@example.com\n' in capsys.readouterr().out
 
 
-def test_empty_stdin(monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]) -> None:
-    # As when the ssh or docker command before the pipe fails.
-    set_stdin(monkeypatch, b"")
-    assert AppsAPI().run("--apps", "-", "--yes") == 1
-    assert capsys.readouterr().err == "netrecon-cf: stdin: expected an apps list\n"
-
-
-def test_own_file(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
-    own_file = tmp_path / "netrecon.yaml"
-    assert cli.main(["check"], system(), AppsAPI(), own_file=own_file) == 1
-    assert capsys.readouterr().err == f"netrecon-cf: no --hostname and no {own_file}\n"
-    own_file.write_text("hostname: netrecon.example.com\nport: 8000\nemails:\n- owner@example.com\n")
-    assert cli.main(["check"], system(), AppsAPI(), own_file=own_file) == 0
-    own_file.write_text("hostname: netrecon.example.com\n")
-    assert cli.main(["check"], system(), AppsAPI(), own_file=own_file) == 1
-    assert capsys.readouterr().err == f"netrecon-cf: {own_file}: emails: expected a list\n"
-    assert cli.OWN_FILE == cli.DEFAULT_OUTPUT.parent / "netrecon.yaml"
+@pytest.mark.parametrize(
+    ("output", "status", "message"),
+    [
+        (b"", 255, "export failed (exit 255)"),
+        (b"", 0, "not an export_published_apps list"),
+        (b"netrecon: []\napps: []\n", 0, "no public hostnames or published apps"),
+    ],
+)
+def test_ssh_errors(ssh: FakeSSH, output: bytes, status: int, message: str, capsys: pytest.CaptureFixture[str]) -> None:
+    ssh.reply(output, status)
+    api = AppsAPI()
+    assert cli.main(["apply", "--ssh", "host", "--yes"], system(), api, send=api.send) == 1
+    assert capsys.readouterr().err == f"netrecon-cf: host: {message}\n"
+    assert not api.requests
 
 
 @pytest.mark.parametrize(
     "argv",
     [
-        ["check", "--email", "owner@example.com"],
-        ["check", "--port", "8000"],
-        ["apply", "--origin", "web"],
+        ["check"],
+        ["check", "--ssh", "host", "--email", "owner@example.com"],
+        ["check", "--ssh", "host", "--port", "8000"],
+        ["apply", "--ssh", "host", "--origin", "web"],
+        ["check", "--ssh", "host", "--apps", "file"],
         ["check", "--hostname", "netrecon.example.com"],
     ],
 )
-def test_partial_own_flags(argv: list[str]) -> None:
+def test_bad_flags(argv: list[str]) -> None:
     with pytest.raises(SystemExit) as exc_info:
         cli.parse_args(argv)
     assert exc_info.value.code == 2

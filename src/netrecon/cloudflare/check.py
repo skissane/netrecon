@@ -207,7 +207,7 @@ def _allow_include_problems(policy: Mapping[str, Any]) -> list[str]:
     return problems
 
 
-def _include_emails(policy: Mapping[str, Any]) -> set[str]:
+def include_emails(policy: Mapping[str, Any]) -> set[str]:
     return {addr for rule in _list(policy.get("include")) if isinstance(rule, Mapping) if (addr := _rule_email(rule))}
 
 
@@ -239,7 +239,7 @@ def _screen_policies(
             continue
         if decision == "allow":
             problems += _allow_include_problems(policy)
-            listed |= _include_emails(policy)
+            listed |= include_emails(policy)
         evaluated.append(policy)
     return problems, evaluated, listed
 
@@ -549,8 +549,8 @@ def check_target(raw: JSONObject, target: App) -> CheckReport:
 def print_reports(raw: JSONObject, targets: Sequence[App]) -> int:
     """Prints each app's report, netrecon's first, and returns the exit status."""
     reports = [check_target(raw, target) for target in targets]
-    for index, (target, report) in enumerate(zip(targets, reports, strict=True)):
+    for target, report in zip(targets, reports, strict=True):
         if len(targets) > 1:
             print(f"{target.hostname}:")
-        print(format_report(report, install_flags=index == 0), end="")
+        print(format_report(report, install_flags=not target.name), end="")
     return 0 if all(report.ok for report in reports) else 1

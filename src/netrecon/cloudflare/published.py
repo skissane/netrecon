@@ -1,14 +1,15 @@
-"""The apps ``netrecon-cf`` puts behind Cloudflare Access, and the YAML that lists them (#279).
+"""What ``netrecon-cf`` puts behind Cloudflare Access, and the YAML that lists it (#279).
 
-netrecon itself is one; the others come from its database, which
-``manage.py export_published_apps`` writes with ``to_yaml`` and ``parse_apps``
-reads. netrecon is reachable from the internet, so ``parse_apps`` trusts nothing
-in the export: every value is validated, and none can hide text in a terminal.
+netrecon itself has an entry for each of its public hostnames, and the other apps
+come from its database. ``manage.py export_published_apps`` writes both with
+``to_yaml``, and ``parse_export`` reads them. netrecon is reachable from the
+internet, so ``parse_export`` trusts nothing in the export: every value is
+validated, and none can hide text in a terminal.
 """
 
 import json
 import re
-from collections.abc import Iterable, Mapping, Sequence
+from collections.abc import Iterable, Mapping
 from dataclasses import dataclass
 from typing import Any
 
@@ -21,6 +22,7 @@ EMAIL = re.compile(r"[^@\s*,]+@[^@\s*,]+")
 ORIGIN = re.compile(r"[a-zA-Z0-9.-]+")
 MAX_HOSTNAME = 253
 KEYS = frozenset({"name", "hostname", "port", "origin", "emails"})
+EXPORT_KEYS = ("netrecon", "apps")
 
 
 class AppError(ValueError):
@@ -32,6 +34,7 @@ class App:
     hostname: str
     port: int
     emails: tuple[str, ...]
+    # Blank for netrecon itself.
     name: str = ""
     # The host cloudflared connects to; blank accepts whichever the tunnel has, and localhost for a new route.
     origin: str = ""
@@ -84,10 +87,10 @@ def clean_emails(values: Iterable[object]) -> tuple[str, ...]:
     return tuple(sorted(emails))
 
 
-def _parse_app(entry: object, *, needs_name: bool) -> App:
+def _parse_app(entry: object, *, named: bool) -> App:
     if not isinstance(entry, Mapping):
         raise AppError("not a mapping")
-    if unknown := sorted(_show(key) for key in entry if key not in KEYS):
+    if unknown := sorted(_show(key) for key in entry if key not in KEYS or (key == "name" and not named)):
         raise AppError(f"unknown keys: {', '.join(unknown)}")
     emails = entry.get("emails")
     if not isinstance(emails, list):
@@ -96,7 +99,7 @@ def _parse_app(entry: object, *, needs_name: bool) -> App:
         hostname=clean_hostname(entry.get("hostname")),
         port=clean_port(entry.get("port")),
         emails=clean_emails(emails),
-        name=clean_name(entry.get("name")) if needs_name or "name" in entry else "",
+        name=clean_name(entry.get("name")) if named else "",
         origin=clean_origin(entry.get("origin", "")),
     )
 
@@ -119,47 +122,62 @@ def _load(data: bytes) -> object:
         raise AppError("invalid YAML") from e
 
 
-def parse_app(data: bytes) -> App:
-    """The one app in ``data``, a mapping."""
-    return _parse_app(_load(data), needs_name=False)
-
-
-def parse_apps(data: bytes) -> list[App]:
-    """The apps in an export, a mapping with an ``apps`` list; empty input is an error, not an empty list."""
-    document = _load(data)
-    entries = document.get("apps") if isinstance(document, Mapping) and set(document) == {"apps"} else None
+def _parse_apps(entries: object, key: str, *, named: bool) -> tuple[App, ...]:
     if not isinstance(entries, list):
-        raise AppError("expected an apps list")
+        raise AppError(f"{key}: expected a list")
     apps = []
     for number, entry in enumerate(entries, 1):
         try:
-            apps.append(_parse_app(entry, needs_name=True))
+            apps.append(_parse_app(entry, named=named))
         except AppError as e:
-            raise AppError(f"app {number}: {e}") from e
-    return apps
+            raise AppError(f"{key} {number}: {e}") from e
+    return tuple(apps)
 
 
-def combine(own: App, apps: Sequence[App]) -> list[App]:
-    """netrecon's own entry, then the exported ones, which can't name its hostname or one hostname twice."""
-    seen: set[str] = set()
-    for app in apps:
-        if app.hostname == own.hostname:
-            raise AppError(f"{app.hostname} is netrecon's own hostname")
-        if app.hostname in seen:
-            raise AppError(f"duplicate hostname: {app.hostname}")
-        seen.add(app.hostname)
-    return [own, *apps]
+@dataclass(frozen=True)
+class Export:
+    # One entry for each of netrecon's public hostnames.
+    netrecon: tuple[App, ...]
+    apps: tuple[App, ...]
+
+    def targets(self, own: App | None = None) -> list[App]:
+        """Every entry, netrecon's first, with ``own`` instead of the exported ones if given.
+
+        No app can have one of netrecon's hostnames, and no hostname can come twice.
+        """
+        netrecon = self.netrecon if own is None else (own,)
+        reserved = {app.hostname for app in (*self.netrecon, *netrecon)}
+        for app in self.apps:
+            if app.hostname in reserved:
+                raise AppError(f"{app.name}: {app.hostname} is netrecon's own hostname")
+        targets = [*netrecon, *self.apps]
+        seen: set[str] = set()
+        for app in targets:
+            if app.hostname in seen:
+                raise AppError(f"duplicate hostname: {app.hostname}")
+            seen.add(app.hostname)
+        return targets
 
 
-def as_dict(app: App) -> dict[str, Any]:
-    return {
-        "name": app.name,
-        "hostname": app.hostname,
-        "port": app.port,
-        "origin": app.origin,
-        "emails": list(app.emails),
-    }
+def parse_export(data: bytes) -> Export:
+    """An export, a mapping with both lists; empty input is an error, not two empty lists."""
+    document = _load(data)
+    if not isinstance(document, Mapping) or set(document) != set(EXPORT_KEYS):
+        raise AppError("not an export_published_apps list")
+    return Export(
+        netrecon=_parse_apps(document["netrecon"], "netrecon", named=False),
+        apps=_parse_apps(document["apps"], "app", named=True),
+    )
 
 
-def to_yaml(apps: Iterable[App]) -> str:
-    return dump.to_yaml({"apps": [as_dict(app) for app in apps]})
+def _as_dict(app: App) -> dict[str, Any]:
+    name = {"name": app.name} if app.name else {}
+    return {**name, "hostname": app.hostname, "port": app.port, "origin": app.origin, "emails": list(app.emails)}
+
+
+def as_dict(export: Export) -> dict[str, Any]:
+    return {"netrecon": [_as_dict(app) for app in export.netrecon], "apps": [_as_dict(app) for app in export.apps]}
+
+
+def to_yaml(export: Export) -> str:
+    return dump.to_yaml(as_dict(export))

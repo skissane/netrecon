@@ -9,6 +9,7 @@ from django.test import Client
 from pytest_django.fixtures import Settings
 
 from netrecon.cloudflare import published
+from netrecon.core import published_apps
 from netrecon.core.models import PublishedApp
 
 ADD = "/admin/core/publishedapp/add/"
@@ -68,35 +69,49 @@ def test_admin_rejects(admin_client: Client, settings: Settings, changes: dict[s
 
 
 def test_export(settings: Settings) -> None:
+    settings.NETRECON_PUBLIC_HOSTS = ["netrecon.example.com", "netrecon.example.net"]
+    settings.NETRECON_WEB_PORT = 8080
     make_app("Wiki")
     make_app("Photos")
     make_app("Old", enabled=False)
+    with pytest.raises(CommandError, match=r"^no active user has an email address$"):
+        call_command("export_published_apps")
+
+    User.objects.create_superuser("netadmin", "Owner@example.com")
+    User.objects.create_user("no-email")
+    User.objects.create_user("inactive", "inactive@example.com", is_active=False)
     out = StringIO()
     call_command("export_published_apps", stdout=out)
-    apps = published.parse_apps(out.getvalue().encode())
-    assert [app.name for app in apps] == ["Photos", "Wiki"]
-    assert apps[1] == published.App("wiki.example.com", 8082, ("a@example.com", "b@example.com"), "Wiki")
+    export = published.parse_export(out.getvalue().encode())
+    assert export.netrecon == tuple(
+        published.App(host, 8080, ("owner@example.com",)) for host in settings.NETRECON_PUBLIC_HOSTS
+    )
+    assert [app.name for app in export.apps] == ["Photos", "Wiki"]
+    assert export.apps[1] == published.App("wiki.example.com", 8082, ("a@example.com", "b@example.com"), "Wiki")
 
-    settings.NETRECON_PUBLIC_HOSTS = ["wiki.example.com"]
-    with pytest.raises(CommandError, match=r"^wiki\.example\.com is netrecon's own hostname$"):
-        call_command("export_published_apps", stdout=out)
+
+def test_export_without_public_hosts() -> None:
+    make_app()
+    out = StringIO()
+    call_command("export_published_apps", stdout=out)
+    export = published.parse_export(out.getvalue().encode())
+    assert (len(export.netrecon), len(export.apps)) == (0, 1)
 
 
-def test_api(client: Client) -> None:
+def test_api(client: Client, settings: Settings) -> None:
+    settings.NETRECON_PUBLIC_HOSTS = ["netrecon.example.com"]
     assert client.get(URL).status_code == 401
     make_app("Old", enabled=False)
-    app = make_app()
-    client.force_login(User.objects.create_superuser("netadmin"))
+    make_app()
+    client.force_login(User.objects.create_superuser("netadmin", "owner@example.com"))
     response = client.get(URL)
-    assert response.json() == {
-        "apps": [
-            {
-                "name": "Wiki",
-                "hostname": "wiki.example.com",
-                "port": 8082,
-                "origin": "",
-                "emails": ["a@example.com", "b@example.com"],
-            }
-        ]
+    own = {"hostname": "netrecon.example.com", "port": 8000, "origin": "", "emails": ["owner@example.com"]}
+    app = {
+        "name": "Wiki",
+        "hostname": "wiki.example.com",
+        "port": 8082,
+        "origin": "",
+        "emails": ["a@example.com", "b@example.com"],
     }
-    assert published.parse_apps(response.content) == [app.as_app()]
+    assert response.json() == {"netrecon": [own], "apps": [app]}
+    assert published.parse_export(response.content) == published_apps.export()

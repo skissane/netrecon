@@ -6,7 +6,7 @@ are written all at once.
 """
 
 import argparse
-from collections.abc import Callable, Mapping, Sequence
+from collections.abc import Mapping, Sequence
 from copy import deepcopy
 from dataclasses import dataclass, field
 from typing import Any
@@ -127,7 +127,9 @@ def _access(raw: JSONObject, base: str, target: App) -> list[Change]:
         changes.append(Change(f'create Access policy "{policy["name"]}": {allow}', "POST", path, policy, host))
         return changes
     dropped = "; drops its require and exclude rules" if old.get("require") or old.get("exclude") else ""
-    description = f'replace Access policy "{policy["name"]}": {allow}{dropped}'
+    removed = check.include_emails(old) - emails
+    removes = f"; removes {', '.join(sorted(removed))}" if removed else ""
+    description = f'replace Access policy "{policy["name"]}": {allow}{removes}{dropped}'
     changes.append(Change(description, "PUT", f"{path}/{old['id']}", policy))
     return changes
 
@@ -305,16 +307,16 @@ def _print_plan(plan: Plan, targets: Sequence[App], account: str) -> None:
         print(f"  {description}")
 
 
-def _confirmed(ask: Callable[[str], str]) -> bool:
+def _confirmed() -> bool:
     try:
-        answer = ask("apply? [y/N] ")
+        answer = input("apply? [y/N] ")
     except EOFError:
         answer = ""
     return answer.strip().lower() in ("y", "yes")
 
 
-def run(client: Client, args: argparse.Namespace, targets: Sequence[App], ask: Callable[[str], str]) -> int:
-    """Plans and, once confirmed with ``ask``, applies the changes ``targets`` need: netrecon, then other apps."""
+def run(client: Client, args: argparse.Namespace, targets: Sequence[App]) -> int:
+    """Plans and, once confirmed, applies the changes ``targets`` need: netrecon, then other apps."""
     raw = dump.fetch(client, args.account)
     plan = make_plan(raw, targets, args.tunnel)
     if not plan.descriptions():
@@ -324,7 +326,7 @@ def run(client: Client, args: argparse.Namespace, targets: Sequence[App], ask: C
     _print_plan(plan, targets, account)
     if args.dry_run:
         return 0
-    if not (args.yes or _confirmed(ask)):
+    if not (args.yes or _confirmed()):
         print("cancelled")
         return 1
     _execute(client, plan)
