@@ -29,8 +29,8 @@ def test_page_without_token(admin_client: Client, settings: Settings) -> None:
     assert response.status_code == 200
     assert "No API token" in response.content.decode()
     assert admin_client.get("/admin/cloudflare/download/").status_code == 404
-    for page in ("/admin/health/", "/admin/settings/"):
-        assert 'href="/admin/cloudflare/"' not in admin_client.get(page).content.decode()
+    # The top bar links it anyway, as the page says how to set a token.
+    assert '<a href="/admin/cloudflare/">Cloudflare</a> /' in admin_client.get("/admin/").content.decode()
 
 
 def test_page_shows_dump(admin_client: Client, fake: FakeAPI) -> None:
@@ -38,6 +38,9 @@ def test_page_shows_dump(admin_client: Client, fake: FakeAPI) -> None:
     assert response.status_code == 200
     assert response.context["text"] == (FIXTURES / "dump.yaml").read_text()
     assert 'href="/admin/cloudflare/download/"' in response.content.decode()
+    assert '<code id="cloudflare-yaml">' in response.content.decode()
+    assert 'data-copy="cloudflare-yaml" hidden>Copy YAML</button>' in response.content.decode()
+    assert "core/copy.js" in response.content.decode()
     assert "no-store" in response["Cache-Control"]
 
 
