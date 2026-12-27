@@ -354,7 +354,7 @@ def _execute(client: Client, plan: Plan, base: str) -> None:
         for change in plan.dns:
             client.write(change.method, change.path, change.payload)
         if plan.deploy is not None and plan.deploy.create:
-            _configure_host(plan.deploy, created, secrets[0])
+            _configure_host(plan.deploy, created, str(secrets[0].get("client_id")))
     finally:
         if plan.deploy is not None:
             for token in secrets:
@@ -372,11 +372,11 @@ def configure_host(host: str, flags: Sequence[str]) -> None:
         raise CloudflareError(f"{host}: netrecon-upgrade failed (exit {result.returncode})")
 
 
-def _configure_host(change: DeployChange, created: Mapping[str, JSONObject], token: JSONObject) -> None:
+def _configure_host(change: DeployChange, created: Mapping[str, JSONObject], client_id: str) -> None:
     """Pass the new deploy application's AUD and token to netrecon's host, or print the command without --ssh."""
     flags = [
         f"--cf-deploy-aud={_created(created, deploy.domain(change.hostname), 'aud')}",
-        f"--cf-deploy-client-ids={token.get('client_id')}",
+        f"--cf-deploy-client-ids={client_id}",
     ]
     command = shlex.join(["sudo", "netrecon-upgrade", *flags])
     if change.ssh_host is None:
@@ -403,7 +403,8 @@ def set_github_secret(name: str, value: str) -> None:
 
 def _store_token(hostname: str, token: JSONObject) -> None:
     """Store a new or rotated token in GitHub, as Cloudflare never shows its secret again."""
-    client_id, secret = token.get("client_id"), token.get("client_secret")
+    client_id = token.get("client_id")
+    secret = token.get("client_secret")
     if not isinstance(client_id, str) or not isinstance(secret, str) or not client_id or not secret:
         raise CloudflareError("service token has no client ID or secret")
     try:
@@ -412,7 +413,7 @@ def _store_token(hostname: str, token: JSONObject) -> None:
         set_github_secret("DEPLOY_CLIENT_SECRET", secret)
     except CloudflareError as e:
         raise CloudflareError(f"{e}; fix it, then run apply --deploy --rotate-deploy-token") from e
-    print(f"stored service token {client_id} in GitHub environment {GITHUB_ENVIRONMENT}")
+    print(f"stored the deploy secrets in GitHub environment {GITHUB_ENVIRONMENT}")
 
 
 def _execute_deploy(
