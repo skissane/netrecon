@@ -558,3 +558,13 @@ def test_service_token_deploy_off(
     assert not cf_access.deploy_is_enabled()
     assert cf_access.verify_service_token(service_jwt(rsa_keys[0])) == (None, "deploy off")
     assert mock_jwks["fetches"] == 0
+
+
+def test_verify_token_access_login_off(
+    deploy_enabled: Settings,
+    mock_jwks: dict[str, Any],
+    rsa_keys: tuple[rsa.RSAPrivateKey, rsa.RSAPrivateKey],
+) -> None:
+    deploy_enabled.NETRECON_CF_ACCESS_AUD = ""
+    assert cf_access.verify_token(sign_jwt(rsa_keys[0])) is None
+    assert mock_jwks["fetches"] == 0

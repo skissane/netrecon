@@ -516,3 +516,10 @@ def test_deploy_apply_refuses_ambiguous_or_secretless(
     assert f"multiple Access applications cover {DEPLOY_DOMAIN}; edit by hand" in capsys.readouterr().err
     with pytest.raises(CloudflareError, match="service token has no client ID or secret"):
         apply._store_token("netrecon.example.com", {"client_id": "x"})
+
+
+def test_deploy_create_without_tunnel_access_check(monkeypatch: pytest.MonkeyPatch) -> None:
+    api = DeployAPI(monkeypatch)
+    api.responses[api.config]["config"]["ingress"][0]["originRequest"] = {}
+    assert api.run("--deploy", "--yes") == 0
+    assert api.writes == [("POST", TOKENS), ("POST", api.apps), ("POST", api.apps + "/new/policies")]

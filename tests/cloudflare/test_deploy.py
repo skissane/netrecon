@@ -144,3 +144,9 @@ def test_tokens_without_expiry() -> None:
     found = deploy.tokens({"service_tokens": [{"id": "t", "expires_at": None}, {"name": "no id"}]})
     assert list(found) == ["t"]
     assert found["t"].expires_at is None
+
+
+def test_install_flags_without_tokens() -> None:
+    cfg, _ = config()
+    cfg["service_tokens"] = []
+    assert deploy.install_flags(cfg, HOST) == f"--cf-deploy-aud={DEPLOY_AUD}"
