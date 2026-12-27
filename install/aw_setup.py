@@ -598,6 +598,7 @@ OK, PENDING, FAILED = "ok", "pending", "failed"
 # How old the window watcher's last event can be while the user is at the desktop: awatcher sends one
 # every second, which aw-server merges into the current event.
 MAX_EVENT_AGE = 60
+WINDOW_WATCHER = "window watcher"
 
 
 @dataclasses.dataclass(frozen=True)
@@ -702,24 +703,25 @@ def check_window_watcher(system: System, base: str, api_key: str, buckets: Colle
     """Check that aw-server's latest window event is recent and has a title."""
     bucket = f"aw-watcher-window_{system.hostname()}"
     if bucket not in buckets:
-        return CheckResult("window watcher", FAILED, f"no {bucket} bucket")
+        return CheckResult(WINDOW_WATCHER, FAILED, f"no {bucket} bucket")
     status, body = system.http_get(f"{base}/buckets/{bucket}/events?limit=1", {"Authorization": f"Bearer {api_key}"})
     events = json.loads(body or b"[]") if status == 200 else []
     if not events:
-        return CheckResult("window watcher", FAILED, "no events")
+        return CheckResult(WINDOW_WATCHER, FAILED, "no events")
     event = events[0]
     started = datetime.fromisoformat(event["timestamp"])
     age = int((system.now() - started).total_seconds() - float(event.get("duration", 0)))
     if age > MAX_EVENT_AGE:
-        return CheckResult("window watcher", FAILED, f"last event {age}s ago")
+        return CheckResult(WINDOW_WATCHER, FAILED, f"last event {age}s ago")
     if not str(event.get("data", {}).get("title", "")).strip():
-        return CheckResult("window watcher", PENDING, f"last event {age}s ago has no title; no window focused?")
-    return CheckResult("window watcher", OK, f"last event {age}s ago")
+        return CheckResult(WINDOW_WATCHER, PENDING, f"last event {age}s ago has no title; no window focused?")
+    return CheckResult(WINDOW_WATCHER, OK, f"last event {age}s ago")
 
 
 def parse_properties(text: str) -> dict[str, str]:
     """``loginctl show-*`` output: ``Name=value`` lines."""
-    return dict(line.partition("=")[::2] for line in text.splitlines() if "=" in line)
+    pairs = (line.partition("=") for line in text.splitlines())
+    return {name: value for name, equals, value in pairs if equals}
 
 
 def session_state(system: System, name: str) -> str:
