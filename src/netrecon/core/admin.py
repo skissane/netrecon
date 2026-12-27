@@ -13,6 +13,7 @@ from django.template.defaultfilters import pluralize
 from django.template.response import TemplateResponse
 from django.urls import URLPattern, path
 from django.utils import timezone
+from django.utils.html import format_html
 
 from netrecon.core import api_tokens, school_import
 from netrecon.core.models import APIToken, Jurisdiction, PublishedApp, School, SchoolTerm
@@ -84,6 +85,20 @@ class PublishedAppAdmin(admin.ModelAdmin[PublishedApp]):
     list_display = ("name", "hostname", "port", "origin", "allowed", "enabled")
     list_filter = ("enabled",)
     search_fields = ("name", "hostname")
+    fieldsets = (
+        (
+            None,
+            {
+                "fields": ("name", "hostname", "port", "origin", "allowed_emails", "enabled"),
+                "description": format_html(
+                    "Puts another web app on netrecon's host behind a Cloudflare login."
+                    " Saving doesn't change Cloudflare: to publish, run <code>{}</code>"
+                    " in a netrecon checkout on your workstation.",
+                    "uv run netrecon-cf apply --ssh HOST",
+                ),
+            },
+        ),
+    )
 
     @admin.display(description="Allowed emails")
     def allowed(self, app: PublishedApp) -> str:

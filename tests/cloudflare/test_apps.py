@@ -126,11 +126,24 @@ def test_origin_is_checked(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -
     assert "-> http://elsewhere:8000" in capsys.readouterr().out
 
 
-def test_tunnel_flag_is_only_for_new_routes(apps_file: Path, capsys: pytest.CaptureFixture[str]) -> None:
-    api = AppsAPI()
+def add_spare_tunnel(api: AppsAPI) -> None:
     tunnels = api.responses["/accounts/0123456789abcdef0123456789abcdef/cfd_tunnel?is_deleted=false"]
     tunnels.append({"id": "t2", "name": "spare", "remote_config": True})
     api.responses[api.config.replace(tunnels[0]["id"], "t2")] = {"config": None}
+
+
+def test_new_routes_default_to_netrecons_tunnel(apps_file: Path, capsys: pytest.CaptureFixture[str]) -> None:
+    api = AppsAPI()
+    add_spare_tunnel(api)
+    assert api.run("--apps", str(apps_file), "--dry-run") == 0
+    out = capsys.readouterr().out
+    assert f"update tunnel {TUNNEL}: wiki.example.com" in out
+    assert "spare" not in out
+
+
+def test_tunnel_flag_is_only_for_new_routes(apps_file: Path, capsys: pytest.CaptureFixture[str]) -> None:
+    api = AppsAPI()
+    add_spare_tunnel(api)
     api.responses[DNS][1]["proxied"] = False
     assert api.run("--apps", str(apps_file), "--tunnel", "spare", "--dry-run") == 0
     out = capsys.readouterr().out

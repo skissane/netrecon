@@ -147,21 +147,29 @@ class PublishedApp(models.Model):
     Cloudflare.
     """
 
-    name = models.CharField(max_length=100, unique=True)
+    name = models.CharField(
+        max_length=100, unique=True, help_text="Also names the Access application, if a new one is created."
+    )
     hostname = models.CharField(
-        max_length=published.MAX_HOSTNAME, unique=True, help_text="Public hostname, e.g. app.example.com."
+        max_length=published.MAX_HOSTNAME,
+        unique=True,
+        help_text="Public hostname, e.g. app.example.com, under a domain in your Cloudflare account."
+        " Its DNS record is created for you.",
     )
     port = models.PositiveIntegerField(
-        validators=[MinValueValidator(1), MaxValueValidator(65535)], help_text="HTTP port."
+        validators=[MinValueValidator(1), MaxValueValidator(65535)],
+        help_text="The app's HTTP port on netrecon's host. If docker ps shows 8082->80, it's 8082.",
     )
     origin = models.CharField(
         "origin host",
         max_length=published.MAX_HOSTNAME,
         blank=True,
-        help_text="Host cloudflared connects to. Blank: keep the tunnel's, or localhost for a new route.",
+        help_text="Usually blank. Needed if cloudflared can't reach the app at localhost, e.g. from its own container.",
     )
-    allowed_emails = models.TextField(help_text="One per line.")
-    enabled = models.BooleanField(default=True, help_text="Disabling doesn't remove it from Cloudflare.")
+    allowed_emails = models.TextField(help_text="Who Cloudflare Access lets in, one per line.")
+    enabled = models.BooleanField(
+        default=True, help_text="netrecon-cf skips disabled apps, but doesn't remove them from Cloudflare."
+    )
 
     class Meta:
         ordering = ["name"]
