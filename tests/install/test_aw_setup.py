@@ -7,7 +7,7 @@ import pwd
 import socket
 import tomllib
 from collections.abc import Callable, Sequence
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import override
 
@@ -67,6 +67,10 @@ class FakeSystem(aw_setup.System):
         self.said: list[str] = []
         self.root = True
         self.dconf: dict[str, str] = {}
+        self.logged_in = True
+        self.display = "2"
+        self.session = "Active=yes\nLockedHint=no\n"
+        self.extension_state = "ACTIVE"
 
     @override
     def run(self, args: Sequence[str], *, timeout: float = 600) -> str:
@@ -95,6 +99,17 @@ class FakeSystem(aw_setup.System):
             case [*_, "dconf", "write", key, value]:
                 self.dconf[key] = value
                 return ""
+            case ["loginctl", "show-user", _, "--property=Display"]:
+                if not self.logged_in:
+                    raise aw_setup.SetupError("User alice is not logged in or lingering.")
+                return f"Display={self.display}\n"
+            case ["loginctl", "show-session", session, *_]:
+                assert session == self.display
+                return self.session
+            case [*_, "gnome-extensions", "info", aw_setup.EXTENSION_UUID]:
+                if not self.extension_state:
+                    raise aw_setup.SetupError("gnome-extensions: command not found")
+                return f"{aw_setup.EXTENSION_UUID}\n  Name: Focused Window D-Bus\n  State: {self.extension_state}\n"
             case _:
                 return ""
 
@@ -463,9 +478,11 @@ def test_check_passes_after_setup(system: FakeSystem, paths: aw_setup.Paths) -> 
         "OK       aw-server config: port 5601, api_key set",
         "OK       unit: enabled",
         "OK       extension for user: enabled",
+        "OK       session: alice: active",
+        "OK       extension running: active",
         "OK       server: listening, api key enforced",
         "OK       window watcher: last event 30s ago",
-        "All 11 checks passed",
+        "All 13 checks passed",
     ]
     assert ["sshd", "-T", "-C", "user=netrecon-aw,host=netrecon,addr=192.0.2.250"] in system.commands
 
@@ -485,6 +502,7 @@ def test_check_failures(system: FakeSystem, paths: aw_setup.Paths, capsys: pytes
     system.sshd_t = SSHD_T.replace("allowtcpforwarding yes", "allowtcpforwarding no")
     system.active = set()
     system.dconf[aw_setup.DISABLED_KEY] = f"['{aw_setup.EXTENSION_UUID}']"
+    system.extension_state = "ERROR"
     (paths.extension_dir / "extension.js").write_text("changed")
     system.said.clear()
     other_key = KEY.replace("ICGM", "ICGN")
@@ -496,11 +514,54 @@ def test_check_failures(system: FakeSystem, paths: aw_setup.Paths, capsys: pytes
         "FAILED   sshd service: not active",
         "FAILED   extension: extension.js differs",
         "FAILED   extension for user: disabled",
-        "FAILED   window watcher: last event 30s ago has no title; extension loaded?",
+        "FAILED   extension running: error",
     ]
+    assert "PENDING  window watcher: last event 30s ago has no title; no window focused?" in system.said
 
 
-def test_check_server_problems(system: FakeSystem, paths: aw_setup.Paths) -> None:
+def test_check_extension_running_unknown(system: FakeSystem, paths: aw_setup.Paths) -> None:
+    user = system.users["alice"]
+    system.extension_state = ""
+    assert aw_setup.check_session(system, paths, user)[-1] == aw_setup.CheckResult(
+        "extension running", aw_setup.FAILED, "gnome-extensions: command not found"
+    )
+    system.extension_state = "OUT_OF_DATE"
+    assert aw_setup.check_session(system, paths, user)[-1].detail == "out_of_date"
+
+
+@pytest.mark.parametrize(
+    ("logged_in", "display", "session", "state"),
+    [
+        (False, "2", "", "not logged in"),
+        (True, "", "", "no graphical session"),
+        (True, "2", "Active=no\nLockedHint=no\n", "session in background"),
+        (True, "2", "Active=yes\nLockedHint=yes\n", "screen locked"),
+    ],
+)
+def test_check_pending_away_from_desktop(
+    system: FakeSystem,
+    paths: aw_setup.Paths,
+    capsys: pytest.CaptureFixture[str],
+    *,
+    logged_in: bool,
+    display: str,
+    session: str,
+    state: str,
+) -> None:
+    assert run_setup(system, paths) == 0
+    api_key = system.said[-1].removeprefix("api key: ")
+    serve(system, api_key, titled(""))
+    system.logged_in, system.display, system.session = logged_in, display, session
+    system.said.clear()
+    assert aw_setup.main(["--user", "alice", "--key", KEY, "--check"], system, paths) == 1
+    assert [line for line in system.said if not line.startswith("OK")] == [
+        f"PENDING  session: alice: {state}; check again while they're using it",
+    ]
+    assert system.said[-1] == "OK       server: listening, api key enforced"
+    assert "1 of 11 checks pending" in capsys.readouterr().err
+
+
+def test_check_server_problems(system: FakeSystem, paths: aw_setup.Paths, monkeypatch: pytest.MonkeyPatch) -> None:
     assert run_setup(system, paths) == 0
     api_key = system.said[-1].removeprefix("api key: ")
     base = "http://127.0.0.1:5601/api/0"
@@ -512,6 +573,11 @@ def test_check_server_problems(system: FakeSystem, paths: aw_setup.Paths) -> Non
 
     serve(system, api_key, [])
     assert aw_setup.check_watcher(system, paths, user, 5601)[-1].detail == "no events"
+
+    serve(system, api_key, titled("Example"))
+    with monkeypatch.context() as patch:
+        patch.setattr(system, "now", lambda: NOW + timedelta(hours=1))
+        assert aw_setup.check_watcher(system, paths, user, 5601)[-1].detail == "last event 3630s ago"
 
     serve(system, api_key, [])
     system.http[f"{base}/buckets/ Bearer {api_key}"] = (200, b"{}")
