@@ -107,6 +107,8 @@ class FakeSystem(aw_setup.System):
                 assert session == self.display
                 return self.session
             case [*_, "gnome-extensions", "info", aw_setup.EXTENSION_UUID]:
+                if not self.extension_state:
+                    raise aw_setup.SetupError("gnome-extensions: command not found")
                 return f"{aw_setup.EXTENSION_UUID}\n  Name: Focused Window D-Bus\n  State: {self.extension_state}\n"
             case _:
                 return ""
@@ -515,6 +517,16 @@ def test_check_failures(system: FakeSystem, paths: aw_setup.Paths, capsys: pytes
         "FAILED   extension running: error",
     ]
     assert "PENDING  window watcher: last event 30s ago has no title; no window focused?" in system.said
+
+
+def test_check_extension_running_unknown(system: FakeSystem, paths: aw_setup.Paths) -> None:
+    user = system.users["alice"]
+    system.extension_state = ""
+    assert aw_setup.check_session(system, paths, user)[-1] == aw_setup.CheckResult(
+        "extension running", aw_setup.FAILED, "gnome-extensions: command not found"
+    )
+    system.extension_state = "OUT_OF_DATE"
+    assert aw_setup.check_session(system, paths, user)[-1].detail == "out_of_date"
 
 
 @pytest.mark.parametrize(
