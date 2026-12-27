@@ -302,6 +302,22 @@ netrecon itself never writes to Cloudflare, and an app you disable or delete sta
 
 With `--cf-api-token` set, the Health page checks each enabled app: Access lets in the listed emails, the tunnel routes to its port, and the tunnel's AUD tag, if it has one, is the Access application's.
 
+#### Service tokens
+
+Scripts and other clients without a browser can reach a published app with an Access service token instead of a login.
+List the tokens' names under **Service tokens** in the app's admin page.
+A name can be listed on several apps, which then share one token.
+`apply` creates any token that doesn't exist, valid for a year, and adds a Service Auth policy that lets in only the listed tokens to the app's Access application.
+It writes each new token's client ID and secret to `local/cloudflare/service-tokens/NAME.env`, readable only by you, as Cloudflare shows the secret only once.
+A client sends them in the `CF-Access-Client-Id` and `CF-Access-Client-Secret` headers.
+`apply --rotate-token NAME` gives a token a new secret and writes it the same way.
+`apply` refreshes a token that expires within 30 days, and removes a Service Auth policy from an app that lists no tokens.
+
+`check` and the Health page flag a token the policy lets in that isn't listed, a listed one it doesn't, and tokens that have expired or expire within 30 days.
+The Health page needs the API token's Access: Service Tokens read permission for this.
+The app itself gets Cloudflare's JWT for the token without an email: its `common_name` claim is the token's client ID.
+An app that checks that JWT itself must accept that.
+
 ## Development
 
 You need [uv](https://docs.astral.sh/uv/) and [just](https://just.systems/), plus Docker for the image recipes.

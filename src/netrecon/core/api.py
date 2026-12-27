@@ -22,6 +22,7 @@ class PublishedAppOut(PublicHostnameOut):
     """An app to put behind Cloudflare Access."""
 
     name: str
+    service_tokens: list[str] = Field(description="The names of the Access service tokens let in without a login.")
 
 
 class PublishedAppsOut(Schema):

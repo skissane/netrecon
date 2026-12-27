@@ -5,7 +5,7 @@ from pathlib import Path
 
 import pytest
 
-from netrecon.cloudflare import cli
+from netrecon.cloudflare import cli, dump
 from netrecon.cloudflare.credentials import NOT_LOGGED_IN, System
 from tests.cloudflare.fake_api import FIXTURES, TOKEN, FakeAPI
 
@@ -63,7 +63,7 @@ def test_write_failure_removes_temp_file(tmp_path: Path, monkeypatch: pytest.Mon
 
     monkeypatch.setattr(os, "replace", fail)
     with pytest.raises(OSError, match="No space left"):
-        cli.write_private(tmp_path / "dump.yaml", "x")
+        dump.write_private(tmp_path / "dump.yaml", "x")
     assert list(tmp_path.iterdir()) == []
 
 

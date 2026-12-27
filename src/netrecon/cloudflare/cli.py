@@ -1,15 +1,14 @@
 """``netrecon-cf``: the Cloudflare configuration netrecon runs behind (#192)."""
 
 import argparse
-import os
 import subprocess
 import sys
-import tempfile
 from collections.abc import Sequence
 from pathlib import Path
 
 from netrecon.cloudflare import apply, check, credentials, dump, published
 from netrecon.cloudflare.api import Client, CloudflareError, Fetch, Send, urllib_fetch, urllib_send
+from netrecon.cloudflare.dump import write_private
 
 PROG = "netrecon-cf"
 # src/netrecon/cloudflare/cli.py -> the checkout's root.
@@ -63,6 +62,13 @@ def parse_args(argv: Sequence[str] | None) -> argparse.Namespace:
         action="store_true",
         help="give the deploy service token a new secret and store it (implies --deploy)",
     )
+    action.add_argument(
+        "--rotate-token",
+        action="append",
+        default=[],
+        metavar="NAME",
+        help="give a published app's service token a new secret and save it (repeatable)",
+    )
     args = parser.parse_args(argv)
     if args.command in ("check", "apply"):
         if problem := _own_flags_problem(args):
@@ -84,19 +90,6 @@ def _own_flags_problem(args: argparse.Namespace) -> str | None:
     if args.port is not None and not 1 <= args.port <= 65535:
         return "--port must be between 1 and 65535"
     return None
-
-
-def write_private(path: Path, text: str) -> None:
-    """Writes ``text`` readable only by its owner, since it names real hosts and emails."""
-    path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
-    fd, tmp = tempfile.mkstemp(dir=path.parent, prefix=f".{path.name}.", suffix=".tmp")
-    try:
-        with os.fdopen(fd, "w", encoding="utf-8") as f:
-            f.write(text)
-        os.replace(tmp, path)
-    except BaseException:
-        os.unlink(tmp)
-        raise
 
 
 def run_dump(args: argparse.Namespace, system: credentials.System, fetch: Fetch) -> None:

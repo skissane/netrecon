@@ -20,8 +20,13 @@ from netrecon.cloudflare import dump
 HOSTNAME = re.compile(r"[a-z0-9-]+(?:\.[a-z0-9-]+)+")
 EMAIL = re.compile(r"[^@\s*,]+@[^@\s*,]+")
 ORIGIN = re.compile(r"[a-zA-Z0-9.-]+")
+# Also the name of the file its secret is saved in.
+TOKEN_NAME = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]*")
 MAX_HOSTNAME = 253
-KEYS = frozenset({"name", "hostname", "port", "origin", "emails"})
+MAX_TOKEN_NAME = 100
+KEYS = frozenset({"name", "hostname", "port", "origin", "emails", "service_tokens"})
+# Keys only other apps have: netrecon's own application lets in only its users.
+NAMED_KEYS = frozenset({"name", "service_tokens"})
 EXPORT_KEYS = ("netrecon", "apps")
 
 
@@ -38,6 +43,8 @@ class App:
     name: str = ""
     # The host cloudflared connects to; blank accepts whichever the tunnel has, and localhost for a new route.
     origin: str = ""
+    # The names of the Access service tokens let in without a login (#285).
+    service_tokens: tuple[str, ...] = ()
 
 
 def _show(value: object) -> str:
@@ -87,20 +94,35 @@ def clean_emails(values: Iterable[object]) -> tuple[str, ...]:
     return tuple(sorted(emails))
 
 
+def clean_token_names(values: Iterable[object]) -> tuple[str, ...]:
+    """Service token names, sorted and without repeats; none is required."""
+    names = set()
+    for value in values:
+        name = value.strip() if isinstance(value, str) else ""
+        if not TOKEN_NAME.fullmatch(name) or len(name) > MAX_TOKEN_NAME:
+            raise AppError(f"bad service token name: {_show(value)}")
+        names.add(name)
+    return tuple(sorted(names))
+
+
 def _parse_app(entry: object, *, named: bool) -> App:
     if not isinstance(entry, Mapping):
         raise AppError("not a mapping")
-    if unknown := sorted(_show(key) for key in entry if key not in KEYS or (key == "name" and not named)):
+    if unknown := sorted(_show(key) for key in entry if key not in KEYS or (key in NAMED_KEYS and not named)):
         raise AppError(f"unknown keys: {', '.join(unknown)}")
     emails = entry.get("emails")
     if not isinstance(emails, list):
         raise AppError("emails: expected a list")
+    tokens = entry.get("service_tokens", [])
+    if not isinstance(tokens, list):
+        raise AppError("service_tokens: expected a list")
     return App(
         hostname=clean_hostname(entry.get("hostname")),
         port=clean_port(entry.get("port")),
         emails=clean_emails(emails),
         name=clean_name(entry.get("name")) if named else "",
         origin=clean_origin(entry.get("origin", "")),
+        service_tokens=clean_token_names(tokens),
     )
 
 
@@ -171,8 +193,10 @@ def parse_export(data: bytes) -> Export:
 
 
 def _as_dict(app: App) -> dict[str, Any]:
-    name = {"name": app.name} if app.name else {}
-    return {**name, "hostname": app.hostname, "port": app.port, "origin": app.origin, "emails": list(app.emails)}
+    entry = {"hostname": app.hostname, "port": app.port, "origin": app.origin, "emails": list(app.emails)}
+    if not app.name:
+        return entry
+    return {"name": app.name, **entry, "service_tokens": list(app.service_tokens)}
 
 
 def as_dict(export: Export) -> dict[str, Any]:

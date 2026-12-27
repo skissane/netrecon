@@ -52,9 +52,10 @@ MODELS: Mapping[str, Exposed | Excluded] = {
         excluded_fields={
             "id": "Nothing refers to it.",
             "allowed_emails": "Exposed as a list, emails.",
+            "service_token_names": "Exposed as a list, service_tokens.",
             "enabled": "Only enabled apps are listed.",
         },
-        extra_fields=frozenset({"emails"}),
+        extra_fields=frozenset({"emails", "service_tokens"}),
     ),
     "core.School": Excluded(_NOT_YET),
     "core.SchoolTerm": Excluded(_NOT_YET),

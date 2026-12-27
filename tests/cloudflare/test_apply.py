@@ -212,7 +212,7 @@ def test_bad_arguments(flags: list[str], message: str, capsys: pytest.CaptureFix
 
 
 def edit_decision(api: WritableAPI) -> None:
-    api.responses[api.apps + "/app-1/policies"][1]["decision"] = "non_identity"
+    api.responses[api.apps + "/app-1/policies"][1]["decision"] = "isolate"
 
 
 def edit_dns_type(api: WritableAPI) -> None:

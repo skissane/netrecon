@@ -20,6 +20,7 @@ FORM = {
     "port": "8082",
     "origin": "",
     "allowed_emails": "B@example.com\r\n\r\n a@example.com",
+    "service_token_names": "sync\r\nbackup\r\nsync",
     "enabled": "on",
 }
 
@@ -46,6 +47,7 @@ def test_admin_normalizes(admin_client: Client) -> None:
     assert str(app) == "Wiki"
     assert app.hostname == "wiki.example.com"
     assert app.allowed_emails == "a@example.com\nb@example.com"
+    assert app.as_app().service_tokens == ("backup", "sync")
     assert b"a@example.com, b@example.com" in admin_client.get("/admin/core/publishedapp/").content
     response = admin_client.post(ADD, FORM | {"name": "Other"})
     assert response.context["errors"] == [["Published app with this Hostname already exists."]]
@@ -61,6 +63,7 @@ def test_admin_normalizes(admin_client: Client) -> None:
         ({"port": "65536"}, "Ensure this value is less than or equal to 65535."),
         ({"origin": "http://web"}, "bad origin host: http://web"),
         ({"allowed_emails": "a@example.com, b@example.com"}, "bad email: a@example.com, b@example.com"),
+        ({"service_token_names": "backup script"}, "bad service token name: backup script"),
     ],
 )
 def test_admin_rejects(admin_client: Client, settings: Settings, changes: dict[str, str], error: str) -> None:
@@ -116,6 +119,7 @@ def test_api(client: Client, settings: Settings) -> None:
         "port": 8082,
         "origin": "",
         "emails": ["a@example.com", "b@example.com"],
+        "service_tokens": [],
     }
     assert response.json() == {"netrecon": [own], "apps": [app]}
     assert published.parse_export(response.content) == published_apps.export()

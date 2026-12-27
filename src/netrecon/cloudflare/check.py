@@ -11,7 +11,7 @@ from dataclasses import dataclass
 from datetime import datetime
 from typing import Any, Literal
 
-from netrecon.cloudflare import deploy, dump
+from netrecon.cloudflare import deploy, dump, service_tokens
 from netrecon.cloudflare.api import JSONObject
 from netrecon.cloudflare.published import App
 
@@ -31,6 +31,7 @@ TUNNEL_INGRESS = "Tunnel ingress"
 TUNNEL_ACCESS = "Tunnel Access"
 DNS = "DNS"
 DEPLOY = "Deploy app"
+SERVICE_TOKENS = "Service tokens"
 
 # A rule's verdict for one email: True or False, or None when the rule isn't
 # an email or everyone rule, so the check can't tell.
@@ -235,6 +236,9 @@ def _screen_policies(
     listed: set[str] = set()
     for policy in policies:
         decision = _str(policy.get("decision")).strip().lower()
+        # Service Auth policies apply only to requests with a service token (see check_service_tokens).
+        if decision == service_tokens.NON_IDENTITY:
+            continue
         if decision == "bypass":
             problems.append(f'bypass policy "{policy_name(policy)}"')
             continue
@@ -452,7 +456,10 @@ def access_drift(
 
 def _not_allowed(app: Mapping[str, Any], emails: Iterable[str]) -> tuple[list[str], bool]:
     """The emails the application's policies don't allow, and whether they could be evaluated for all of them."""
-    policies = sorted((p for p in _list(app.get("policies")) if isinstance(p, Mapping)), key=_policy_sort_key)
+    policies = sorted(
+        (p for p in _list(app.get("policies")) if isinstance(p, Mapping) and not service_tokens.is_service_auth(p)),
+        key=_policy_sort_key,
+    )
     blocked = []
     all_known = True
     for email in sorted({email.strip().lower() for email in emails}):
@@ -485,12 +492,14 @@ def check_config(
     emails: Sequence[str],
     port: int = DEFAULT_WEB_PORT,
     origin: str = "",
+    tokens: Sequence[str] = (),
     now: datetime | None = None,
 ) -> CheckReport:
     """Validate a normalized Cloudflare configuration dump against what netrecon, or another app, needs.
 
-    A check that depends on an earlier one that found nothing to check is left out,
-    and the deploy application is checked only if there's one at ``hostname``.
+    A check that depends on an earlier one that found nothing to check is left out.
+    The deploy application is checked only if there's one at ``hostname``, and
+    service tokens only if the app lists some or its application lets some in.
     """
     norm_hostname = dump.norm_host(hostname)
     expected_emails = {e.strip().lower() for e in emails if e.strip()}
@@ -508,6 +517,8 @@ def check_config(
     if app is not None:
         aud = _str(app.get("aud")).strip() or None
         results.append(check_policies(app, expected_emails))
+        if tokens or service_tokens.service_auth_policies(app):
+            results.append(check_service_tokens(config, app, tokens, now))
 
     ingress_result, tunnel, rule = check_tunnel_ingress(config, norm_hostname, port, origin)
     results.append(ingress_result)
@@ -531,14 +542,28 @@ def check_deploy(config: Mapping[str, Any], hostname: str, now: datetime | None 
     """The deploy application: Service Auth for service tokens only, none expiring soon or cleaned up when idle."""
     found = deploy.drift(config, hostname, now=now)
     problems = found.problems + [
-        deploy.expiry_note(token, now or datetime.now().astimezone()) for token in found.expiring
+        service_tokens.expiry_note(token, now or datetime.now().astimezone()) for token in found.expiring
     ]
-    if note := deploy.cleanup_note(config):
+    if note := service_tokens.cleanup_note(config):
         problems.append(note)
     if problems:
         return CheckResult(DEPLOY, FAILED, "; ".join(problems))
     names = ", ".join(token.name or token.id for token in found.allowed) or "service tokens"
     return CheckResult(DEPLOY, OK, f"{deploy.domain(hostname)} lets in only {names}")
+
+
+def check_service_tokens(
+    config: Mapping[str, Any], app: Mapping[str, Any], names: Sequence[str], now: datetime | None = None
+) -> CheckResult:
+    """The app's Service Auth policy: only the listed tokens, none expiring soon or cleaned up when idle."""
+    current = now or datetime.now().astimezone()
+    found = service_tokens.app_drift(config, app, names, current)
+    problems = found.problems + [service_tokens.expiry_note(token, current) for token in found.expiring]
+    if names and (note := service_tokens.cleanup_note(config)):
+        problems.append(note)
+    if problems:
+        return CheckResult(SERVICE_TOKENS, FAILED, "; ".join(problems))
+    return CheckResult(SERVICE_TOKENS, OK, f"service auth for {', '.join(sorted(names))}")
 
 
 def _install_flags(report: CheckReport) -> list[str]:
@@ -573,6 +598,7 @@ def check_target(raw: JSONObject, target: App) -> CheckReport:
         emails=target.emails,
         port=target.port,
         origin=target.origin,
+        tokens=target.service_tokens,
     )
 
 
