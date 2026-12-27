@@ -13,6 +13,9 @@ with ``gh secret set``, as Cloudflare shows the secret only once. It refreshes a
 token that expires soon. If the
 account has no notification for expiring service tokens, it adds one that emails
 netrecon's users.
+
+With ``--health-token``, it also creates the read-only API token for netrecon's
+Health page (``health_token``), and passes it to the host with the same command.
 """
 
 import argparse
@@ -27,7 +30,7 @@ from pathlib import Path
 from typing import Any
 from urllib.parse import urlsplit
 
-from netrecon.cloudflare import check, deploy, dump
+from netrecon.cloudflare import check, deploy, dump, health_token
 from netrecon.cloudflare.api import Client, CloudflareError, JSONObject
 from netrecon.cloudflare.published import ORIGIN, App
 
@@ -76,8 +79,6 @@ class DeployChange:
     rotate: deploy.Token | None = None
     # Who Cloudflare's expiring service token alert emails, if it needs creating.
     alert_emails: list[str] = field(default_factory=list)
-    # netrecon's host, to pass a new token's install flags to over SSH.
-    ssh_host: str | None = None
 
     def descriptions(self) -> list[str]:
         """The changes in Cloudflare, made before the tunnels'."""
@@ -95,17 +96,17 @@ class DeployChange:
             lines.append(f'create notification "{ALERT_NAME}": email {", ".join(self.alert_emails)}')
         return lines
 
+    def host_flags(self) -> list[str]:
+        """The install flags netrecon's host needs for a new deploy application, without their values."""
+        return ["--cf-deploy-aud=...", "--cf-deploy-client-ids=..."] if self.create else []
+
     def last(self) -> list[str]:
-        """What follows every change in Cloudflare: telling netrecon's host, then GitHub, about a new secret."""
-        lines = []
-        if self.create:
-            host = f"on {self.ssh_host}" if self.ssh_host else "(printed, without --ssh)"
-            lines.append(f"run sudo netrecon-upgrade --cf-deploy-aud=... --cf-deploy-client-ids=... {host}")
+        """What follows telling netrecon's host: telling GitHub about a new secret."""
         if self.create or self.rotate is not None:
-            lines.append(
+            return [
                 f"set GitHub secrets DEPLOY_HOSTNAME, DEPLOY_CLIENT_ID and DEPLOY_CLIENT_SECRET in {GITHUB_ENVIRONMENT}"
-            )
-        return lines
+            ]
+        return []
 
 
 def _token_name(token: deploy.Token) -> str:
@@ -118,11 +119,25 @@ class Plan:
     tunnels: dict[str, TunnelChange] = field(default_factory=dict)
     dns: list[Change] = field(default_factory=list)
     deploy: DeployChange | None = None
+    health: health_token.HealthTokenChange | None = None
+    # netrecon's host, to pass new tokens' install flags to over SSH.
+    ssh_host: str | None = None
+
+    def host_flags(self) -> list[str]:
+        """The install flags netrecon's host needs, without their values."""
+        flags = self.deploy.host_flags() if self.deploy is not None else []
+        return flags + (["--cf-api-token=..."] if self.health is not None else [])
 
     def descriptions(self) -> list[str]:
         tunnels = [f"update tunnel {t.label}: {route}" for t in self.tunnels.values() for route in t.routes]
         deploys, last = (self.deploy.descriptions(), self.deploy.last()) if self.deploy is not None else ([], [])
-        return [c.description for c in self.access] + deploys + tunnels + [c.description for c in self.dns] + last
+        healths, deletes = (self.health.descriptions(), self.health.last()) if self.health is not None else ([], [])
+        host = []
+        if flags := self.host_flags():
+            where = f"on {self.ssh_host}" if self.ssh_host else "(printed, without --ssh)"
+            host.append(f"run sudo netrecon-upgrade {' '.join(flags)} {where}")
+        changes = [c.description for c in self.access] + deploys + healths + tunnels + [c.description for c in self.dns]
+        return changes + host + deletes + last
 
 
 def _covers(app: Mapping[str, Any], host: str) -> bool:
@@ -298,10 +313,9 @@ def _ingress(
 
 
 def _dns(raw: JSONObject, host: str, tunnel: JSONObject) -> list[Change]:
-    zones = [z for z in raw["zones"] if ("." + host).endswith("." + dump.norm_host(z["name"]))]
-    if not zones:
+    zone = dump.zone_for(raw["zones"], host)
+    if zone is None:
         raise CloudflareError(f"no DNS zone for {host}")
-    zone = max(zones, key=lambda z: len(z["name"]))
     records = [r for r in zone["dns_records"] if dump.norm_host(r["name"]) == host]
     if check.check_dns({"dns_records": records}, host, tunnel).status == check.OK:
         return []
@@ -353,8 +367,13 @@ def _execute(client: Client, plan: Plan, base: str) -> None:
             _update_tunnel(client, tunnel, created)
         for change in plan.dns:
             client.write(change.method, change.path, change.payload)
-        if plan.deploy is not None and plan.deploy.create:
-            _configure_host(plan.deploy, created, str(secrets[0].get("client_id")))
+        # Created last, so a failed write leaves no unused token.
+        if plan.health is not None:
+            health_token.create(client, plan.health)
+        if plan.host_flags():
+            _configure_host(plan, created, secrets)
+        if plan.health is not None:
+            health_token.delete_old(client, plan.health)
     finally:
         if plan.deploy is not None:
             for token in secrets:
@@ -372,19 +391,28 @@ def configure_host(host: str, flags: Sequence[str]) -> None:
         raise CloudflareError(f"{host}: netrecon-upgrade failed (exit {result.returncode})")
 
 
-def _configure_host(change: DeployChange, created: Mapping[str, JSONObject], client_id: str) -> None:
-    """Pass the new deploy application's AUD and token to netrecon's host, or print the command without --ssh."""
-    flags = [
-        f"--cf-deploy-aud={_created(created, deploy.domain(change.hostname), 'aud')}",
-        f"--cf-deploy-client-ids={client_id}",
-    ]
+def _configure_host(plan: Plan, created: Mapping[str, JSONObject], secrets: Sequence[JSONObject]) -> None:
+    """Pass new tokens to netrecon's host, or print the command without --ssh.
+
+    Over SSH, it prints the health token's secret only if the command fails, for running by hand.
+    """
+    flags, shown = [], []
+    if plan.deploy is not None and plan.deploy.create:
+        flags += [
+            f"--cf-deploy-aud={_created(created, deploy.domain(plan.deploy.hostname), 'aud')}",
+            f"--cf-deploy-client-ids={secrets[0].get('client_id')}",
+        ]
+        shown += flags
+    if plan.health is not None:
+        flags.append(f"--cf-api-token={plan.health.value}")
+        shown.append("--cf-api-token=...")
     command = shlex.join(["sudo", "netrecon-upgrade", *flags])
-    if change.ssh_host is None:
+    if plan.ssh_host is None:
         print(f"on netrecon's host, run: {command}")
         return
-    print(f"{change.ssh_host}: {command}")
+    print(f"{plan.ssh_host}: {shlex.join(['sudo', 'netrecon-upgrade', *shown])}")
     try:
-        configure_host(change.ssh_host, flags)
+        configure_host(plan.ssh_host, flags)
     except CloudflareError as e:
         raise CloudflareError(f"{e}; run {command} there") from e
 
@@ -566,15 +594,21 @@ def run(client: Client, args: argparse.Namespace, targets: Sequence[App]) -> int
     raw = dump.fetch(client, args.account)
     own = [target for target in targets if not target.name]
     wants_deploy = args.deploy or args.rotate_deploy_token
+    wants_health = args.health_token or args.rotate_health_token
     if wants_deploy and not own:
         raise CloudflareError("--deploy needs netrecon's own hostname")
+    if wants_health and not own:
+        raise CloudflareError("--health-token needs netrecon's own hostname")
     if wants_deploy:
         _add_alert_policies(client, raw)
     plan = make_plan(
         raw, targets, args.tunnel, deploy_to=own[0] if wants_deploy else None, rotate=args.rotate_deploy_token
     )
-    if plan.deploy is not None:
-        plan.deploy.ssh_host = args.ssh
+    plan.ssh_host = args.ssh
+    if wants_health:
+        account_id = str(raw["account"]["id"])
+        found = health_token.current(client, account_id, args.ssh)
+        plan.health = health_token.plan(client, raw, own[0], targets, found, rotate=args.rotate_health_token)
     if not plan.descriptions():
         print("nothing to do")
         return check.print_reports(raw, targets)

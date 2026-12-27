@@ -280,11 +280,17 @@ The token needs edit permissions for what it changes.
 A new route goes in the only remotely managed tunnel, or the one serving netrecon if there are several.
 Use `--tunnel` to pick another, and `--origin`, with `--hostname`, for netrecon's HTTP host (default: the existing rule's host, else `localhost`).
 A replaced allow policy gets exactly the given emails and loses its require and exclude rules, but deny policies are kept.
-It never deletes anything, stops when the application, policy, tunnel or DNS record to change is ambiguous, and checks again afterwards.
+It never deletes anything, except a replaced health token, stops when the application, policy, tunnel or DNS record to change is ambiguous, and checks again afterwards.
 A failed write can leave earlier ones in place.
 
 For a read-only drift check on the Health page, pass `--cf-api-token=TOKEN` to the installer.
-Scope the token to one account with read permissions for Account Settings, Access Apps and Policies, and Cloudflare Tunnel.
+`uv run netrecon-cf apply --ssh HOST --health-token` creates one and passes it to `sudo netrecon-upgrade` on `HOST`, or prints that command without `--ssh`.
+It's an account-owned token named `netrecon health HOSTNAME`, with read permissions for Account Settings, Access Apps and Policies, Access Organizations, Identity Providers and Service Tokens, and Cloudflare Tunnel, plus Zone and DNS in the zones of netrecon's and the published apps' hostnames.
+It skips a host whose token Cloudflare verifies as active.
+`--rotate-health-token` replaces that too, and deletes the old account token once the host has the new one.
+Creating it needs Account API Tokens write.
+With `cf`'s login, that's the `account_api_tokens:create` scope: run `npx -y cf@latest auth login --force` and enable account API tokens on the consent page.
+To make the token by hand instead, scope it to one account with read permissions for Account Settings, Access Apps and Policies, and Cloudflare Tunnel.
 The Health page checks each public hostname against the configured AUD, the email on `netadmin`, and the web port and AUD tag in remotely managed tunnel ingress.
 Other allowed emails are fine.
 Missing setup or an API error skips the check.
