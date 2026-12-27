@@ -75,6 +75,29 @@ If nothing has changed, the service is left running as it is.
 You can also trigger an upgrade without extra arguments by touching `/var/opt/netrecon/upgrade/request` (don't delete the file).
 `netrecon-upgrade.path` watches that file and starts `netrecon-upgrade.service`, which runs `netrecon-upgrade` followed by `install.py --check`, writes its status and preflight result to `/var/opt/netrecon/upgrade/status.json`, and streams its output to `/var/opt/netrecon/upgrade/upgrade.log`.
 Requests while an upgrade is already running are ignored.
+When the request names a commit, as the web UI's do, `netrecon-upgrade --target SHA` fetches and fast-forwards to that commit instead of master's head, and refuses one that isn't on master.
+So a commit merged after the request, whose image may not be published yet, isn't installed.
+
+## Deploying from CI
+
+CI's `deploy` job can upgrade netrecon to each master commit once `publish` has pushed its image.
+It reaches netrecon through Cloudflare Access with a service token, at a path with its own Access application, so the token can't reach the rest of the UI.
+netrecon checks GitHub and GHCR again when asked, and requests the upgrade only if the commit is master's head, its image is published and the checkout passes preflight.
+The job then polls the upgrade, and fails if it fails.
+A commit that master has moved on from isn't a failure, as the later commit's job deploys it.
+
+To set it up:
+
+1. Run `uv run netrecon-cf apply --ssh HOST --deploy` from a checkout with `gh` logged in.
+   It creates the service token, the Access application for `/api/v1/deploy/` and the tunnel's Access check for its AUD.
+   It stores the hostname and token as the `DEPLOY_HOSTNAME`, `DEPLOY_CLIENT_ID` and `DEPLOY_CLIENT_SECRET` secrets of the `deploy` environment, as Cloudflare shows the secret only once.
+2. Pass the `--cf-deploy-aud=... --cf-deploy-client-ids=...` flags it prints to `sudo netrecon-upgrade`.
+   The installer keeps them on upgrade and clears each with `''`.
+
+The job does nothing until `DEPLOY_HOSTNAME` is set.
+The token lasts a year.
+With `--cf-api-token` set, the Health page warns 30 days before it expires; `apply --deploy` then refreshes it.
+`apply --rotate-deploy-token` gives it a new secret and stores that too.
 
 ## Rolling back an upgrade
 
@@ -243,6 +266,7 @@ On netrecon's host itself, leave out `--ssh`.
 If netrecon is down or its settings are wrong, give `--hostname netrecon.example.com --email owner@example.com` (repeatable) and `--port` (default `8000`).
 Those check only netrecon itself, unless you give `--ssh` or `--apps` as well.
 It also prints the `install.py --cf-access-team=... --cf-access-aud=...` flags for the matched application and exits non-zero if any check fails.
+If there's a [deploy application](#deploying-from-ci), it checks that too, and the flags include its AUD and client IDs.
 Policy rules other than email and everyone rules fail the check, since it can't tell whom they let in.
 
 `uv run netrecon-cf apply --ssh HOST` prints the changes that would make the check pass and asks before making them.

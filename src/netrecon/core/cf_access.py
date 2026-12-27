@@ -130,14 +130,18 @@ def _verification_error_reason(error: jwt.PyJWTError) -> str:
 
 
 def _verify_jwt(token: str, *, log: bool = False) -> tuple[dict[str, Any] | None, str | None]:
-    """Verify ``token`` against the configured team's JWKS and claims.
+    """Verify a user's ``token`` against the configured team's JWKS and claims.
 
     Returns ``(payload, None)`` on success or ``(None, reason)`` on failure.
     """
-    team_domain = settings.NETRECON_CF_ACCESS_TEAM_DOMAIN
-    aud = settings.NETRECON_CF_ACCESS_AUD
-    if not (team_domain and aud):
+    if not is_enabled():
         return None, "Access login off"
+    return _decode(token, aud=settings.NETRECON_CF_ACCESS_AUD, identity="email", log=log)
+
+
+def _decode(token: str, *, aud: str, identity: str, log: bool) -> tuple[dict[str, Any] | None, str | None]:
+    """Verify ``token`` for the application ``aud``, requiring a non-empty ``identity`` claim."""
+    team_domain = settings.NETRECON_CF_ACCESS_TEAM_DOMAIN
     url = jwks_url(team_domain)
     try:
         signing_key = _get_jwk_client(url).get_signing_key_from_jwt(token)
@@ -147,7 +151,7 @@ def _verify_jwt(token: str, *, log: bool = False) -> tuple[dict[str, Any] | None
             algorithms=ALLOWED_ALGORITHMS,
             audience=aud,
             issuer=team_domain,
-            options={"require": ["exp", "iss", "aud", "email"]},
+            options={"require": ["exp", "iss", "aud", identity]},
         )
     except jwt.PyJWKClientConnectionError as error:
         if log:
@@ -158,12 +162,39 @@ def _verify_jwt(token: str, *, log: bool = False) -> tuple[dict[str, Any] | None
             logger.info("cf-access: %s", error)
         return None, _verification_error_reason(error)
 
-    email = payload.get("email")
-    if not isinstance(email, str) or not email.strip():
+    value = payload.get(identity)
+    if not isinstance(value, str) or not value.strip():
         if log:
-            logger.info("cf-access: missing email")
-        return None, "empty email"
+            logger.info("cf-access: missing %s", identity)
+        return None, f"empty {identity}"
     return payload, None
+
+
+def deploy_is_enabled() -> bool:
+    """Whether deploys with a service token are configured (team domain, deploy AUD and client IDs)."""
+    return bool(
+        settings.NETRECON_CF_ACCESS_TEAM_DOMAIN
+        and settings.NETRECON_CF_DEPLOY_AUD
+        and settings.NETRECON_CF_DEPLOY_CLIENT_IDS
+    )
+
+
+def verify_service_token(token: str) -> tuple[str | None, str]:
+    """The client ID of the trusted service token that ``token`` (an Access JWT) is for, or None and why not.
+
+    Only the deploy endpoint's own Access application issues tokens for its AUD,
+    and a service token's JWT names its client ID in ``common_name``.
+    """
+    if not deploy_is_enabled():
+        return None, "deploy off"
+    payload, reason = _decode(token, aud=settings.NETRECON_CF_DEPLOY_AUD, identity="common_name", log=True)
+    if payload is None:
+        return None, reason or "verification failed"
+    client_id = str(payload["common_name"]).strip()
+    if client_id not in settings.NETRECON_CF_DEPLOY_CLIENT_IDS:
+        logger.info("cf-access: untrusted service token")
+        return None, "untrusted service token"
+    return client_id, ""
 
 
 def verify_token(token: str) -> str | None:

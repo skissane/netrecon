@@ -8,9 +8,10 @@ dependencies, so both ``netrecon-cf check`` and the Health page drift check
 import urllib.parse
 from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass
+from datetime import datetime
 from typing import Any, Literal
 
-from netrecon.cloudflare import dump
+from netrecon.cloudflare import deploy, dump
 from netrecon.cloudflare.api import JSONObject
 from netrecon.cloudflare.published import App
 
@@ -29,6 +30,7 @@ ACCESS_POLICIES = "Access policies"
 TUNNEL_INGRESS = "Tunnel ingress"
 TUNNEL_ACCESS = "Tunnel Access"
 DNS = "DNS"
+DEPLOY = "Deploy app"
 
 # A rule's verdict for one email: True or False, or None when the rule isn't
 # an email or everyone rule, so the check can't tell.
@@ -49,6 +51,8 @@ class CheckReport:
     results: tuple[CheckResult, ...]
     team_domain: str | None
     aud: str | None
+    # install.py's flags for the deploy application, if there's one.
+    deploy_flags: str | None = None
 
     @property
     def ok(self) -> bool:
@@ -347,7 +351,9 @@ def check_tunnel_ingress(
     return CheckResult(TUNNEL_INGRESS, OK, f"{label(tunnel)} -> {service}"), tunnel, rule
 
 
-def _check_tunnel_access(rule: Mapping[str, Any], app_aud: str | None, team_domain: str | None) -> CheckResult:
+def _check_tunnel_access(
+    rule: Mapping[str, Any], app_aud: str | None, team_domain: str | None, deploy_aud: str | None = None
+) -> CheckResult:
     origin_request = rule.get("originRequest")
     access = origin_request.get("access") if isinstance(origin_request, Mapping) else None
     if not isinstance(access, Mapping):
@@ -367,8 +373,8 @@ def _check_tunnel_access(rule: Mapping[str, Any], app_aud: str | None, team_doma
         problems.append("originRequest.access.audTag is missing or invalid")
     elif app_aud is None:
         problems.append("cannot verify originRequest.access.audTag without a matched Access application")
-    elif aud_tag != [app_aud]:
-        problems.append(f"stale originRequest.access.audTag {aud_tag!r} != [{app_aud!r}]")
+    elif not deploy.same_audiences(aud_tag, expected := deploy.audiences(app_aud, deploy_aud)):
+        problems.append(f"stale originRequest.access.audTag {aud_tag!r} != {expected!r}")
 
     if not team_name:
         problems.append("originRequest.access.teamName is missing")
@@ -439,7 +445,7 @@ def access_drift(
     if ingress.status == FAILED:
         where = f"{origin}:{port}" if origin else f"HTTP port {port}"
         problems.append(f"expected one tunnel routing to {where}")
-    if rule is not None and aud and (stale := _stale_aud_tag(rule, aud)):
+    if rule is not None and aud and (stale := _stale_aud_tag(rule, aud, deploy.app_aud(config, hostname))):
         problems.append(stale)
     return problems, known
 
@@ -458,13 +464,16 @@ def _not_allowed(app: Mapping[str, Any], emails: Iterable[str]) -> tuple[list[st
     return blocked, all_known
 
 
-def _stale_aud_tag(rule: Mapping[str, Any], aud: str) -> str | None:
-    """A problem with the ingress rule's cloudflared Access check, if it's on and doesn't expect ``aud``."""
+def _stale_aud_tag(rule: Mapping[str, Any], aud: str, deploy_aud: str | None) -> str | None:
+    """A problem with the ingress rule's cloudflared Access check, if it's on and doesn't expect ``aud``.
+
+    It must expect the deploy application's AUD too, if there's one.
+    """
     origin_request = rule.get("originRequest")
     access = origin_request.get("access") if isinstance(origin_request, Mapping) else None
     if not isinstance(access, Mapping) or not (access.get("required") or access.get("audTag")):
         return None
-    if access.get("audTag") != [aud]:
+    if not deploy.same_audiences(access.get("audTag"), deploy.audiences(aud, deploy_aud)):
         return "tunnel audTag mismatch"
     return None
 
@@ -476,10 +485,12 @@ def check_config(
     emails: Sequence[str],
     port: int = DEFAULT_WEB_PORT,
     origin: str = "",
+    now: datetime | None = None,
 ) -> CheckReport:
     """Validate a normalized Cloudflare configuration dump against what netrecon, or another app, needs.
 
-    A check that depends on an earlier one that found nothing to check is left out.
+    A check that depends on an earlier one that found nothing to check is left out,
+    and the deploy application is checked only if there's one at ``hostname``.
     """
     norm_hostname = dump.norm_host(hostname)
     expected_emails = {e.strip().lower() for e in emails if e.strip()}
@@ -500,21 +511,38 @@ def check_config(
 
     ingress_result, tunnel, rule = check_tunnel_ingress(config, norm_hostname, port, origin)
     results.append(ingress_result)
+    deploy_aud = deploy.app_aud(config, norm_hostname)
     if rule is not None:
-        results.append(_check_tunnel_access(rule, aud, team_domain))
+        results.append(_check_tunnel_access(rule, aud, team_domain, deploy_aud))
     if tunnel is not None and _str(tunnel.get("id")).strip():
         results.append(check_dns(config, norm_hostname, tunnel))
+    if deploy.find_apps(config, norm_hostname):
+        results.append(check_deploy(config, norm_hostname, now))
 
     return CheckReport(
         results=tuple(results),
         team_domain=team_domain if app is not None else None,
         aud=aud,
+        deploy_flags=deploy.install_flags(config, norm_hostname),
     )
+
+
+def check_deploy(config: Mapping[str, Any], hostname: str, now: datetime | None = None) -> CheckResult:
+    """The deploy application: Service Auth for service tokens only, none expiring soon."""
+    found = deploy.drift(config, hostname, now=now)
+    problems = found.problems + [
+        deploy.expiry_note(token, now or datetime.now().astimezone()) for token in found.expiring
+    ]
+    if problems:
+        return CheckResult(DEPLOY, FAILED, "; ".join(problems))
+    names = ", ".join(token.name or token.id for token in found.allowed) or "service tokens"
+    return CheckResult(DEPLOY, OK, f"{deploy.domain(hostname)} lets in only {names}")
 
 
 def _install_flags(report: CheckReport) -> list[str]:
     if report.team_domain and report.aud:
-        return [f"install.py --cf-access-team={report.team_domain} --cf-access-aud={report.aud}"]
+        deploy_flags = f" {report.deploy_flags}" if report.deploy_flags else ""
+        return [f"install.py --cf-access-team={report.team_domain} --cf-access-aud={report.aud}{deploy_flags}"]
     if report.aud:
         return [f"install.py --cf-access-aud={report.aud} (team domain missing)"]
     if report.team_domain:

@@ -1,11 +1,15 @@
 import json
+import subprocess
 from collections.abc import Callable
 from copy import deepcopy
+from datetime import UTC, datetime, timedelta
+from pathlib import Path
+from typing import Any, override
 
 import pytest
 
-from netrecon.cloudflare import cli
-from netrecon.cloudflare.api import BASE_URL, JSONObject
+from netrecon.cloudflare import apply, cli
+from netrecon.cloudflare.api import BASE_URL, CloudflareError, JSONObject
 from tests.cloudflare.fake_api import TOKEN, FakeAPI
 from tests.cloudflare.test_cli import system
 
@@ -335,3 +339,180 @@ def test_no_fix(capsys: pytest.CaptureFixture[str]) -> None:
     assert api.run("--yes") == 1
     assert not api.writes
     assert capsys.readouterr().err.startswith("netrecon-cf: no fix for:\n")
+
+
+TOKENS = "/accounts/0123456789abcdef0123456789abcdef/access/service_tokens"
+DEPLOY_DOMAIN = "netrecon.example.com/api/v1/deploy"
+
+
+class DeployAPI(WritableAPI):
+    """Also creates, refreshes and rotates service tokens, and records the GitHub secrets apply stores."""
+
+    def __init__(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        super().__init__()
+        self.secrets: dict[str, str] = {}
+        monkeypatch.setattr(apply, "set_github_secret", self.secrets.__setitem__)
+        rule = self.responses[self.config]["config"]["ingress"][0]
+        rule["originRequest"]["access"] = {"required": True, "teamName": "example", "audTag": ["aaaa"]}
+
+    @override
+    def send(self, url: str, token: str, method: str, payload: JSONObject) -> tuple[int, bytes]:
+        path = url.removeprefix(BASE_URL)
+        if path == TOKENS:
+            self.writes.append((method, path))
+            created = {**payload, "id": "tok-1", "client_id": "made-up.access", "client_secret": "secret-1"}
+            self.responses[TOKENS].append({**created, "client_secret": None, "expires_at": "2099-01-01T00:00:00Z"})
+            return 200, json.dumps({"success": True, "result": created}).encode()
+        if path.startswith(TOKENS + "/"):
+            self.writes.append((method, path))
+            token_id, _, action = path.removeprefix(TOKENS + "/").partition("/")
+            stored = next(t for t in self.responses[TOKENS] if t["id"] == token_id)
+            stored["expires_at"] = "2099-01-01T00:00:00Z"
+            result = {**stored, "client_secret": "secret-2"} if action == "rotate" else stored
+            return 200, json.dumps({"success": True, "result": result}).encode()
+        return super().send(url, token, method, payload)
+
+    def deploy_app(self) -> JSONObject:
+        return next(app for app in self.responses[self.apps] if app.get("domain") == DEPLOY_DOMAIN)
+
+
+def test_deploy_create_and_repeat(monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]) -> None:
+    api = DeployAPI(monkeypatch)
+    assert api.run("--deploy", "--dry-run") == 0
+    out = capsys.readouterr().out
+    assert "create service token netrecon deploy netrecon.example.com" in out
+    assert "netrecon.example.com: Access check for the deploy application too" in out
+    assert not api.writes
+    assert api.run("--deploy", "--yes") == 0
+    assert api.writes == [
+        ("POST", TOKENS),
+        ("POST", api.apps),
+        ("POST", api.apps + "/new/policies"),
+        ("PUT", api.config),
+    ]
+    assert api.secrets == {
+        "DEPLOY_HOSTNAME": "netrecon.example.com",
+        "DEPLOY_CLIENT_ID": "made-up.access",
+        "DEPLOY_CLIENT_SECRET": "secret-1",
+    }
+    policy = api.responses[api.apps + "/new/policies"][0]
+    assert policy["decision"] == "non_identity"
+    assert policy["include"] == [{"service_token": {"token_id": "tok-1"}}]
+    rule = api.responses[api.config]["config"]["ingress"][0]
+    assert rule["originRequest"]["access"]["audTag"] == ["aaaa", "new-aud"]
+    out = capsys.readouterr().out
+    assert "secret-1" not in out
+    assert f"OK       Deploy app: {DEPLOY_DOMAIN} lets in only netrecon deploy netrecon.example.com" in out
+    assert "--cf-deploy-aud=new-aud --cf-deploy-client-ids=made-up.access" in out
+    assert "All 6 checks passed" in out
+
+    api.writes.clear()
+    assert api.run("--deploy", "--yes") == 0
+    assert not api.writes
+    assert "nothing to do" in capsys.readouterr().out
+
+
+def test_deploy_refresh_rotate_and_restore_aud(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    api = DeployAPI(monkeypatch)
+    assert api.run("--deploy", "--yes") == 0
+    api.writes.clear()
+    api.secrets.clear()
+
+    # Expiring soon: check fails until apply --deploy refreshes it.
+    soon = datetime.now(UTC) + timedelta(days=3)
+    api.responses[TOKENS][0]["expires_at"] = soon.isoformat()
+    assert api.run("--yes") == 1
+    assert "expires in 2 days" in capsys.readouterr().out
+    assert api.run("--deploy", "--yes") == 0
+    assert api.writes == [("POST", TOKENS + "/tok-1/refresh")]
+    assert api.secrets == {}
+
+    api.writes.clear()
+    assert api.run("--rotate-deploy-token", "--yes") == 0
+    assert api.writes == [("POST", TOKENS + "/tok-1/rotate")]
+    assert api.secrets["DEPLOY_CLIENT_SECRET"] == "secret-2"
+
+    # A tunnel that lost the deploy AUD gets it back with the usual fix.
+    rule = api.responses[api.config]["config"]["ingress"][0]
+    rule["originRequest"]["access"]["audTag"] = ["aaaa"]
+    api.writes.clear()
+    assert api.run("--yes") == 0
+    assert api.writes == [("PUT", api.config)]
+    rule = api.responses[api.config]["config"]["ingress"][0]
+    assert rule["originRequest"]["access"]["audTag"] == ["aaaa", "new-aud"]
+
+
+def test_deploy_refusals(monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]) -> None:
+    api = DeployAPI(monkeypatch)
+    assert api.run("--deploy", "--yes") == 0
+    api.deploy_app()["policies"] = [{"id": "x"}]
+    api.responses[api.apps + "/new/policies"][0]["decision"] = "allow"
+    api.writes.clear()
+    assert api.run("--deploy", "--yes") == 1
+    assert "deploy application: policy decision 'allow', expected 'non_identity'" in capsys.readouterr().err
+    api.responses[api.apps + "/new/policies"][0]["decision"] = "non_identity"
+    api.responses[api.apps + "/new/policies"][0]["include"].append({"service_token": {"token_id": "tok-1"}})
+    assert api.run("--rotate-deploy-token", "--yes") == 1
+    assert "lets in several service tokens; rotate by hand" in capsys.readouterr().err
+    assert not api.writes
+
+
+def test_deploy_secret_store_fails(monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]) -> None:
+    api = DeployAPI(monkeypatch)
+
+    def fail(name: str, value: str) -> None:
+        raise CloudflareError("gh: command not found")
+
+    monkeypatch.setattr(apply, "set_github_secret", fail)
+    assert api.run("--deploy", "--yes") == 1
+    assert api.writes == [("POST", TOKENS)]
+    err = capsys.readouterr().err
+    assert "gh: command not found; fix it, then run apply --deploy --rotate-deploy-token" in err
+
+
+def test_set_github_secret(monkeypatch: pytest.MonkeyPatch) -> None:
+    calls: list[tuple[list[str], str]] = []
+
+    def run(command: list[str], **kwargs: Any) -> subprocess.CompletedProcess[str]:
+        calls.append((command, kwargs["input"]))
+        code = 1 if command[3] == "BAD" else 0
+        return subprocess.CompletedProcess(command, code, "", "HTTP 404" if code else "")
+
+    monkeypatch.setattr(subprocess, "run", run)
+    apply.set_github_secret("DEPLOY_CLIENT_SECRET", "s3cret")
+    assert calls == [(["gh", "secret", "set", "DEPLOY_CLIENT_SECRET", "--env", "deploy"], "s3cret")]
+    with pytest.raises(CloudflareError, match="gh secret set BAD: HTTP 404"):
+        apply.set_github_secret("BAD", "x")
+
+    def missing(command: list[str], **kwargs: Any) -> None:
+        raise FileNotFoundError
+
+    monkeypatch.setattr(subprocess, "run", missing)
+    with pytest.raises(CloudflareError, match="gh: command not found"):
+        apply.set_github_secret("X", "x")
+
+
+def test_deploy_needs_own_hostname(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
+    apps = tmp_path / "apps.yaml"
+    apps.write_text(
+        "netrecon: []\napps:\n"
+        "- {name: Other, hostname: other.example.com, port: 80, origin: '', emails: [a@example.com]}\n"
+    )
+    api = WritableAPI()
+    assert cli.main(["apply", "--apps", str(apps), "--deploy", "--yes"], system(), api, send=api.send) == 1
+    assert "--deploy needs netrecon's own hostname" in capsys.readouterr().err
+
+
+def test_deploy_apply_refuses_ambiguous_or_secretless(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    api = DeployAPI(monkeypatch)
+    api.responses[api.apps].append({"id": "a", "domain": DEPLOY_DOMAIN, "type": "self_hosted"})
+    api.responses[api.apps].append({"id": "b", "domain": DEPLOY_DOMAIN, "type": "self_hosted"})
+    api.responses[api.apps + "/a/policies"] = api.responses[api.apps + "/b/policies"] = []
+    assert api.run("--deploy", "--yes") == 1
+    assert f"multiple Access applications cover {DEPLOY_DOMAIN}; edit by hand" in capsys.readouterr().err
+    with pytest.raises(CloudflareError, match="service token has no client ID or secret"):
+        apply._store_token("netrecon.example.com", {"client_id": "x"})

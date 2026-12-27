@@ -97,6 +97,10 @@ services:
       # Optional Cloudflare Access automatic login (both must be set to enable).
       NETRECON_CF_ACCESS_TEAM_DOMAIN: ${NETRECON_CF_ACCESS_TEAM_DOMAIN:-}
       NETRECON_CF_ACCESS_AUD: ${NETRECON_CF_ACCESS_AUD:-}
+      # Optional deploys from CI through Cloudflare Access: the deploy
+      # endpoint's Access application and the service tokens it trusts.
+      NETRECON_CF_DEPLOY_AUD: ${NETRECON_CF_DEPLOY_AUD:-}
+      NETRECON_CF_DEPLOY_CLIENT_IDS: ${NETRECON_CF_DEPLOY_CLIENT_IDS:-}
       # Optional read-only token for the Health page's Cloudflare drift check.
       NETRECON_CF_API_TOKEN: ${NETRECON_CF_API_TOKEN:-}
       # The host port, which the tunnel's ingress rule should name.

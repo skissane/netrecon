@@ -110,6 +110,10 @@ environments.github-releases-bump = ["RELEASES_BUMP_TOKEN"]
 # dependabot-merge.yml syncs and squash-merges Dependabot's PRs with this; only
 # master can deploy to the dependabot-merge environment.
 environments.dependabot-merge = ["DEPENDABOT_MERGE_TOKEN"]
+# ci.yml's deploy job reaches netrecon through Cloudflare Access with this
+# service token, at this hostname; only master can deploy to the deploy
+# environment.
+environments.deploy = ["DEPLOY_HOSTNAME", "DEPLOY_CLIENT_ID", "DEPLOY_CLIENT_SECRET"]
 
 # The Actions variables the workflows use, names only, which `just
 # variables-workflows-check` checks. SECRETS_EXPORT_KEY is the GitHub SSH key
@@ -371,6 +375,13 @@ allowed-tags = []
 # Only master can deploy to dependabot-merge either, which holds
 # DEPENDABOT_MERGE_TOKEN for dependabot-merge.yml.
 [tool.repoutils.environments.dependabot-merge]
+deployment-branches = "selected"
+allowed-branches = ["master"]
+allowed-tags = []
+
+# Only master can deploy to deploy, which holds the Cloudflare service token
+# for ci.yml's deploy job.
+[tool.repoutils.environments.deploy]
 deployment-branches = "selected"
 allowed-branches = ["master"]
 allowed-tags = []

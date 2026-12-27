@@ -535,6 +535,20 @@ def upgrade_availability(
     return UpgradeAvailability(can_upgrade=has_update, active=False, reason="")
 
 
+def request_problem(upgrade_dir: Path | None, snapshot: UpgradeSnapshot) -> str | None:
+    """Why the host can't be asked to upgrade now, or None if it can."""
+    if snapshot.is_active:
+        return "upgrade already running"
+    if upgrade_dir is None:
+        return "upgrade dir not configured"
+    if snapshot.status_error:
+        return snapshot.status_error
+    if snapshot.preflight is None or not snapshot.preflight.ok:
+        reason = (snapshot.preflight.reason if snapshot.preflight else None) or "preflight failed"
+        return f"preflight failed: {reason}"
+    return None
+
+
 def load_snapshot(upgrade_dir: Path | None, *, now: datetime, include_log: bool = True) -> UpgradeSnapshot:
     """Read host upgrade files, record any completed run, and build an ``UpgradeSnapshot``."""
     host_status, status_error = read_status(upgrade_dir)

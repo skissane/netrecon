@@ -93,6 +93,7 @@ def test_normalize_empty() -> None:
         "access_apps": [],
         "tunnels": [],
         "dns_records": [],
+        "service_tokens": [],
     }
 
 

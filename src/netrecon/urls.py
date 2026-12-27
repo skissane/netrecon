@@ -4,6 +4,7 @@ from django.views.generic import RedirectView
 
 from netrecon.api.main import api
 from netrecon.collector.views import health_page, run_all_sources_now, run_source_now
+from netrecon.core.deploy_views import deploy_status_view, start_deploy_view
 from netrecon.core.health import healthz
 from netrecon.core.htmx import htmx_admin_view
 from netrecon.core.upgrade_views import start_upgrade, upgrade_page, upgrade_status_partial
@@ -64,6 +65,9 @@ urlpatterns = [
         name="settings_fingerbank_key",
     ),
     path("admin/", admin.site.urls),
+    # For CI's service token only, ahead of the API's own URLs (see core/deploy_views.py).
+    path("api/v1/deploy/", start_deploy_view, name="deploy"),
+    path("api/v1/deploy/status/", deploy_status_view, name="deploy_status"),
     path("api/v1/", api.urls),
     # Unauthenticated, for the container health check (see core/health.py).
     path("healthz/", healthz, name="healthz"),
