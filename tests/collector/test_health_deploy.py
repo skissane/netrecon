@@ -8,7 +8,7 @@ from pytest_django.fixtures import Settings
 from netrecon.cloudflare import api
 from netrecon.collector import health
 from netrecon.collector.health import Check, Status
-from tests.cloudflare.deploy_fixture import CLIENT_ID, DEPLOY_AUD, TOKENS, add_deploy_app
+from tests.cloudflare.deploy_fixture import ACCOUNT, CLIENT_ID, DEPLOY_AUD, TOKENS, add_deploy_app
 from tests.cloudflare.fake_api import TOKEN, FakeAPI
 
 NAME = health.CLOUDFLARE_DEPLOY
@@ -52,6 +52,21 @@ def test_deploy_health(fake: FakeAPI, settings: Settings) -> None:
     assert checks()[NAME] == Check(
         NAME, Status.WARNING, "service token netrecon deploy expires in 9 days; run netrecon-cf apply --deploy"
     )
+
+    # Cleanup that disables idle tokens would disable the deploy token between deploys.
+    organization = fake.responses[f"{ACCOUNT}/access/organizations"]
+    organization["service_token_inactivity"] = {"enabled": True, "inactivity_threshold_days": 60, "action": "disable"}
+    assert checks()[NAME].detail == (
+        "service token netrecon deploy expires in 9 days; run netrecon-cf apply --deploy; "
+        "inactivity cleanup disables service tokens unused for 60 days"
+    )
+    fake.responses[TOKENS][0]["expires_at"] = (timezone.now() + timedelta(days=200)).isoformat()
+    assert checks()[NAME] == Check(
+        NAME, Status.WARNING, "inactivity cleanup disables service tokens unused for 60 days"
+    )
+    # Cleanup that deletes idle tokens spares those a policy names.
+    organization["service_token_inactivity"]["action"] = "delete"
+    assert checks()[NAME].status == Status.OK
 
     settings.NETRECON_CF_DEPLOY_CLIENT_IDS = frozenset({"other.access"})
     found_check = checks()[NAME]

@@ -21,6 +21,8 @@ NON_IDENTITY = "non_identity"
 EXPIRY_WARNING = timedelta(days=30)
 # What Cloudflare defaults to, in its own format.
 TOKEN_DURATION = "8760h"
+# Cloudflare's notification for Access service tokens about to expire (a week ahead).
+EXPIRY_ALERT_TYPE = "expiring_service_token_alert"
 
 DEPLOY_APP = "Deploy app"
 DEPLOY_POLICY = "Deploy policy"
@@ -184,6 +186,23 @@ def _token_problems(
         elif token.expires_at is not None and token.expires_at - now <= EXPIRY_WARNING:
             expiring.append(token)
     return problems, expiring
+
+
+def cleanup_note(config: Mapping[str, Any]) -> str | None:
+    """A note if the account's inactivity cleanup disables service tokens, as it would the deploy token.
+
+    Cleanup that deletes tokens spares those a policy names, as the deploy policy names its token.
+    """
+    organization = config.get("organization")
+    cleanup = organization.get("service_token_inactivity") if isinstance(organization, Mapping) else None
+    if not isinstance(cleanup, Mapping) or cleanup.get("enabled") is not True or cleanup.get("action") != "disable":
+        return None
+    return f"inactivity cleanup disables service tokens unused for {cleanup.get('inactivity_threshold_days')} days"
+
+
+def has_expiry_alert(policies: Sequence[Mapping[str, Any]]) -> bool:
+    """Whether a notification policy alerts on service tokens about to expire."""
+    return any(p.get("alert_type") == EXPIRY_ALERT_TYPE and p.get("enabled") is not False for p in policies)
 
 
 def expiry_note(token: Token, now: datetime) -> str:

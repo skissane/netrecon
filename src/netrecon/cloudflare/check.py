@@ -528,11 +528,13 @@ def check_config(
 
 
 def check_deploy(config: Mapping[str, Any], hostname: str, now: datetime | None = None) -> CheckResult:
-    """The deploy application: Service Auth for service tokens only, none expiring soon."""
+    """The deploy application: Service Auth for service tokens only, none expiring soon or cleaned up when idle."""
     found = deploy.drift(config, hostname, now=now)
     problems = found.problems + [
         deploy.expiry_note(token, now or datetime.now().astimezone()) for token in found.expiring
     ]
+    if note := deploy.cleanup_note(config):
+        problems.append(note)
     if problems:
         return CheckResult(DEPLOY, FAILED, "; ".join(problems))
     names = ", ".join(token.name or token.id for token in found.allowed) or "service tokens"

@@ -8,11 +8,14 @@ With ``--deploy``, it also sets up the deploy application CI deploys netrecon
 through (#283): a service token, an application for netrecon's deploy path that
 lets in only that token, and the tunnel's Access check for its AUD. It stores the
 token in GitHub's ``deploy`` environment with ``gh secret set``, as Cloudflare
-shows the secret only once, and refreshes a token that expires soon.
+shows the secret only once, and refreshes a token that expires soon. If the
+account has no notification for expiring service tokens, it adds one that emails
+netrecon's users.
 """
 
 import argparse
 import subprocess
+import sys
 from collections.abc import Collection, Mapping, Sequence
 from copy import deepcopy
 from dataclasses import dataclass, field
@@ -30,6 +33,7 @@ APP_ID = "{app_id}"
 REPO_ROOT = Path(__file__).resolve().parents[3]
 GITHUB_ENVIRONMENT = "deploy"
 DEPLOY_NAME = "netrecon deploy"
+ALERT_NAME = "Expiring Access service tokens"
 
 
 @dataclass
@@ -61,27 +65,34 @@ class TunnelChange:
 
 @dataclass
 class DeployChange:
-    """The deploy application's changes: create it all, or refresh or rotate its tokens."""
+    """The deploy application's changes: create it all, or refresh or rotate its tokens, and the expiry alert."""
 
     hostname: str
     create: bool = False
     refresh: list[deploy.Token] = field(default_factory=list)
     rotate: deploy.Token | None = None
+    # Who Cloudflare's expiring service token alert emails, if it needs creating.
+    alert_emails: list[str] = field(default_factory=list)
 
     def descriptions(self) -> list[str]:
         secrets = (
             f"set GitHub secrets DEPLOY_HOSTNAME, DEPLOY_CLIENT_ID and DEPLOY_CLIENT_SECRET in {GITHUB_ENVIRONMENT}"
         )
         if self.create:
-            return [
+            lines = [
                 f"create service token {DEPLOY_NAME} {self.hostname}",
                 f"create Access application {deploy.domain(self.hostname)}",
                 f'create Access policy "{DEPLOY_NAME}": service auth for that token only',
                 secrets,
             ]
-        lines = [f"refresh service token {_token_name(t)} (expires {t.expires_at:%Y-%m-%d})" for t in self.refresh]
+        else:
+            lines = [
+                f"refresh service token {_token_name(t)} (expires {t.expires_at:%Y-%m-%d})" for t in self.refresh
+            ]
         if self.rotate is not None:
             lines += [f"rotate service token {_token_name(self.rotate)}'s secret", secrets]
+        if self.alert_emails:
+            lines.append(f'create notification "{ALERT_NAME}": email {", ".join(self.alert_emails)}')
         return lines
 
 
@@ -376,6 +387,14 @@ def _execute_deploy(client: Client, change: DeployChange, base: str, created: di
         client.write("POST", f"{tokens}/{expiring.id}/refresh", {})
     if change.rotate is not None:
         _store_token(change.hostname, client.write("POST", f"{tokens}/{change.rotate.id}/rotate", {}))
+    if change.alert_emails:
+        alert = {
+            "name": ALERT_NAME,
+            "alert_type": deploy.EXPIRY_ALERT_TYPE,
+            "enabled": True,
+            "mechanisms": {"email": [{"id": email} for email in change.alert_emails]},
+        }
+        client.write("POST", f"{base}/alerting/v3/policies", alert)
 
 
 def _plan_deploy(plan: Plan, raw: JSONObject, target: App, base: str, *, rotate: bool) -> None:
@@ -384,8 +403,10 @@ def _plan_deploy(plan: Plan, raw: JSONObject, target: App, base: str, *, rotate:
     apps = deploy.find_apps(raw, host)
     if len(apps) > 1:
         raise CloudflareError(f"multiple Access applications cover {deploy.domain(host)}; edit by hand")
+    policies = raw.get("alert_policies")
+    alert_emails = [] if policies is None or deploy.has_expiry_alert(policies) else list(target.emails)
     if not apps:
-        plan.deploy = DeployChange(host, create=True)
+        plan.deploy = DeployChange(host, create=True, alert_emails=alert_emails)
         _, tunnel, rule = check.check_tunnel_ingress(raw, host, target.port, target.origin)
         access = (rule.get("originRequest") or {}).get("access") if isinstance(rule, Mapping) else None
         if isinstance(tunnel, dict) and isinstance(access, dict) and isinstance(access.get("audTag"), list):
@@ -397,7 +418,7 @@ def _plan_deploy(plan: Plan, raw: JSONObject, target: App, base: str, *, rotate:
     found = deploy.drift(raw, host, now=now)
     if found.problems:
         raise CloudflareError(f"deploy application: {'; '.join(found.problems)}; edit by hand")
-    change = DeployChange(host, refresh=found.expiring)
+    change = DeployChange(host, refresh=found.expiring, alert_emails=alert_emails)
     if rotate:
         if len(found.allowed) != 1:
             raise CloudflareError("deploy application lets in several service tokens; rotate by hand")
@@ -476,6 +497,16 @@ def _confirmed() -> bool:
     return answer.strip().lower() in ("y", "yes")
 
 
+def _add_alert_policies(client: Client, raw: JSONObject) -> None:
+    """Adds the account's notification policies to ``raw``, if the API token can read them."""
+    try:
+        policies = client.get(f"/accounts/{raw['account']['id']}/alerting/v3/policies")
+    except CloudflareError as e:
+        print(f"netrecon-cf: {e}; expiry notification not checked", file=sys.stderr)
+        return
+    raw["alert_policies"] = [policy for policy in policies or [] if isinstance(policy, dict)]
+
+
 def run(client: Client, args: argparse.Namespace, targets: Sequence[App]) -> int:
     """Plans and, once confirmed, applies the changes ``targets`` need: netrecon, then other apps."""
     raw = dump.fetch(client, args.account)
@@ -483,6 +514,8 @@ def run(client: Client, args: argparse.Namespace, targets: Sequence[App]) -> int
     wants_deploy = args.deploy or args.rotate_deploy_token
     if wants_deploy and not own:
         raise CloudflareError("--deploy needs netrecon's own hostname")
+    if wants_deploy:
+        _add_alert_policies(client, raw)
     plan = make_plan(
         raw, targets, args.tunnel, deploy_to=own[0] if wants_deploy else None, rotate=args.rotate_deploy_token
     )

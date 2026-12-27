@@ -139,6 +139,38 @@ def test_check_config_checks_the_deploy_app_and_audtag() -> None:
         check.DEPLOY, check.OK, f"{HOST}/api/v1/deploy lets in only netrecon deploy"
     )
 
+    raw["organization"]["service_token_inactivity"] = {
+        "enabled": True,
+        "inactivity_threshold_days": 90,
+        "action": "disable",
+    }
+    report = check.check_config(dump.normalize(raw), hostname=HOST, emails=["owner@example.com"])
+    assert {r.name: r for r in report.results}[check.DEPLOY] == check.CheckResult(
+        check.DEPLOY, check.FAILED, "inactivity cleanup disables service tokens unused for 90 days"
+    )
+
+
+@pytest.mark.parametrize(
+    ("cleanup", "noted"),
+    [
+        ({"enabled": True, "inactivity_threshold_days": 30, "action": "disable"}, True),
+        ({"enabled": True, "inactivity_threshold_days": 30, "action": "delete"}, False),
+        ({"enabled": False, "inactivity_threshold_days": 30, "action": "disable"}, False),
+        (None, False),
+    ],
+)
+def test_cleanup_note(cleanup: dict[str, object] | None, noted: bool) -> None:
+    organization = {} if cleanup is None else {"service_token_inactivity": cleanup}
+    assert (deploy.cleanup_note({"organization": organization}) is not None) == noted
+    assert deploy.cleanup_note({}) is None
+
+
+def test_has_expiry_alert() -> None:
+    assert not deploy.has_expiry_alert([])
+    assert not deploy.has_expiry_alert([{"alert_type": "other", "enabled": True}])
+    assert not deploy.has_expiry_alert([{"alert_type": deploy.EXPIRY_ALERT_TYPE, "enabled": False}])
+    assert deploy.has_expiry_alert([{"alert_type": deploy.EXPIRY_ALERT_TYPE, "enabled": True}])
+
 
 def test_tokens_without_expiry() -> None:
     found = deploy.tokens({"service_tokens": [{"id": "t", "expires_at": None}, {"name": "no id"}]})

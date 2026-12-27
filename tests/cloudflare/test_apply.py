@@ -342,6 +342,7 @@ def test_no_fix(capsys: pytest.CaptureFixture[str]) -> None:
 
 
 TOKENS = "/accounts/0123456789abcdef0123456789abcdef/access/service_tokens"
+ALERTS = "/accounts/0123456789abcdef0123456789abcdef/alerting/v3/policies"
 DEPLOY_DOMAIN = "netrecon.example.com/api/v1/deploy"
 
 
@@ -354,6 +355,7 @@ class DeployAPI(WritableAPI):
         monkeypatch.setattr(apply, "set_github_secret", self.secrets.__setitem__)
         rule = self.responses[self.config]["config"]["ingress"][0]
         rule["originRequest"]["access"] = {"required": True, "teamName": "example", "audTag": ["aaaa"]}
+        self.responses[ALERTS] = []
 
     @override
     def send(self, url: str, token: str, method: str, payload: JSONObject) -> tuple[int, bytes]:
@@ -370,6 +372,10 @@ class DeployAPI(WritableAPI):
             stored["expires_at"] = "2099-01-01T00:00:00Z"
             result = {**stored, "client_secret": "secret-2"} if action == "rotate" else stored
             return 200, json.dumps({"success": True, "result": result}).encode()
+        if path == ALERTS:
+            self.writes.append((method, path))
+            self.responses[ALERTS].append({**payload, "id": "alert-1"})
+            return 200, json.dumps({"success": True, "result": {"id": "alert-1"}}).encode()
         return super().send(url, token, method, payload)
 
     def deploy_app(self) -> JSONObject:
@@ -382,13 +388,24 @@ def test_deploy_create_and_repeat(monkeypatch: pytest.MonkeyPatch, capsys: pytes
     out = capsys.readouterr().out
     assert "create service token netrecon deploy netrecon.example.com" in out
     assert "netrecon.example.com: Access check for the deploy application too" in out
+    assert 'create notification "Expiring Access service tokens": email owner@example.com' in out
     assert not api.writes
     assert api.run("--deploy", "--yes") == 0
     assert api.writes == [
         ("POST", TOKENS),
         ("POST", api.apps),
         ("POST", api.apps + "/new/policies"),
+        ("POST", ALERTS),
         ("PUT", api.config),
+    ]
+    assert api.responses[ALERTS] == [
+        {
+            "id": "alert-1",
+            "name": "Expiring Access service tokens",
+            "alert_type": "expiring_service_token_alert",
+            "enabled": True,
+            "mechanisms": {"email": [{"id": "owner@example.com"}]},
+        }
     ]
     assert api.secrets == {
         "DEPLOY_HOSTNAME": "netrecon.example.com",
@@ -521,5 +538,23 @@ def test_deploy_apply_refuses_ambiguous_or_secretless(
 def test_deploy_create_without_tunnel_access_check(monkeypatch: pytest.MonkeyPatch) -> None:
     api = DeployAPI(monkeypatch)
     api.responses[api.config]["config"]["ingress"][0]["originRequest"] = {}
+    api.responses[ALERTS] = [{"alert_type": "expiring_service_token_alert", "enabled": True}]
     assert api.run("--deploy", "--yes") == 0
     assert api.writes == [("POST", TOKENS), ("POST", api.apps), ("POST", api.apps + "/new/policies")]
+
+
+def test_deploy_alert_for_existing_app(monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]) -> None:
+    api = DeployAPI(monkeypatch)
+    assert api.run("--deploy", "--yes") == 0
+    # A disabled alert doesn't count.
+    api.responses[ALERTS][0]["enabled"] = False
+    api.writes.clear()
+    assert api.run("--deploy", "--yes") == 0
+    assert api.writes == [("POST", ALERTS)]
+
+    # A token that can't read notifications leaves them be.
+    del api.responses[ALERTS]
+    api.writes.clear()
+    assert api.run("--deploy", "--yes") == 0
+    assert not api.writes
+    assert "expiry notification not checked" in capsys.readouterr().err

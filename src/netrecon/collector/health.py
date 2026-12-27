@@ -254,10 +254,17 @@ def _cloudflare_routes() -> api.JSONObject | None:
         return None
 
 
-def _service_tokens(account_id: str) -> list[api.JSONObject] | None:
-    """The account's service tokens, or None if they can't be fetched (the token may not be allowed to)."""
+def _service_tokens(account_id: str) -> api.JSONObject | None:
+    """The account's service tokens and Access organization, or None if they can't be fetched.
+
+    The API token may not be allowed to.
+    """
+    client = _cloudflare_client()
     try:
-        return dump.fetch_service_tokens(_cloudflare_client(), account_id)
+        return {
+            "service_tokens": dump.fetch_service_tokens(client, account_id),
+            "organization": client.get(f"/accounts/{account_id}/access/organizations"),
+        }
     except api.CloudflareError, OSError:
         return None
 
@@ -287,10 +294,10 @@ def check_cloudflare(fetch_routes: Callable[[], api.JSONObject | None]) -> Check
 
 def check_cloudflare_deploy(
     fetch_routes: Callable[[], api.JSONObject | None],
-    fetch_tokens: Callable[[str], list[api.JSONObject] | None],
+    fetch_tokens: Callable[[str], api.JSONObject | None],
     now: datetime | None = None,
 ) -> Check:
-    """Whether the deploy application lets in only the trusted service tokens, and none expires soon."""
+    """Whether the deploy application lets in only trusted service tokens, none expiring soon or disabled when idle."""
     routes = fetch_routes()
     if routes is None:
         return Check(CLOUDFLARE_DEPLOY, Status.OK, CLOUDFLARE_UNVERIFIED)
@@ -300,16 +307,21 @@ def check_cloudflare_deploy(
         return Check(CLOUDFLARE_DEPLOY, Status.FAILED, "expected one deploy application with the deploy AUD")
     host = hosts[0]
     tokens = fetch_tokens(str(routes["account"]["id"]))
-    config = routes if tokens is None else {**routes, "service_tokens": tokens}
+    config = routes if tokens is None else {**routes, **tokens}
     current = now or timezone.now()
     found = cf_deploy.drift(config, host, aud=aud, client_ids=settings.NETRECON_CF_DEPLOY_CLIENT_IDS, now=current)
     if found.problems:
         return Check(CLOUDFLARE_DEPLOY, Status.FAILED, f"{host}: {'; '.join(found.problems)}")
     if tokens is None:
         return Check(CLOUDFLARE_DEPLOY, Status.WARNING, f"{host}: can't list service tokens")
+    warnings = []
     if found.expiring:
         notes = "; ".join(cf_deploy.expiry_note(token, current) for token in found.expiring)
-        return Check(CLOUDFLARE_DEPLOY, Status.WARNING, f"{notes}; run netrecon-cf apply --deploy")
+        warnings.append(f"{notes}; run netrecon-cf apply --deploy")
+    if cleanup := cf_deploy.cleanup_note(config):
+        warnings.append(cleanup)
+    if warnings:
+        return Check(CLOUDFLARE_DEPLOY, Status.WARNING, "; ".join(warnings))
     return Check(CLOUDFLARE_DEPLOY, Status.OK, f"{cf_deploy.domain(host)}: service auth for trusted tokens only")
 
 

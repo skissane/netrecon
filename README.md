@@ -98,6 +98,8 @@ The job does nothing until `DEPLOY_HOSTNAME` is set.
 The token lasts a year.
 With `--cf-api-token` set, the Health page warns 30 days before it expires; `apply --deploy` then refreshes it.
 `apply --rotate-deploy-token` gives it a new secret and stores that too.
+If the account has no notification for expiring service tokens, `apply --deploy` adds one that emails netrecon's users a week before.
+The Health page and `check` also warn if the account's inactivity cleanup disables idle service tokens, as it would disable the deploy token between infrequent deploys.
 
 ## Rolling back an upgrade
 
