@@ -84,6 +84,10 @@ class Client:
         self._fetch = fetch
         self._base_url = base_url
 
+    def with_token(self, token: str) -> Client:
+        """The same client with another token."""
+        return Client(token, self._fetch, self._base_url, send=self._send)
+
     def _request(self, path: str, params: Mapping[str, str | int]) -> JSONObject:
         query = urllib.parse.urlencode(params)
         url = f"{self._base_url}{path}" + (f"?{query}" if query else "")

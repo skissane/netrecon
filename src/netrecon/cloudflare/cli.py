@@ -8,7 +8,7 @@ import tempfile
 from collections.abc import Sequence
 from pathlib import Path
 
-from netrecon.cloudflare import apply, check, credentials, dump, published
+from netrecon.cloudflare import apply, check, credentials, dump, health_token, published
 from netrecon.cloudflare.api import Client, CloudflareError, Fetch, Send, urllib_fetch, urllib_send
 
 PROG = "netrecon-cf"
@@ -62,6 +62,16 @@ def parse_args(argv: Sequence[str] | None) -> argparse.Namespace:
         "--rotate-deploy-token",
         action="store_true",
         help="give the deploy service token a new secret and store it (implies --deploy)",
+    )
+    action.add_argument(
+        "--health-token",
+        action="store_true",
+        help="also create the read-only API token for Health, unless the host's works, and pass it to --ssh HOST",
+    )
+    action.add_argument(
+        "--rotate-health-token",
+        action="store_true",
+        help="replace the health token even if it works, deleting the old one (implies --health-token)",
     )
     args = parser.parse_args(argv)
     if args.command in ("check", "apply"):
@@ -154,7 +164,9 @@ def _run(args: argparse.Namespace, system: credentials.System, fetch: Fetch, sen
         run_dump(args, system, fetch)
         return 0
     targets = _targets(args)
-    client = Client(credentials.find_token(system), fetch, send=send)
+    creates_token = args.command == "apply" and (args.health_token or args.rotate_health_token)
+    scopes = [health_token.CREATE_SCOPE] if creates_token else []
+    client = Client(credentials.find_token(system, scopes=scopes), fetch, send=send)
     if args.command == "check":
         return check.print_reports(dump.fetch(client, args.account), targets)
     return apply.run(client, args, targets)
