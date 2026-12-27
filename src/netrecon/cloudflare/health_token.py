@@ -10,7 +10,7 @@ import re
 import shlex
 import subprocess
 import sys
-from collections.abc import Mapping, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
 from typing import Any
 
@@ -22,6 +22,8 @@ from netrecon.cloudflare.published import App
 CREATE_SCOPE = "account_api_tokens:create"
 NAME = "netrecon health"
 ENV_VAR = "NETRECON_CF_API_TOKEN"
+# netrecon's host answers in seconds; this stops an SSH connection that hangs.
+READ_TIMEOUT = 60
 READ_COMMAND = ("docker", "exec", "netrecon-web-1", "sh", "-c", f'printf %s "${ENV_VAR}"')
 ACCOUNT_SCOPE = "com.cloudflare.api.account"
 ZONE_SCOPE = "com.cloudflare.api.account.zone"
@@ -97,12 +99,15 @@ def _read_command(host: str | None) -> list[str]:
     return list(READ_COMMAND) if host is None else ["ssh", "--", host, shlex.join(READ_COMMAND)]
 
 
-def read_host_token(host: str | None) -> str | None:
+def read_host_token(host: str | None, log: Callable[[str], None]) -> str | None:
     """The web container's token on ``host``, or this machine: empty if unset, None if it can't be read."""
     command = _read_command(host)
+    log(shlex.join(command))
     try:
-        result = subprocess.run(command, stdin=subprocess.DEVNULL, capture_output=True, text=True, check=False)
-    except FileNotFoundError:
+        result = subprocess.run(
+            command, stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=READ_TIMEOUT, check=False
+        )
+    except FileNotFoundError, subprocess.TimeoutExpired:
         result = None
     if result is None or result.returncode:
         print(f"netrecon-cf: {host or 'netrecon'}: current API token unknown", file=sys.stderr)
@@ -124,13 +129,15 @@ def verify(client: Client, account_id: str, token: str) -> Current | None:
 
 
 def current(client: Client, account_id: str, host: str | None) -> Current | None:
-    token = read_host_token(host)
+    token = read_host_token(host, client.note)
     return verify(client, account_id, token) if token else None
 
 
-def _groups(available: Sequence[Mapping[str, Any]], names: Sequence[str], scope: str) -> list[str]:
+def _groups(available: Sequence[object], names: Sequence[str], scope: str) -> list[str]:
     ids: dict[str, str] = {}
     for group in available:
+        if not isinstance(group, Mapping):
+            continue
         if group.get("name") in names and scope in (group.get("scopes") or []) and isinstance(group.get("id"), str):
             ids.setdefault(group["name"], group["id"])
     missing = [name for name in names if name not in ids]
@@ -159,7 +166,10 @@ def plan(
         print(f"API token {found.id}: active")
         return None
     account_id = str(raw["account"]["id"])
-    available = client.get_all(f"/accounts/{account_id}/tokens/permission_groups")
+    # A bare list: the endpoint doesn't page.
+    available = client.get(f"/accounts/{account_id}/tokens/permission_groups")
+    if not isinstance(available, list):
+        raise CloudflareError("permission groups: expected a list")
     return HealthTokenChange(
         hostname=own.hostname,
         account_id=account_id,

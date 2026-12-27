@@ -1,6 +1,6 @@
 import json
 import subprocess
-from collections.abc import Sequence
+from collections.abc import Callable, Sequence
 from pathlib import Path
 from typing import Any, override
 
@@ -47,7 +47,7 @@ class TokenAPI(WritableAPI):
         # --ssh would ask the host for its apps.
         monkeypatch.setattr(cli, "_targets", lambda args: [OWN])
 
-    def read_host_token(self, host: str | None) -> str | None:
+    def read_host_token(self, host: str | None, log: Callable[[str], None]) -> str | None:
         self.reads.append(host)
         return self.host_token
 
@@ -186,7 +186,7 @@ def test_host_fails(monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixtu
 def test_with_deploy_one_upgrade(monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]) -> None:
     api = DeployAPI(monkeypatch)
     api.responses[f"{TOKENS}/permission_groups"] = GROUPS
-    monkeypatch.setattr(health_token, "read_host_token", lambda host: "")
+    monkeypatch.setattr(health_token, "read_host_token", lambda host, log: "")
     monkeypatch.setattr(cli, "_targets", lambda args: [OWN])
     monkeypatch.setattr(health_token, "create", lambda client, change: setattr(change, "value", NEW_VALUE))
     calls: list[list[str]] = []
@@ -253,20 +253,20 @@ def test_read_host_token(monkeypatch: pytest.MonkeyPatch, capsys: pytest.Capture
         return subprocess.CompletedProcess(command, 1 if command[2] == "bad" else 0, "secret\n", "")
 
     monkeypatch.setattr(subprocess, "run", run)
-    assert health_token.read_host_token("nethost") == "secret"
-    assert health_token.read_host_token(None) == "secret"
+    assert health_token.read_host_token("nethost", print) == "secret"
+    assert health_token.read_host_token(None, lambda line: None) == "secret"
     assert calls == [
         ["ssh", "--", "nethost", "docker exec netrecon-web-1 sh -c 'printf %s \"$NETRECON_CF_API_TOKEN\"'"],
         ["docker", "exec", "netrecon-web-1", "sh", "-c", 'printf %s "$NETRECON_CF_API_TOKEN"'],
     ]
-    assert health_token.read_host_token("bad") is None
+    assert health_token.read_host_token("bad", lambda line: None) is None
     assert capsys.readouterr().err == "netrecon-cf: bad: current API token unknown\n"
 
     def missing(command: list[str], **kwargs: Any) -> None:
         raise FileNotFoundError
 
     monkeypatch.setattr(subprocess, "run", missing)
-    assert health_token.read_host_token(None) is None
+    assert health_token.read_host_token(None, lambda line: None) is None
     assert capsys.readouterr().err == "netrecon-cf: netrecon: current API token unknown\n"
 
 
@@ -275,3 +275,50 @@ def test_verify_ignores_odd_results() -> None:
         return 200, json.dumps({"success": True, "result": {"status": "active"}}).encode()
 
     assert health_token.verify(Client(TOKEN, fetch), "acct", "secret") is None
+
+
+def test_verbose_logs_steps_and_requests(monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]) -> None:
+    api = TokenAPI(monkeypatch, host_token="old-secret")
+    api.verified["old-secret"] = ("old-tok", "active", True)
+    assert api.run("--health-token", "--yes", "--verbose") == 0
+    err = capsys.readouterr().err
+    assert "netrecon-cf: finding the API token\n" in err
+    assert f"netrecon-cf: GET {ACCOUNT}/tokens/verify\n" in err
+    assert f"netrecon-cf: GET {ACCOUNT}/tokens/verify: 200 (" in err
+    assert api.run("--health-token", "--yes") == 0
+    assert capsys.readouterr().err == ""
+
+
+def test_verbose_dump(capsys: pytest.CaptureFixture[str]) -> None:
+    assert cli.main(["dump", "-o", "-", "-v"], system(), WritableAPI()) == 0
+    assert "netrecon-cf: GET /accounts?page=1&per_page=50: 200 (" in capsys.readouterr().err
+
+
+def test_verbose_export(monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]) -> None:
+    monkeypatch.setattr(cli, "_run_export", lambda host: b"")
+    assert cli.main(["check", "--ssh", "nethost", "-v"], system(), WritableAPI()) == 1
+    assert capsys.readouterr().err.startswith("netrecon-cf: nethost: export_published_apps\n")
+
+
+def test_commands_time_out(monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]) -> None:
+    timeouts: list[float] = []
+
+    def hang(command: list[str], **kwargs: Any) -> None:
+        timeouts.append(kwargs["timeout"])
+        raise subprocess.TimeoutExpired(command, kwargs["timeout"])
+
+    monkeypatch.setattr(subprocess, "run", hang)
+    assert health_token.read_host_token("nethost", lambda line: None) is None
+    assert capsys.readouterr().err == "netrecon-cf: nethost: current API token unknown\n"
+    with pytest.raises(published.AppError, match="^nethost: export timed out after 60s$"):
+        cli._run_export("nethost")
+    assert timeouts == [60, 60]
+
+
+def test_permission_groups_not_a_list(monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]) -> None:
+    api = TokenAPI(monkeypatch)
+    api.responses[f"{TOKENS}/permission_groups"] = {"groups": GROUPS}
+    assert api.run("--health-token", "--yes") == 1
+    assert "permission groups: expected a list" in capsys.readouterr().err
+    api.responses[f"{TOKENS}/permission_groups"] = ["junk", *GROUPS]
+    assert api.run("--health-token", "--yes") == 0
