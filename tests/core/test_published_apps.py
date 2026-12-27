@@ -36,6 +36,10 @@ def make_app(name: str = "Wiki", *, enabled: bool = True) -> PublishedApp:
     )
 
 
+def test_admin_says_how_to_publish(admin_client: Client) -> None:
+    assert "<code>uv run netrecon-cf apply --ssh HOST</code>" in admin_client.get(ADD).content.decode()
+
+
 def test_admin_normalizes(admin_client: Client) -> None:
     assert admin_client.post(ADD, FORM).status_code == 302
     app = PublishedApp.objects.get()

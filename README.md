@@ -247,7 +247,8 @@ Policy rules other than email and everyone rules fail the check, since it can't 
 `uv run netrecon-cf apply --ssh HOST` prints the changes that would make the check pass and asks before making them.
 `--dry-run` only prints them and `--yes` skips the prompt.
 The token needs edit permissions for what it changes.
-Use `--tunnel` to pick the remotely managed tunnel for a new route, and `--origin`, with `--hostname`, for netrecon's HTTP host (default: the existing rule's host, else `localhost`).
+A new route goes in the only remotely managed tunnel, or the one serving netrecon if there are several.
+Use `--tunnel` to pick another, and `--origin`, with `--hostname`, for netrecon's HTTP host (default: the existing rule's host, else `localhost`).
 A replaced allow policy gets exactly the given emails and loses its require and exclude rules, but deny policies are kept.
 It never deletes anything, stops when the application, policy, tunnel or DNS record to change is ambiguous, and checks again afterwards.
 A failed write can leave earlier ones in place.

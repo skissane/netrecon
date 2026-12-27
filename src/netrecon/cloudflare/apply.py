@@ -6,7 +6,7 @@ are written all at once.
 """
 
 import argparse
-from collections.abc import Mapping, Sequence
+from collections.abc import Collection, Mapping, Sequence
 from copy import deepcopy
 from dataclasses import dataclass, field
 from typing import Any
@@ -134,19 +134,27 @@ def _access(raw: JSONObject, base: str, target: App) -> list[Change]:
     return changes
 
 
-def _tunnel(raw: JSONObject, target: App, wanted: str | None) -> JSONObject:
-    """The tunnel serving the app, or else the only one or the ``wanted`` one."""
+def _serves(tunnel: Mapping[str, Any], hosts: Collection[str]) -> bool:
+    rules = check.ingress_rules(tunnel)
+    return any(check.deciding_rule(rules, host)[0] for host in hosts)
+
+
+def _tunnel(raw: JSONObject, target: App, wanted: str | None, own_hosts: Collection[str]) -> JSONObject:
+    """The tunnel serving the app, or else the ``wanted`` one, the only one or the one serving netrecon."""
     host = target.hostname
     result, matched, _ = check.check_tunnel_ingress(raw, host, target.port, target.origin)
     remote: list[JSONObject] = [t for t in raw["tunnels"] if t.get("configuration") is not None]
-    if matched is None and any(check.deciding_rule(check.ingress_rules(t), host)[0] for t in remote):
+    if matched is None and any(_serves(t, [host]) for t in remote):
         raise CloudflareError(result.detail)
     named = [t for t in remote if wanted is None or wanted in (t["id"], t.get("name"))]
     options = named if matched is None else [t for t in remote if t is matched]
     if not named or not options:
         raise CloudflareError("no matching remotely managed tunnel")
     if len(options) > 1:
-        raise CloudflareError("several remotely managed tunnels; use --tunnel")
+        options = [t for t in options if _serves(t, own_hosts)] or options
+    if len(options) > 1:
+        labels = ", ".join(sorted(check.label(t) for t in options))
+        raise CloudflareError(f"several remotely managed tunnels; use --tunnel: {labels}")
     return options[0]
 
 
@@ -261,14 +269,16 @@ def _execute(client: Client, plan: Plan) -> None:
         client.write(change.method, change.path, change.payload)
 
 
-def _plan_target(plan: Plan, raw: JSONObject, target: App, wanted_tunnel: str | None) -> None:
+def _plan_target(
+    plan: Plan, raw: JSONObject, target: App, wanted_tunnel: str | None, own_hosts: Collection[str]
+) -> None:
     report = check.check_target(raw, target)
     if report.ok:
         return
     base = f"/accounts/{raw['account']['id']}"
     before = len(plan.descriptions())
     plan.access += _access(raw, base, target)
-    tunnel = _tunnel(raw, target, wanted_tunnel)
+    tunnel = _tunnel(raw, target, wanted_tunnel, own_hosts)
     _ingress(plan, tunnel, base, target, raw, report)
     plan.dns += _dns(raw, target.hostname, tunnel)
     if len(plan.descriptions()) == before:
@@ -279,9 +289,10 @@ def make_plan(raw: JSONObject, targets: Sequence[App], wanted_tunnel: str | None
     """The changes for every app that fails its check; any that can't be planned stops them all."""
     plan = Plan()
     working = deepcopy(raw)
+    own_hosts = [target.hostname for target in targets if not target.name]
     for target in targets:
         try:
-            _plan_target(plan, working, target, wanted_tunnel)
+            _plan_target(plan, working, target, wanted_tunnel, own_hosts)
         except CloudflareError as e:
             if len(targets) == 1:
                 raise

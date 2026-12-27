@@ -265,7 +265,10 @@ def test_tunnel_choice(capsys: pytest.CaptureFixture[str]) -> None:
     tunnels.append({"id": "t2", "name": "spare", "remote_config": True})
     api.responses[api.config.replace(tunnels[0]["id"], "t2")] = {"config": None}
     assert api.run("--yes") == 1
-    assert capsys.readouterr().err == "netrecon-cf: several remotely managed tunnels; use --tunnel\n"
+    assert capsys.readouterr().err == (
+        "netrecon-cf: several remotely managed tunnels; use --tunnel:"
+        " home (11111111-2222-3333-4444-555555555555), spare (t2)\n"
+    )
     assert api.run("--dry-run", "--tunnel", "spare") == 0
     assert "  update tunnel spare (t2): netrecon.example.com -> http://localhost:8000\n" in capsys.readouterr().out
 
