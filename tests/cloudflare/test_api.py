@@ -6,6 +6,7 @@ from typing import Any, override
 
 import pytest
 
+from netrecon.cloudflare import api
 from netrecon.cloudflare.api import PER_PAGE, Client, CloudflareError, JSONObject, urllib_fetch
 
 
@@ -171,3 +172,20 @@ def test_write_requires_object() -> None:
     client = Client("t", send=send)
     with pytest.raises(CloudflareError, match="^POST /x: expected an object$"):
         client.write("POST", "/x", {})
+
+
+def test_budgeted_fetch_shares_its_budget(monkeypatch: pytest.MonkeyPatch) -> None:
+    times = iter([0.0, 2.0, 11.0])
+    timeouts: list[float] = []
+
+    def fetch(url: str, token: str, *, timeout: float) -> tuple[int, bytes]:
+        timeouts.append(timeout)
+        return 200, b"{}"
+
+    monkeypatch.setattr(api, "monotonic", lambda: next(times))
+    monkeypatch.setattr(api, "urllib_fetch", fetch)
+    budgeted = api.budgeted_fetch(10)
+    assert budgeted(f"{api.BASE_URL}/accounts", "t") == (200, b"{}")
+    with pytest.raises(CloudflareError, match="^/client/v4/zones: timed out$"):
+        budgeted(f"{api.BASE_URL}/zones?page=1", "t")
+    assert timeouts == [8.0]

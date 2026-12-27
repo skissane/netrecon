@@ -290,6 +290,11 @@ Other allowed emails are fine.
 Missing setup or an API error skips the check.
 The installer keeps the token on upgrade, hides it in dry runs and clears it with `--cf-api-token=''`.
 
+With the token set, the Cloudflare page, linked from Health and Settings, shows the same dump as `netrecon-cf dump` and downloads it as YAML.
+It fetches live and saves nothing.
+For the full dump, the token also needs read permissions for Access Organizations, Identity Providers and Service Tokens, Zone and DNS.
+If one is missing, the page names the request that failed.
+
 ### Published apps
 
 `netrecon-cf` can also put other HTTP apps on netrecon's host behind Cloudflare Access, each with its own hostname.

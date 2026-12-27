@@ -194,6 +194,7 @@ def settings_page(request: HttpRequest) -> HttpResponse:
         "adb_key_error": adb_key_error,
         "aw_setup_command": aw_setup_command(ssh_public_key) if ssh_public_key else "",
         "ai_usage_setup_command": ai_usage_setup_command(ssh_public_key) if ssh_public_key else "",
+        "cf_api_token_set": bool(settings.NETRECON_CF_API_TOKEN),
     }
     return TemplateResponse(request, "admin/settings.html", context)
 

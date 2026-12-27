@@ -26,6 +26,7 @@ from playwright.sync_api import Page, sync_playwright
 from pytest_django.fixtures import Settings
 from pytest_django.live_server_helper import LiveServer
 
+from netrecon.cloudflare import api
 from netrecon.collector import adb_server, health, sshkey
 from netrecon.collector.sources import fingerbank
 from netrecon.core import cf_access, upgrade
@@ -34,6 +35,7 @@ from netrecon.core.management.commands.ensure_superuser import DEFAULT_USERNAME
 from netrecon.core.models import APIToken, Jurisdiction, PublishedApp, School, SchoolTerm
 from netrecon.inventory.models import FingerbankState, Owner, UpdateCheckState, UpgradeRun
 from screenshot_tests import fake_ai_usage, fake_network
+from tests.cloudflare.fake_api import TOKEN, FakeAPI
 from tests.core.test_school_days import CALENDAR
 
 SCREENSHOT_DIR = Path(__file__).resolve().parent.parent / "screenshots"
@@ -345,6 +347,17 @@ def test_page(page: Page, path: str, name: str) -> None:
     assert page.url.endswith(path)
     page.wait_for_load_state("networkidle")
     _screenshot(page, name)
+
+
+def test_cloudflare(page: Page, settings: Settings, monkeypatch: pytest.MonkeyPatch) -> None:
+    """The Cloudflare page, showing the made-up account the netrecon-cf tests use."""
+    settings.NETRECON_CF_API_TOKEN = TOKEN
+    fake = FakeAPI()
+    monkeypatch.setattr(api, "urllib_fetch", lambda url, token, *, timeout: fake(url, token))
+    response = page.goto("/admin/cloudflare/")
+    assert response is not None
+    assert response.status == 200
+    _screenshot(page, "cloudflare")
 
 
 def test_school_term_preview(page: Page) -> None:

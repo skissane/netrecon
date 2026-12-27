@@ -19,7 +19,6 @@ from dataclasses import asdict, dataclass
 from datetime import UTC, datetime, timedelta
 from enum import StrEnum
 from pathlib import Path
-from time import monotonic
 from typing import Any
 
 import jwt
@@ -236,15 +235,7 @@ def cloudflare_checks() -> list[Check]:
 
 def _cloudflare_client() -> api.Client:
     """A client whose requests share a short budget, across all pages."""
-    deadline = monotonic() + 5
-
-    def fetch(url: str, token: str) -> tuple[int, bytes]:
-        remaining = deadline - monotonic()
-        if remaining <= 0:
-            raise TimeoutError
-        return api.urllib_fetch(url, token, timeout=remaining)
-
-    return api.Client(settings.NETRECON_CF_API_TOKEN, fetch=fetch)
+    return api.Client(settings.NETRECON_CF_API_TOKEN, fetch=api.budgeted_fetch(5))
 
 
 def _cloudflare_routes() -> api.JSONObject | None:
