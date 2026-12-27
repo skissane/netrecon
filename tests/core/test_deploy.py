@@ -119,7 +119,7 @@ def test_deploy_requests_upgrade(client: Client, deploy_on: Path, token: str, ch
         ((UpdateCheckState.Status.IMAGE_PENDING, SHA_NEW, False), (503, "retry", "image not published")),
         ((UpdateCheckState.Status.DIVERGED, SHA_NEW, False), (409, "refused", "running commit not on master")),
         ((UpdateCheckState.Status.UP_TO_DATE, SHA_NEW, False), (409, "refused", "update check: up_to_date")),
-        (None, (503, "retry", "update check failed: HTTP 502")),
+        (None, (503, "retry", "update check failed; see Health")),
     ],
 )
 @pytest.mark.django_db
@@ -170,7 +170,7 @@ def test_deploy_request_write_fails(
 
     monkeypatch.setattr(upgrade, "write_request", fail)
     status, body = post(client, token, {"sha": SHA_NEW})
-    assert (status, body["detail"]) == (409, "could not request upgrade: Permission denied")
+    assert (status, body["detail"]) == (409, "could not request upgrade")
 
 
 @pytest.mark.django_db
@@ -182,9 +182,9 @@ def test_deploy_auth_and_body(
     checks: list[CheckResult],
     settings: Settings,
 ) -> None:
-    assert post(client, None, {"sha": SHA_NEW}) == (403, {"detail": "forbidden: no Access token"})
+    assert post(client, None, {"sha": SHA_NEW}) == (403, {"detail": "forbidden"})
     user_token = sign_jwt(rsa_keys[0], aud=AUD)
-    assert post(client, user_token, {"sha": SHA_NEW}) == (403, {"detail": "forbidden: missing claim: common_name"})
+    assert post(client, user_token, {"sha": SHA_NEW}) == (403, {"detail": "forbidden"})
     status, _ = post(client, token, {"sha": "abc1234"})
     assert status == 400
     assert post(client, token, b"[")[0] == 400

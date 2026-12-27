@@ -39,7 +39,9 @@ def _service_token_view(view: Callable[[HttpRequest, str], HttpResponse]) -> Vie
         token = request.headers.get(cf_access.HEADER_NAME, "")
         client_id, reason = cf_access.verify_service_token(token) if token else (None, "no Access token")
         if client_id is None:
-            return _reply({"detail": f"forbidden: {reason}"}, status=403)
+            # The reason can be PyJWT's own message, so it goes only to the log.
+            logger.info("deploy: forbidden: %s", reason)
+            return _reply({"detail": "forbidden"}, status=403)
         return view(request, client_id)
 
     return wrapped

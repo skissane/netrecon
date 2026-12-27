@@ -6,6 +6,7 @@ is master's head and its image is published, so the token can at most start an
 upgrade the Upgrade button would offer anyway.
 """
 
+import logging
 import re
 from dataclasses import dataclass
 from datetime import datetime
@@ -16,6 +17,8 @@ from django.conf import settings
 from netrecon.collector.sources import update_check
 from netrecon.core import upgrade, version
 from netrecon.inventory.models import UpdateCheckState
+
+logger = logging.getLogger(__name__)
 
 # Well inside gunicorn's 30-second worker timeout.
 UPDATE_CHECK_TIMEOUT = 20.0
@@ -81,8 +84,8 @@ def check_for_update(now: datetime) -> UpdateCheckState | None:
 def _check_outcome(state: UpdateCheckState | None, sha: str) -> Outcome | None:
     """Why the update check's result rules ``sha`` out, or None if it's master's head with an image."""
     if state is None:
-        error = UpdateCheckState.objects.filter(pk=1).values_list("last_error", flat=True).first()
-        return Outcome(Result.RETRY, f"update check failed: {error or 'rate limited'}")
+        # The Health page shows the check's error, which can be an exception's message.
+        return Outcome(Result.RETRY, "update check failed; see Health")
     if state.target_sha != sha:
         return Outcome(Result.SUPERSEDED, f"master is at {version.short_sha(state.target_sha)}")
     match state.status:
@@ -116,8 +119,9 @@ def deploy(sha: str, client_id: str, now: datetime) -> Outcome:
         upgrade.write_request(
             upgrade_dir, from_sha=running, target_sha=sha, requested_by=f"deploy {client_id}", requested_at=now
         )
-    except OSError as error:
-        return Outcome(Result.REFUSED, f"could not request upgrade: {error.strerror or error}")
+    except OSError:
+        logger.exception("deploy: could not write the upgrade request")
+        return Outcome(Result.REFUSED, "could not request upgrade")
     return Outcome(Result.REQUESTED, f"upgrade to {version.short_sha(sha)} requested")
 
 
