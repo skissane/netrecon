@@ -734,10 +734,11 @@ def test_check_ai_usage_target() -> None:
     sample.login_expires_at = T0 + timedelta(days=2)
     sample.save()
     check = health.check_ai_usage_target(target, T0)
-    assert (check.status, check.detail) == (Status.FAILED, "login expires in 2d")
+    assert (check.status, check.detail) == (Status.WARNING, "login expires in 2d")
     sample.login_expires_at = T0 - timedelta(minutes=5)
     sample.save()
-    assert health.check_ai_usage_target(target, T0).detail == "login expired"
+    check = health.check_ai_usage_target(target, T0)
+    assert (check.status, check.detail) == (Status.FAILED, "login expired")
 
 
 @pytest.mark.django_db
