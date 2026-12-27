@@ -86,9 +86,7 @@ class DeployChange:
                 secrets,
             ]
         else:
-            lines = [
-                f"refresh service token {_token_name(t)} (expires {t.expires_at:%Y-%m-%d})" for t in self.refresh
-            ]
+            lines = [f"refresh service token {_token_name(t)} (expires {t.expires_at:%Y-%m-%d})" for t in self.refresh]
         if self.rotate is not None:
             lines += [f"rotate service token {_token_name(self.rotate)}'s secret", secrets]
         if self.alert_emails:
