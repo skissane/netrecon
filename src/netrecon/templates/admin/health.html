@@ -35,6 +35,11 @@
       {% endif %}
       Host checks (containers, web port): <code>sudo ./install/install.py --check</code>
     </p>
+    {% if cf_api_token_set %}
+      <p>
+        <a href="{% url 'cloudflare' %}">Cloudflare configuration</a>
+      </p>
+    {% endif %}
     {% if update_banner %}
       <section class="module">
         <h2>Update available</h2>

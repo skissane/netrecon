@@ -114,6 +114,7 @@ It downloads the language server, about 250 MB, on the first run, so `just ci` l
 - `src/netrecon/` is the Django project: `settings.py`, `urls.py`, the custom admin site (`admin_site.py`) and gunicorn's settings (`gunicorn_conf.py`: the access log).
 - `src/netrecon/core/` holds shared pieces: the `/healthz/` view, the SQLite connection class (`database.py`, which creates the database file group-writable) and management commands: `ensure_superuser`, and `migrate_with_backup`, which the `migrate` service runs.
   `deploy.py` and `deploy_views.py` are the endpoints CI deploys through with a Cloudflare service token (#283).
+  `cloudflare_views.py` is the Cloudflare page, which shows and downloads the live `netrecon-cf dump`.
 - `src/netrecon/api/` is not an app: it holds the REST API's `NinjaAPI` (`main.py`), page shape (`pagination.py`) and model registry (`registry.py`).
   Each app's endpoints and handwritten schemas are in its own `api.py`, and authentication is in `core/api_tokens.py`, with the signing key in `core/jwt_auth.py`.
   A new model or field needs an entry in the registry, exposed or excluded with a reason, or `tests/api/test_registry.py` fails.

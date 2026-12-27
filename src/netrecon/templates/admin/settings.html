@@ -131,6 +131,11 @@
       <p>
         Read-only. Set in <code>/etc/opt/netrecon/netrecon.env</code>, mostly by <code>install.py</code>.
       </p>
+      {% if cf_api_token_set %}
+        <p>
+          <a href="{% url 'cloudflare' %}">Cloudflare configuration</a>
+        </p>
+      {% endif %}
       <table>
         <thead>
           <tr>
