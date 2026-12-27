@@ -9,6 +9,7 @@ from django.contrib.auth.decorators import user_passes_test
 from django.urls import reverse_lazy
 from ninja import NinjaAPI
 
+from netrecon.core.api import router as core_router
 from netrecon.core.api_tokens import API_AUTH
 from netrecon.inventory.api import router as inventory_router
 
@@ -22,4 +23,5 @@ api = NinjaAPI(
         lambda user: user.is_active and user.is_superuser, login_url=reverse_lazy("admin:login")
     ),
 )
+api.add_router("/", core_router)
 api.add_router("/", inventory_router)

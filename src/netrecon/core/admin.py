@@ -15,7 +15,7 @@ from django.urls import URLPattern, path
 from django.utils import timezone
 
 from netrecon.core import api_tokens, school_import
-from netrecon.core.models import APIToken, Jurisdiction, School, SchoolTerm
+from netrecon.core.models import APIToken, Jurisdiction, PublishedApp, School, SchoolTerm
 
 admin.site.register(Jurisdiction)
 
@@ -77,6 +77,17 @@ class SchoolAdmin(admin.ModelAdmin[School]):
     list_display = ("name", "jurisdiction", "time_zone", "start_time", "end_time")
     list_filter = ("jurisdiction",)
     search_fields = ("name",)
+
+
+@admin.register(PublishedApp)
+class PublishedAppAdmin(admin.ModelAdmin[PublishedApp]):
+    list_display = ("name", "hostname", "port", "origin", "allowed", "enabled")
+    list_filter = ("enabled",)
+    search_fields = ("name", "hostname")
+
+    @admin.display(description="Allowed emails")
+    def allowed(self, app: PublishedApp) -> str:
+        return ", ".join(app.emails)
 
 
 class APITokenCreateForm(forms.Form):

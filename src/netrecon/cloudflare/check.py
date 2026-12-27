@@ -12,6 +12,7 @@ from typing import Any, Literal
 
 from netrecon.cloudflare import dump
 from netrecon.cloudflare.api import JSONObject
+from netrecon.cloudflare.published import App
 
 OK: Literal["ok"] = "ok"
 FAILED: Literal["failed"] = "failed"
@@ -206,7 +207,7 @@ def _allow_include_problems(policy: Mapping[str, Any]) -> list[str]:
     return problems
 
 
-def _include_emails(policy: Mapping[str, Any]) -> set[str]:
+def include_emails(policy: Mapping[str, Any]) -> set[str]:
     return {addr for rule in _list(policy.get("include")) if isinstance(rule, Mapping) if (addr := _rule_email(rule))}
 
 
@@ -238,7 +239,7 @@ def _screen_policies(
             continue
         if decision == "allow":
             problems += _allow_include_problems(policy)
-            listed |= _include_emails(policy)
+            listed |= include_emails(policy)
         evaluated.append(policy)
     return problems, evaluated, listed
 
@@ -302,8 +303,8 @@ def deciding_rule(rules: Sequence[Mapping[str, Any]], hostname: str) -> tuple[Ma
     return named, None
 
 
-def _service_port(service: str) -> int | None:
-    """The port of an ``http://host[:port]`` service, or None for any other service."""
+def _service_address(service: str) -> tuple[str, int] | None:
+    """The host and port of an ``http://host[:port]`` service, or None for any other service."""
     try:
         parsed = urllib.parse.urlsplit(service)
         port = parsed.port
@@ -312,11 +313,11 @@ def _service_port(service: str) -> int | None:
     scheme = parsed.scheme.lower()
     if scheme != "http" or not parsed.hostname:
         return None
-    return port or DEFAULT_PORTS[scheme]
+    return parsed.hostname, port or DEFAULT_PORTS[scheme]
 
 
 def check_tunnel_ingress(
-    config: Mapping[str, Any], hostname: str, port: int
+    config: Mapping[str, Any], hostname: str, port: int, origin: str = ""
 ) -> tuple[CheckResult, Mapping[str, Any] | None, Mapping[str, Any] | None]:
     found: dict[Match, list[tuple[Mapping[str, Any], Mapping[str, Any] | None]]] = {"exact": [], "wildcard": []}
     for tunnel in _list(config.get("tunnels")):
@@ -338,8 +339,10 @@ def check_tunnel_ingress(
         detail = f"tunnel {label(tunnel)} routes only some paths of {hostname}"
         return CheckResult(TUNNEL_INGRESS, FAILED, detail), tunnel, None
     service = _str(rule.get("service")).strip()
-    if _service_port(service) != port:
-        detail = f"tunnel {label(tunnel)} routes {hostname} to {service or '<missing>'}, expected port {port}"
+    host, found_port = _service_address(service) or ("", None)
+    if found_port != port or (origin and host != origin):
+        expected = f"{origin}:{port}" if origin else f"port {port}"
+        detail = f"tunnel {label(tunnel)} routes {hostname} to {service or '<missing>'}, expected {expected}"
         return CheckResult(TUNNEL_INGRESS, FAILED, detail), tunnel, rule
     return CheckResult(TUNNEL_INGRESS, OK, f"{label(tunnel)} -> {service}"), tunnel, rule
 
@@ -411,8 +414,14 @@ def check_dns(config: Mapping[str, Any], hostname: str, tunnel: Mapping[str, Any
     return CheckResult(DNS, OK, f"{hostname} CNAME -> {expected_target} (proxied)")
 
 
-def access_drift(config: JSONObject, hostname: str, aud: str, email: str, port: int) -> tuple[list[str], bool]:
-    """Check the installed audience and one user's access, without assuming an exhaustive allowlist."""
+def access_drift(
+    config: JSONObject, hostname: str, emails: Iterable[str], port: int, *, aud: str | None = None, origin: str = ""
+) -> tuple[list[str], bool]:
+    """Problems with one app's route and its users' access, and whether its policies could be evaluated.
+
+    Other allowed emails aren't a problem. ``aud`` is the audience the app itself
+    expects; without one, the Access application's own is what the tunnel should check.
+    """
     hostname = dump.norm_host(hostname)
     problems = []
     known = True
@@ -420,18 +429,33 @@ def access_drift(config: JSONObject, hostname: str, aud: str, email: str, port: 
     if app is None:
         problems.append("expected one matching Access application")
     else:
-        if app.get("aud") != aud:
+        if aud is not None and app.get("aud") != aud:
             problems.append("Access AUD mismatch")
-        policies = sorted((p for p in _list(app.get("policies")) if isinstance(p, Mapping)), key=_policy_sort_key)
-        policy, known = _decide(policies, email.strip().lower())
-        if known and (policy is None or policy.get("decision") != "allow"):
-            problems.append("Access policies do not allow netadmin")
-    ingress, _, rule = check_tunnel_ingress(config, hostname, port)
+        blocked, known = _not_allowed(app, emails)
+        if blocked:
+            problems.append(f"Access policies do not allow {', '.join(blocked)}")
+        aud = aud or _str(app.get("aud"))
+    ingress, _, rule = check_tunnel_ingress(config, hostname, port, origin)
     if ingress.status == FAILED:
-        problems.append(f"expected one tunnel routing to HTTP port {port}")
-    if rule is not None and (stale := _stale_aud_tag(rule, aud)):
+        where = f"{origin}:{port}" if origin else f"HTTP port {port}"
+        problems.append(f"expected one tunnel routing to {where}")
+    if rule is not None and aud and (stale := _stale_aud_tag(rule, aud)):
         problems.append(stale)
     return problems, known
+
+
+def _not_allowed(app: Mapping[str, Any], emails: Iterable[str]) -> tuple[list[str], bool]:
+    """The emails the application's policies don't allow, and whether they could be evaluated for all of them."""
+    policies = sorted((p for p in _list(app.get("policies")) if isinstance(p, Mapping)), key=_policy_sort_key)
+    blocked = []
+    all_known = True
+    for email in sorted({email.strip().lower() for email in emails}):
+        policy, known = _decide(policies, email)
+        if not known:
+            all_known = False
+        elif policy is None or policy.get("decision") != "allow":
+            blocked.append(email)
+    return blocked, all_known
 
 
 def _stale_aud_tag(rule: Mapping[str, Any], aud: str) -> str | None:
@@ -451,8 +475,9 @@ def check_config(
     hostname: str,
     emails: Sequence[str],
     port: int = DEFAULT_WEB_PORT,
+    origin: str = "",
 ) -> CheckReport:
-    """Validate a normalized Cloudflare configuration dump against netrecon's expectations.
+    """Validate a normalized Cloudflare configuration dump against what netrecon, or another app, needs.
 
     A check that depends on an earlier one that found nothing to check is left out.
     """
@@ -473,7 +498,7 @@ def check_config(
         aud = _str(app.get("aud")).strip() or None
         results.append(check_policies(app, expected_emails))
 
-    ingress_result, tunnel, rule = check_tunnel_ingress(config, norm_hostname, port)
+    ingress_result, tunnel, rule = check_tunnel_ingress(config, norm_hostname, port, origin)
     results.append(ingress_result)
     if rule is not None:
         results.append(_check_tunnel_access(rule, aud, team_domain))
@@ -487,19 +512,45 @@ def check_config(
     )
 
 
-def format_report(report: CheckReport) -> str:
-    """Format a ``CheckReport`` in terse ``install.py --check`` style."""
-    lines = [f"{result.status.upper():8} {result.name}: {result.detail}" for result in report.results]
+def _install_flags(report: CheckReport) -> list[str]:
     if report.team_domain and report.aud:
-        lines.append(f"install.py --cf-access-team={report.team_domain} --cf-access-aud={report.aud}")
-    elif report.aud:
-        lines.append(f"install.py --cf-access-aud={report.aud} (team domain missing)")
-    elif report.team_domain:
-        lines.append(f"install.py --cf-access-team={report.team_domain} (AUD missing)")
+        return [f"install.py --cf-access-team={report.team_domain} --cf-access-aud={report.aud}"]
+    if report.aud:
+        return [f"install.py --cf-access-aud={report.aud} (team domain missing)"]
+    if report.team_domain:
+        return [f"install.py --cf-access-team={report.team_domain} (AUD missing)"]
+    return []
 
+
+def format_report(report: CheckReport, *, install_flags: bool = True) -> str:
+    """Format a ``CheckReport`` in terse ``install.py --check`` style, with install.py's flags if it's netrecon's."""
+    lines = [f"{result.status.upper():8} {result.name}: {result.detail}" for result in report.results]
+    if install_flags:
+        lines += _install_flags(report)
     failed = sum(1 for result in report.results if result.status != OK)
     if failed:
         lines.append(f"{failed} of {len(report.results)} checks failed")
     else:
         lines.append(f"All {len(report.results)} checks passed")
     return "\n".join(lines) + "\n"
+
+
+def check_target(raw: JSONObject, target: App) -> CheckReport:
+    """``check_config`` of one app against ``dump.fetch``'s result."""
+    return check_config(
+        dump.normalize(raw),
+        hostname=target.hostname,
+        emails=target.emails,
+        port=target.port,
+        origin=target.origin,
+    )
+
+
+def print_reports(raw: JSONObject, targets: Sequence[App]) -> int:
+    """Prints each app's report, netrecon's first, and returns the exit status."""
+    reports = [check_target(raw, target) for target in targets]
+    for target, report in zip(targets, reports, strict=True):
+        if len(targets) > 1:
+            print(f"{target.hostname}:")
+        print(format_report(report, install_flags=not target.name), end="")
+    return 0 if all(report.ok for report in reports) else 1

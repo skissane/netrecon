@@ -1,0 +1,183 @@
+"""What ``netrecon-cf`` puts behind Cloudflare Access, and the YAML that lists it (#279).
+
+netrecon itself has an entry for each of its public hostnames, and the other apps
+come from its database. ``manage.py export_published_apps`` writes both with
+``to_yaml``, and ``parse_export`` reads them. netrecon is reachable from the
+internet, so ``parse_export`` trusts nothing in the export: every value is
+validated, and none can hide text in a terminal.
+"""
+
+import json
+import re
+from collections.abc import Iterable, Mapping
+from dataclasses import dataclass
+from typing import Any
+
+import yaml
+
+from netrecon.cloudflare import dump
+
+HOSTNAME = re.compile(r"[a-z0-9-]+(?:\.[a-z0-9-]+)+")
+EMAIL = re.compile(r"[^@\s*,]+@[^@\s*,]+")
+ORIGIN = re.compile(r"[a-zA-Z0-9.-]+")
+MAX_HOSTNAME = 253
+KEYS = frozenset({"name", "hostname", "port", "origin", "emails"})
+EXPORT_KEYS = ("netrecon", "apps")
+
+
+class AppError(ValueError):
+    pass
+
+
+@dataclass(frozen=True)
+class App:
+    hostname: str
+    port: int
+    emails: tuple[str, ...]
+    # Blank for netrecon itself.
+    name: str = ""
+    # The host cloudflared connects to; blank accepts whichever the tunnel has, and localhost for a new route.
+    origin: str = ""
+
+
+def _show(value: object) -> str:
+    """``value`` for a message, escaped if it could disturb a terminal."""
+    text = str(value)
+    return text if text.isprintable() else ascii(text)
+
+
+def clean_name(value: object) -> str:
+    name = value.strip() if isinstance(value, str) else ""
+    if not name or not name.isprintable():
+        raise AppError(f"bad name: {_show(value)}")
+    return name
+
+
+def clean_hostname(value: object) -> str:
+    hostname = dump.norm_host(value) if isinstance(value, str) else ""
+    if len(hostname) > MAX_HOSTNAME or not HOSTNAME.fullmatch(hostname):
+        raise AppError(f"bad hostname: {_show(value)}")
+    return hostname
+
+
+def clean_port(value: object) -> int:
+    if not isinstance(value, int) or isinstance(value, bool) or not 1 <= value <= 65535:
+        raise AppError(f"bad port: {_show(value)}")
+    return value
+
+
+def clean_origin(value: object) -> str:
+    """An HTTP host for cloudflared, or blank."""
+    origin = value.strip().lower() if isinstance(value, str) else ""
+    if not isinstance(value, str) or (origin and not ORIGIN.fullmatch(origin)):
+        raise AppError(f"bad origin host: {_show(value)}")
+    return origin
+
+
+def clean_emails(values: Iterable[object]) -> tuple[str, ...]:
+    """The addresses lowercased, sorted and without repeats; ASCII only, so none can pass for another."""
+    emails = set()
+    for value in values:
+        email = value.strip().lower() if isinstance(value, str) else ""
+        if not EMAIL.fullmatch(email) or not email.isascii() or not email.isprintable():
+            raise AppError(f"bad email: {_show(value)}")
+        emails.add(email)
+    if not emails:
+        raise AppError("no emails")
+    return tuple(sorted(emails))
+
+
+def _parse_app(entry: object, *, named: bool) -> App:
+    if not isinstance(entry, Mapping):
+        raise AppError("not a mapping")
+    if unknown := sorted(_show(key) for key in entry if key not in KEYS or (key == "name" and not named)):
+        raise AppError(f"unknown keys: {', '.join(unknown)}")
+    emails = entry.get("emails")
+    if not isinstance(emails, list):
+        raise AppError("emails: expected a list")
+    return App(
+        hostname=clean_hostname(entry.get("hostname")),
+        port=clean_port(entry.get("port")),
+        emails=clean_emails(emails),
+        name=clean_name(entry.get("name")) if named else "",
+        origin=clean_origin(entry.get("origin", "")),
+    )
+
+
+def _load(data: bytes) -> object:
+    """JSON or YAML: the API's JSON isn't always YAML, as it escapes some characters as surrogate pairs."""
+    try:
+        return json.loads(data)
+    except ValueError:
+        pass
+    except RecursionError as e:
+        raise AppError("nested too deeply") from e
+    try:
+        return yaml.safe_load(data)
+    except yaml.YAMLError as e:
+        mark = getattr(e, "problem_mark", None)
+        raise AppError(f"invalid YAML: line {mark.line + 1}" if mark else "invalid YAML") from e
+    # An impossible date is a plain ValueError.
+    except (ValueError, RecursionError) as e:
+        raise AppError("invalid YAML") from e
+
+
+def _parse_apps(entries: object, key: str, *, named: bool) -> tuple[App, ...]:
+    if not isinstance(entries, list):
+        raise AppError(f"{key}: expected a list")
+    apps = []
+    for number, entry in enumerate(entries, 1):
+        try:
+            apps.append(_parse_app(entry, named=named))
+        except AppError as e:
+            raise AppError(f"{key} {number}: {e}") from e
+    return tuple(apps)
+
+
+@dataclass(frozen=True)
+class Export:
+    # One entry for each of netrecon's public hostnames.
+    netrecon: tuple[App, ...]
+    apps: tuple[App, ...]
+
+    def targets(self, own: App | None = None) -> list[App]:
+        """Every entry, netrecon's first, with ``own`` instead of the exported ones if given.
+
+        No app can have one of netrecon's hostnames, and no hostname can come twice.
+        """
+        netrecon = self.netrecon if own is None else (own,)
+        reserved = {app.hostname for app in (*self.netrecon, *netrecon)}
+        for app in self.apps:
+            if app.hostname in reserved:
+                raise AppError(f"{app.name}: {app.hostname} is netrecon's own hostname")
+        targets = [*netrecon, *self.apps]
+        seen: set[str] = set()
+        for app in targets:
+            if app.hostname in seen:
+                raise AppError(f"duplicate hostname: {app.hostname}")
+            seen.add(app.hostname)
+        return targets
+
+
+def parse_export(data: bytes) -> Export:
+    """An export, a mapping with both lists; empty input is an error, not two empty lists."""
+    document = _load(data)
+    if not isinstance(document, Mapping) or set(document) != set(EXPORT_KEYS):
+        raise AppError("not an export_published_apps list")
+    return Export(
+        netrecon=_parse_apps(document["netrecon"], "netrecon", named=False),
+        apps=_parse_apps(document["apps"], "app", named=True),
+    )
+
+
+def _as_dict(app: App) -> dict[str, Any]:
+    name = {"name": app.name} if app.name else {}
+    return {**name, "hostname": app.hostname, "port": app.port, "origin": app.origin, "emails": list(app.emails)}
+
+
+def as_dict(export: Export) -> dict[str, Any]:
+    return {"netrecon": [_as_dict(app) for app in export.netrecon], "apps": [_as_dict(app) for app in export.apps]}
+
+
+def to_yaml(export: Export) -> str:
+    return dump.to_yaml(as_dict(export))

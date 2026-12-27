@@ -677,6 +677,7 @@ dependencies = [
     { name = "paramiko" },
     { name = "pychromecast" },
     { name = "pyjwt" },
+    { name = "pyyaml" },
     { name = "tzdata" },
     { name = "urllib3" },
     { name = "whitenoise" },
@@ -699,6 +700,7 @@ dev = [
     { name = "repoutils" },
     { name = "ruff" },
     { name = "types-paramiko" },
+    { name = "types-pyyaml" },
 ]
 repoutils = [
     { name = "repoutils" },
@@ -719,6 +721,7 @@ requires-dist = [
     { name = "paramiko", specifier = ">=5.1.0" },
     { name = "pychromecast", specifier = ">=14.1.1" },
     { name = "pyjwt", specifier = ">=2.15.1" },
+    { name = "pyyaml", specifier = ">=6.0.4" },
     { name = "tzdata", specifier = ">=2026.6" },
     { name = "urllib3", specifier = ">=2.8.1" },
     { name = "whitenoise", specifier = ">=6.12.0" },
@@ -741,6 +744,7 @@ dev = [
     { name = "repoutils", specifier = ">=0.7.0" },
     { name = "ruff", specifier = ">=0.17.8" },
     { name = "types-paramiko", specifier = ">=5.1.0.20261125" },
+    { name = "types-pyyaml", specifier = ">=6.0.12.20261122" },
 ]
 repoutils = [{ name = "repoutils", specifier = ">=0.7.0" }]
 screenshots = [{ name = "playwright", specifier = ">=1.66.1" }]

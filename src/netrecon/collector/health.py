@@ -12,7 +12,9 @@ off, or works now and will break soon without intervention, such as a login that
 about to expire.
 """
 
+import functools
 import stat
+from collections.abc import Callable
 from dataclasses import asdict, dataclass
 from datetime import UTC, datetime, timedelta
 from enum import StrEnum
@@ -54,6 +56,7 @@ from netrecon.collector.sources import (
 from netrecon.core import cf_access, version
 from netrecon.core.durations import format_duration
 from netrecon.core.management.commands.ensure_superuser import DEFAULT_USERNAME
+from netrecon.core.models import PublishedApp
 from netrecon.inventory.models import (
     ActivityWatchTarget,
     AdbTarget,
@@ -86,6 +89,8 @@ TITLE_GAP = timedelta(minutes=10)
 # An AI CLI login that expires sooner than this needs a fresh login.
 LOGIN_EXPIRY_WARNING = timedelta(days=3)
 APP_GID = 10001
+CLOUDFLARE = "Cloudflare Access"
+CLOUDFLARE_UNVERIFIED = "skipped: could not verify Cloudflare configuration"
 
 
 class Status(StrEnum):
@@ -214,18 +219,19 @@ def check_admin_user() -> Check:
     return Check(name, Status.OK, f"user {DEFAULT_USERNAME} exists")
 
 
-def check_cloudflare() -> Check:
-    name = "Cloudflare Access"
-    token = settings.NETRECON_CF_API_TOKEN
-    if not token:
-        return Check(name, Status.OK, "skipped (no API token)")
-    hosts = settings.NETRECON_PUBLIC_HOSTS
-    aud = settings.NETRECON_CF_ACCESS_AUD
-    user = get_user_model().objects.filter(username=DEFAULT_USERNAME).first()
-    if not hosts or not aud or not user or not user.email.strip():
-        return Check(name, Status.OK, "skipped: requires public hosts, Access AUD and netadmin email")
+def cloudflare_checks() -> list[Check]:
+    """netrecon's own Cloudflare drift check, then one for each enabled published app."""
+    if not settings.NETRECON_CF_API_TOKEN:
+        return [Check(CLOUDFLARE, Status.OK, "skipped (no API token)")]
+    # Fetched at most once, and only if a check needs it.
+    routes = functools.cache(_cloudflare_routes)
+    apps = PublishedApp.objects.filter(enabled=True)
+    return [check_cloudflare(routes), *(check_published_app(app, routes) for app in apps)]
 
-    # Share a short request budget across all pages and hosts.
+
+def _cloudflare_routes() -> api.JSONObject | None:
+    """The Access applications and tunnels, or None if they can't be fetched."""
+    # Share a short request budget across all pages.
     deadline = monotonic() + 5
 
     def fetch(url: str, token: str) -> tuple[int, bytes]:
@@ -235,22 +241,49 @@ def check_cloudflare() -> Check:
         return api.urllib_fetch(url, token, timeout=remaining)
 
     try:
-        routes = dump.fetch_routes(api.Client(token, fetch=fetch))
-        problems: list[str] = []
-        unknown = []
-        for host in hosts:
-            drift, known = cf_check.access_drift(routes, host, aud, user.email, settings.NETRECON_WEB_PORT)
-            problems.extend(f"{host}: {problem}" for problem in drift)
-            if not known:
-                unknown.append(host)
+        return dump.fetch_routes(api.Client(settings.NETRECON_CF_API_TOKEN, fetch=fetch))
     except api.CloudflareError, OSError:
         # Never expose API error bodies or credentials in Health.
-        return Check(name, Status.OK, "skipped: could not verify Cloudflare configuration")
+        return None
+
+
+def check_cloudflare(fetch_routes: Callable[[], api.JSONObject | None]) -> Check:
+    hosts = settings.NETRECON_PUBLIC_HOSTS
+    aud = settings.NETRECON_CF_ACCESS_AUD
+    user = get_user_model().objects.filter(username=DEFAULT_USERNAME).first()
+    if not hosts or not aud or not user or not user.email.strip():
+        return Check(CLOUDFLARE, Status.OK, "skipped: requires public hosts, Access AUD and netadmin email")
+    routes = fetch_routes()
+    if routes is None:
+        return Check(CLOUDFLARE, Status.OK, CLOUDFLARE_UNVERIFIED)
+    problems: list[str] = []
+    unknown = []
+    for host in hosts:
+        drift, known = cf_check.access_drift(routes, host, [user.email], settings.NETRECON_WEB_PORT, aud=aud)
+        problems.extend(f"{host}: {problem}" for problem in drift)
+        if not known:
+            unknown.append(host)
     if problems:
-        return Check(name, Status.FAILED, "; ".join(problems))
+        return Check(CLOUDFLARE, Status.FAILED, "; ".join(problems))
     if unknown:
-        return Check(name, Status.OK, f"skipped policy evaluation for {', '.join(unknown)}: unsupported rules")
-    return Check(name, Status.OK, "Access AUD, netadmin policy and tunnel routes match")
+        return Check(CLOUDFLARE, Status.OK, f"skipped policy evaluation for {', '.join(unknown)}: unsupported rules")
+    return Check(CLOUDFLARE, Status.OK, "Access AUD, netadmin policy and tunnel routes match")
+
+
+def check_published_app(app: PublishedApp, fetch_routes: Callable[[], api.JSONObject | None]) -> Check:
+    """Whether Access lets the app's users in and the tunnel routes to it."""
+    name = f"Published app {app.name}"
+    if app.hostname in settings.NETRECON_PUBLIC_HOSTS:
+        return Check(name, Status.FAILED, f"{app.hostname} is netrecon's own hostname")
+    routes = fetch_routes()
+    if routes is None:
+        return Check(name, Status.OK, CLOUDFLARE_UNVERIFIED)
+    problems, known = cf_check.access_drift(routes, app.hostname, app.emails, app.port, origin=app.origin)
+    if problems:
+        return Check(name, Status.FAILED, f"{app.hostname}: {'; '.join(problems)}")
+    if not known:
+        return Check(name, Status.OK, f"skipped policy evaluation for {app.hostname}: unsupported rules")
+    return Check(name, Status.OK, f"{app.hostname}: Access policies and tunnel route match")
 
 
 def check_oui(path: Path | None) -> Check:
@@ -546,7 +579,7 @@ def check_cf_access_user() -> Check:
 
 
 def run_checks(now: datetime | None = None, *, cloudflare: bool = True) -> list[Check]:
-    """Every check, in the order to show them; ``cloudflare=False`` leaves out the Cloudflare drift check."""
+    """Every check, in the order to show them; ``cloudflare=False`` leaves out the Cloudflare drift checks."""
     now = now or timezone.now()
     checks = [check_migrations()]
     if checks[0].status != Status.OK:
@@ -556,7 +589,7 @@ def run_checks(now: datetime | None = None, *, cloudflare: bool = True) -> list[
     checks += [
         check_files(Path(settings.NETRECON_DATA_DIR), database),
         check_admin_user(),
-        *([check_cloudflare()] if cloudflare else []),
+        *(cloudflare_checks() if cloudflare else []),
         check_oui(settings.NETRECON_OUI_FILE),
         check_heartbeat(heartbeat, now),
         check_host(heartbeat),

@@ -2,18 +2,20 @@
 
 import argparse
 import os
+import subprocess
 import sys
 import tempfile
 from collections.abc import Sequence
 from pathlib import Path
 
-from netrecon.cloudflare import apply, check, credentials, dump
+from netrecon.cloudflare import apply, check, credentials, dump, published
 from netrecon.cloudflare.api import Client, CloudflareError, Fetch, Send, urllib_fetch, urllib_send
 
 PROG = "netrecon-cf"
 # src/netrecon/cloudflare/cli.py -> the checkout's root.
 REPO_ROOT = Path(__file__).resolve().parents[3]
 DEFAULT_OUTPUT = REPO_ROOT / "local" / "cloudflare" / "dump.yaml"
+EXPORT_COMMAND = ("docker", "exec", "netrecon-web-1", "python", "manage.py", "export_published_apps")
 
 
 def parse_args(argv: Sequence[str] | None) -> argparse.Namespace:
@@ -30,10 +32,9 @@ def parse_args(argv: Sequence[str] | None) -> argparse.Namespace:
     )
     common = argparse.ArgumentParser(add_help=False)
     common.add_argument("--account", help="account id or name (default: the only account)")
-    common.add_argument("--hostname", required=True, help="public hostname serving netrecon")
+    common.add_argument("--hostname", help="public hostname serving netrecon (default: ask netrecon)")
     common.add_argument(
         "--email",
-        required=True,
         action="append",
         dest="emails",
         help="allowed email address (repeatable)",
@@ -41,24 +42,38 @@ def parse_args(argv: Sequence[str] | None) -> argparse.Namespace:
     common.add_argument(
         "--port",
         type=int,
-        default=check.DEFAULT_WEB_PORT,
         help=f"netrecon web port (default: {check.DEFAULT_WEB_PORT})",
     )
+    source = common.add_mutually_exclusive_group()
+    source.add_argument("--ssh", metavar="HOST", help="netrecon's host, to ask over SSH (default: this machine)")
+    source.add_argument("--apps", type=Path, metavar="FILE", help="read export_published_apps' output instead")
     commands.add_parser("check", parents=[common], help="check the configuration against what netrecon needs")
     action = commands.add_parser("apply", parents=[common], help="fix the configuration so check passes")
     action.add_argument("--yes", action="store_true", help="skip confirmation")
     action.add_argument("--dry-run", action="store_true", help="only print the plan")
     action.add_argument("--tunnel", help="remote tunnel id or name for missing ingress")
-    action.add_argument("--origin", help="HTTP origin hostname (default for new rules: localhost)")
+    action.add_argument("--origin", help="netrecon's HTTP origin hostname (default for new rules: localhost)")
     args = parser.parse_args(argv)
     if args.command in ("check", "apply"):
-        if not dump.norm_host(args.hostname):
-            parser.error("--hostname must not be empty")
-        if any(not email.strip() for email in args.emails):
-            parser.error("--email must not be empty")
-        if not 1 <= args.port <= 65535:
-            parser.error("--port must be between 1 and 65535")
+        if problem := _own_flags_problem(args):
+            parser.error(problem)
     return args
+
+
+def _own_flags_problem(args: argparse.Namespace) -> str | None:
+    """What's wrong with the flags describing netrecon's own entry, if anything."""
+    if args.hostname is None:
+        origin = getattr(args, "origin", None)
+        return "--email, --port and --origin need --hostname" if args.emails or args.port or origin else None
+    if not args.emails:
+        return "--hostname needs --email"
+    if not dump.norm_host(args.hostname):
+        return "--hostname must not be empty"
+    if any(not email.strip() for email in args.emails):
+        return "--email must not be empty"
+    if args.port is not None and not 1 <= args.port <= 65535:
+        return "--port must be between 1 and 65535"
+    return None
 
 
 def write_private(path: Path, text: str) -> None:
@@ -84,12 +99,55 @@ def run_dump(args: argparse.Namespace, system: credentials.System, fetch: Fetch)
     print(f"wrote {args.output}")
 
 
-def run_check(args: argparse.Namespace, system: credentials.System, fetch: Fetch) -> int:
-    client = Client(credentials.find_token(system), fetch)
-    config = dump.normalize(dump.fetch(client, args.account))
-    report = check.check_config(config, hostname=args.hostname, emails=args.emails, port=args.port)
-    sys.stdout.write(check.format_report(report))
-    return 0 if report.ok else 1
+def _own_app(args: argparse.Namespace) -> published.App | None:
+    """netrecon's own entry from the flags, if they're given."""
+    if args.hostname is None:
+        return None
+    return published.App(
+        hostname=published.clean_hostname(args.hostname),
+        port=args.port or check.DEFAULT_WEB_PORT,
+        emails=published.clean_emails(args.emails),
+        origin=published.clean_origin(getattr(args, "origin", None) or ""),
+    )
+
+
+def _run_export(host: str | None) -> bytes:
+    """The export from netrecon's host, or this machine; ssh and docker print their own errors to the terminal."""
+    command = EXPORT_COMMAND if host is None else ("ssh", "--", host, " ".join(EXPORT_COMMAND))
+    hint = "; use --ssh HOST if netrecon runs elsewhere" if host is None else ""
+    try:
+        result = subprocess.run(command, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, check=False)
+    except FileNotFoundError:
+        raise published.AppError(f"{command[0]}: command not found{hint}") from None
+    if result.returncode:
+        raise published.AppError(f"{host or 'netrecon'}: export failed (exit {result.returncode}){hint}")
+    return result.stdout
+
+
+def _targets(args: argparse.Namespace) -> list[published.App]:
+    own = _own_app(args)
+    if own is not None and args.ssh is None and args.apps is None:
+        return [own]
+    source = args.apps or args.ssh or "netrecon"
+    data = args.apps.read_bytes() if args.apps else _run_export(args.ssh)
+    try:
+        targets = published.parse_export(data).targets(own)
+    except published.AppError as e:
+        raise published.AppError(f"{source}: {e}") from e
+    if not targets:
+        raise published.AppError(f"{source}: no public hostnames or published apps")
+    return targets
+
+
+def _run(args: argparse.Namespace, system: credentials.System, fetch: Fetch, send: Send) -> int:
+    if args.command == "dump":
+        run_dump(args, system, fetch)
+        return 0
+    targets = _targets(args)
+    client = Client(credentials.find_token(system), fetch, send=send)
+    if args.command == "check":
+        return check.print_reports(dump.fetch(client, args.account), targets)
+    return apply.run(client, args, targets)
 
 
 def main(
@@ -100,22 +158,15 @@ def main(
     send: Send = urllib_send,
 ) -> int:
     args = parse_args(argv)
-    resolved_system = system or credentials.default_system()
     try:
-        if args.command == "apply":
-            client = Client(credentials.find_token(resolved_system), fetch, send=send)
-            return apply.run(client, args)
-        if args.command == "check":
-            return run_check(args, resolved_system, fetch)
-        run_dump(args, resolved_system, fetch)
-    except (CloudflareError, credentials.CredentialsError) as e:
+        return _run(args, system or credentials.default_system(), fetch, send)
+    except (CloudflareError, credentials.CredentialsError, published.AppError) as e:
         print(f"{PROG}: {e}", file=sys.stderr)
         return 1
     except OSError as e:
         where = f"{e.filename}: " if e.filename else ""
         print(f"{PROG}: {where}{e.strerror or e}", file=sys.stderr)
         return 1
-    return 0
 
 
 if __name__ == "__main__":

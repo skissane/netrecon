@@ -195,7 +195,7 @@ def test_eof_cancels(monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixt
     [
         (["--hostname", "*.example.com"], "bad hostname: *.example.com"),
         (["--email", "*@example.com"], "bad email: *@example.com"),
-        (["--port", "9000", "--origin", "bad host"], "bad origin host: bad host; use --origin"),
+        (["--port", "9000", "--origin", "bad host"], "bad origin host: bad host"),
         (["--tunnel", "nope"], "no matching remotely managed tunnel"),
     ],
 )
@@ -278,6 +278,10 @@ def edit_two_tunnels(api: WritableAPI) -> None:
     api.responses[api.config.replace(api.responses[TUNNELS][0]["id"], "t2")] = deepcopy(api.responses[api.config])
 
 
+def edit_ipv6_origin(api: WritableAPI) -> None:
+    api.responses[api.config]["config"]["ingress"][0]["service"] = "http://[::1]:9000"
+
+
 def edit_no_aud(api: WritableAPI) -> None:
     api.responses[api.apps][-1]["aud"] = ""
     api.responses[api.config]["config"]["ingress"][0]["originRequest"]["access"] = {"required": True}
@@ -291,6 +295,7 @@ def edit_no_aud(api: WritableAPI) -> None:
             "multiple tunnels route netrecon.example.com: home (11111111-2222-3333-4444-555555555555), spare (t2)",
         ),
         (edit_no_aud, "Access application has no AUD"),
+        (edit_ipv6_origin, "bad origin host: ::1; give an origin"),
     ],
 )
 def test_routing_refusals(

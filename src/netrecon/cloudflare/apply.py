@@ -1,20 +1,22 @@
-"""Plans the writes that make ``netrecon-cf check`` pass, then applies them: Access, then the tunnel, DNS last."""
+"""Plans the writes that make ``netrecon-cf check`` pass, then applies them: Access, then the tunnels, DNS last.
+
+One plan covers every app. They're planned in turn against a copy of the
+configuration that includes the earlier ones' ingress rules, as a tunnel's rules
+are written all at once.
+"""
 
 import argparse
-import re
-from collections.abc import Mapping
+from collections.abc import Mapping, Sequence
 from copy import deepcopy
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import Any
 from urllib.parse import urlsplit
 
 from netrecon.cloudflare import check, dump
 from netrecon.cloudflare.api import Client, CloudflareError, JSONObject
+from netrecon.cloudflare.published import ORIGIN, App
 
 APP_ID = "{app_id}"
-HOSTNAME = re.compile(r"[a-z0-9-]+(?:\.[a-z0-9-]+)+")
-EMAIL = re.compile(r"[^@\s*,]+@[^@\s*,]+")
-ORIGIN = re.compile(r"[a-zA-Z0-9.-]+")
 
 
 @dataclass
@@ -23,8 +25,34 @@ class Change:
     method: str
     path: str
     payload: JSONObject
-    # The payload's originRequest.access, whose audTag waits for a new Access application's AUD.
-    pending_access: JSONObject | None = None
+    # The hostname whose new Access application this creates, or whose id its path needs.
+    host: str = ""
+
+
+@dataclass
+class TunnelChange:
+    """New ingress rules for one tunnel, for every app it serves."""
+
+    path: str
+    label: str
+    # The configuration they replace, to notice someone else's change before writing.
+    old: JSONObject | None
+    # The working copy's configuration, which each app's planning adds to.
+    configuration: JSONObject
+    routes: list[str] = field(default_factory=list)
+    # Rules' originRequest.access by hostname, whose audTag waits for a new Access application's AUD.
+    pending: dict[str, JSONObject] = field(default_factory=dict)
+
+
+@dataclass
+class Plan:
+    access: list[Change] = field(default_factory=list)
+    tunnels: dict[str, TunnelChange] = field(default_factory=dict)
+    dns: list[Change] = field(default_factory=list)
+
+    def descriptions(self) -> list[str]:
+        tunnels = [f"update tunnel {t.label}: {route}" for t in self.tunnels.values() for route in t.routes]
+        return [c.description for c in self.access] + tunnels + [c.description for c in self.dns]
 
 
 def _covers(app: Mapping[str, Any], host: str) -> bool:
@@ -34,7 +62,7 @@ def _covers(app: Mapping[str, Any], host: str) -> bool:
 
 
 def _plan_app(
-    raw: JSONObject, apps: str, host: str
+    raw: JSONObject, apps: str, host: str, name: str
 ) -> tuple[list[Change], str, list[JSONObject], Mapping[str, Any] | None]:
     """The change creating an application for ``host`` if needed, its policies' path, its policies and the app."""
     result, app = check.check_access_app({"access_apps": raw["apps"]}, host)
@@ -42,8 +70,13 @@ def _plan_app(
         return [], f"{apps}/{app['id']}/policies", app["policies"], app
     if any(_covers(a, host) for a in raw["apps"]):
         raise CloudflareError(result.detail)
-    payload = {"type": "self_hosted", "domain": host, "name": f"netrecon {host}"}
-    return [Change(f"create Access application {host}", "POST", apps, payload)], f"{apps}/{APP_ID}/policies", [], None
+    payload = {"type": "self_hosted", "domain": host, "name": name}
+    return (
+        [Change(f"create Access application {host}", "POST", apps, payload, host)],
+        f"{apps}/{APP_ID}/policies",
+        [],
+        None,
+    )
 
 
 def _granting_policy(raw: JSONObject, app: Mapping[str, Any] | None, policies: list[JSONObject]) -> JSONObject:
@@ -69,8 +102,9 @@ def _next_precedence(policies: list[JSONObject]) -> int:
     return max(taken, default=0) + 1
 
 
-def _access(raw: JSONObject, base: str, host: str, emails: set[str]) -> list[Change]:
-    changes, path, policies, app = _plan_app(raw, base + "/access/apps", host)
+def _access(raw: JSONObject, base: str, target: App) -> list[Change]:
+    host, emails = target.hostname, set(target.emails)
+    changes, path, policies, app = _plan_app(raw, base + "/access/apps", host, target.name or f"netrecon {host}")
     if app is not None:
         if check.check_policies(app, emails).status == check.OK:
             return []
@@ -81,34 +115,35 @@ def _access(raw: JSONObject, base: str, host: str, emails: set[str]) -> list[Cha
         "name": old.get("name") or "netrecon",
         "decision": "allow",
         "precedence": old["precedence"] if "precedence" in old else _next_precedence(policies),
-        "include": [{"email": {"email": email}} for email in sorted(emails)],
+        "include": [{"email": {"email": email}} for email in target.emails],
         "exclude": [],
         "require": [],
     }
     verdict = check.check_policies({"policies": [p for p in policies if p is not old] + [policy]}, emails)
     if verdict.status != check.OK:
         raise CloudflareError(verdict.detail)
-    allow = f"allow {', '.join(sorted(emails))}"
+    allow = f"allow {', '.join(target.emails)}"
     if not old:
-        changes.append(Change(f'create Access policy "{policy["name"]}": {allow}', "POST", path, policy))
+        changes.append(Change(f'create Access policy "{policy["name"]}": {allow}', "POST", path, policy, host))
         return changes
     dropped = "; drops its require and exclude rules" if old.get("require") or old.get("exclude") else ""
-    description = f'replace Access policy "{policy["name"]}": {allow}{dropped}'
+    removed = check.include_emails(old) - emails
+    removes = f"; removes {', '.join(sorted(removed))}" if removed else ""
+    description = f'replace Access policy "{policy["name"]}": {allow}{removes}{dropped}'
     changes.append(Change(description, "PUT", f"{path}/{old['id']}", policy))
     return changes
 
 
-def _tunnel(raw: JSONObject, host: str, args: argparse.Namespace) -> JSONObject:
-    result, matched, _ = check.check_tunnel_ingress(raw, host, args.port)
+def _tunnel(raw: JSONObject, target: App, wanted: str | None) -> JSONObject:
+    """The tunnel serving the app, or else the only one or the ``wanted`` one."""
+    host = target.hostname
+    result, matched, _ = check.check_tunnel_ingress(raw, host, target.port, target.origin)
     remote: list[JSONObject] = [t for t in raw["tunnels"] if t.get("configuration") is not None]
     if matched is None and any(check.deciding_rule(check.ingress_rules(t), host)[0] for t in remote):
         raise CloudflareError(result.detail)
-    options = [
-        t
-        for t in remote
-        if (matched is None or t is matched) and (args.tunnel is None or args.tunnel in (t["id"], t.get("name")))
-    ]
-    if not options:
+    named = [t for t in remote if wanted is None or wanted in (t["id"], t.get("name"))]
+    options = named if matched is None else [t for t in remote if t is matched]
+    if not named or not options:
         raise CloudflareError("no matching remotely managed tunnel")
     if len(options) > 1:
         raise CloudflareError("several remotely managed tunnels; use --tunnel")
@@ -130,11 +165,11 @@ def _route_rule(rules: list[JSONObject], host: str) -> JSONObject:
     return new
 
 
-def _set_service(rule: JSONObject, args: argparse.Namespace) -> None:
-    origin = args.origin or urlsplit(rule.get("service", "")).hostname or "localhost"
+def _set_service(rule: JSONObject, target: App) -> None:
+    origin = target.origin or urlsplit(rule.get("service", "")).hostname or "localhost"
     if not ORIGIN.fullmatch(origin):
-        raise CloudflareError(f"bad origin host: {origin}; use --origin")
-    rule["service"] = f"http://{origin}:{args.port}"
+        raise CloudflareError(f"bad origin host: {origin}; give an origin")
+    rule["service"] = f"http://{origin}:{target.port}"
 
 
 def _set_access(rule: JSONObject, raw: JSONObject, report: check.CheckReport, new_app: bool) -> JSONObject:
@@ -150,23 +185,30 @@ def _set_access(rule: JSONObject, raw: JSONObject, report: check.CheckReport, ne
 
 
 def _ingress(
-    tunnel: JSONObject, base: str, host: str, args: argparse.Namespace, raw: JSONObject, report: check.CheckReport
-) -> list[Change]:
+    plan: Plan, tunnel: JSONObject, base: str, target: App, raw: JSONObject, report: check.CheckReport
+) -> None:
+    """Edits the app's rule in the working copy's ``tunnel``, and records the change in ``plan``."""
     failed = {r.name for r in report.results if r.status == check.FAILED}
     if not failed & {check.TUNNEL_INGRESS, check.TUNNEL_ACCESS}:
-        return []
-    config = deepcopy(tunnel["configuration"].get("config") or {})
-    rule = _route_rule(config.setdefault("ingress", []), host)
+        return
+    host, configuration = target.hostname, tunnel["configuration"]
+    if tunnel["id"] not in plan.tunnels:
+        path = f"{base}/cfd_tunnel/{tunnel['id']}/configurations"
+        old = deepcopy(configuration.get("config"))
+        plan.tunnels[tunnel["id"]] = TunnelChange(path, check.label(tunnel), old, configuration)
+    change = plan.tunnels[tunnel["id"]]
+    config = configuration["config"] = configuration.get("config") or {}
+    config["ingress"] = config.get("ingress") or []
+    rule = _route_rule(config["ingress"], host)
     if check.TUNNEL_INGRESS in failed:
-        _set_service(rule, args)
-    description = f"update tunnel {check.label(tunnel)}: {host} -> {rule.get('service')}"
-    pending = None
+        _set_service(rule, target)
+    route = f"{host} -> {rule.get('service')}"
     if check.TUNNEL_ACCESS in failed:
         access = _set_access(rule, raw, report, check.ACCESS_APP in failed)
-        pending = None if report.aud else access
-        description += f", Access check for team {access['teamName']}"
-    path = f"{base}/cfd_tunnel/{tunnel['id']}/configurations"
-    return [Change(description, "PUT", path, {"config": config}, pending)]
+        if not report.aud:
+            change.pending[host] = access
+        route += f", Access check for team {access['teamName']}"
+    change.routes.append(route)
 
 
 def _dns(raw: JSONObject, host: str, tunnel: JSONObject) -> list[Change]:
@@ -187,61 +229,82 @@ def _dns(raw: JSONObject, host: str, tunnel: JSONObject) -> list[Change]:
     return [Change(f"create DNS: {host} CNAME {target} (proxied)", "POST", path, payload)]
 
 
-def _resolve(change: Change, app: JSONObject) -> str:
-    """The change's path, with a new Access application's id and AUD filled in."""
-    if change.pending_access is not None:
-        if not app.get("aud"):
-            raise CloudflareError("new Access application has no AUD")
-        change.pending_access["audTag"] = [app["aud"]]
-    if APP_ID not in change.path:
-        return change.path
-    if not app.get("id"):
-        raise CloudflareError("new Access application has no id")
-    return change.path.replace(APP_ID, app["id"])
+def _created(created: Mapping[str, JSONObject], host: str, key: str) -> str:
+    """The id or AUD of the Access application just created for ``host``."""
+    value = created.get(host, {}).get(key)
+    if not value:
+        raise CloudflareError(f"new Access application has no {'AUD' if key == 'aud' else key}")
+    return str(value)
 
 
-def _ensure_unchanged(client: Client, path: str, tunnel: JSONObject) -> None:
-    current = client.get(path)
-    if not current or current.get("config") != tunnel["configuration"].get("config"):
+def _update_tunnel(client: Client, change: TunnelChange, created: Mapping[str, JSONObject]) -> None:
+    for host, access in change.pending.items():
+        access["audTag"] = [_created(created, host, "aud")]
+    current = client.get(change.path)
+    if not current or current.get("config") != change.old:
         raise CloudflareError("tunnel configuration changed; run apply again")
+    client.write("PUT", change.path, {"config": change.configuration["config"]})
 
 
-def _execute(client: Client, changes: list[Change], tunnel: JSONObject) -> None:
-    app: JSONObject = {}
-    for change in changes:
-        path = _resolve(change, app)
-        if path.endswith("/configurations"):
-            _ensure_unchanged(client, path, tunnel)
+def _execute(client: Client, plan: Plan) -> None:
+    created: dict[str, JSONObject] = {}
+    for change in plan.access:
+        path = change.path
+        if APP_ID in path:
+            path = path.replace(APP_ID, _created(created, change.host, "id"))
         result = client.write(change.method, path, change.payload)
         if path.endswith("/apps"):
-            app = result
+            created[change.host] = result
+    for tunnel in plan.tunnels.values():
+        _update_tunnel(client, tunnel, created)
+    for change in plan.dns:
+        client.write(change.method, change.path, change.payload)
 
 
-def _target(args: argparse.Namespace) -> tuple[str, set[str]]:
-    host = dump.norm_host(args.hostname)
-    emails = {email.strip().lower() for email in args.emails}
-    if not HOSTNAME.fullmatch(host):
-        raise CloudflareError(f"bad hostname: {args.hostname}")
-    if bad := sorted(e for e in emails if not EMAIL.fullmatch(e)):
-        raise CloudflareError(f"bad email: {', '.join(bad)}")
-    return host, emails
-
-
-def _check(raw: JSONObject, host: str, args: argparse.Namespace) -> check.CheckReport:
-    return check.check_config(dump.normalize(raw), hostname=host, emails=args.emails, port=args.port)
-
-
-def _plan(
-    raw: JSONObject, host: str, emails: set[str], args: argparse.Namespace, report: check.CheckReport
-) -> tuple[list[Change], JSONObject]:
+def _plan_target(plan: Plan, raw: JSONObject, target: App, wanted_tunnel: str | None) -> None:
+    report = check.check_target(raw, target)
+    if report.ok:
+        return
     base = f"/accounts/{raw['account']['id']}"
-    changes = _access(raw, base, host, emails)
-    tunnel = _tunnel(raw, host, args)
-    changes += _ingress(tunnel, base, host, args, raw, report)
-    changes += _dns(raw, host, tunnel)
-    if not changes:
+    before = len(plan.descriptions())
+    plan.access += _access(raw, base, target)
+    tunnel = _tunnel(raw, target, wanted_tunnel)
+    _ingress(plan, tunnel, base, target, raw, report)
+    plan.dns += _dns(raw, target.hostname, tunnel)
+    if len(plan.descriptions()) == before:
         raise CloudflareError("no fix for:\n" + check.format_report(report).rstrip("\n"))
-    return changes, tunnel
+
+
+def make_plan(raw: JSONObject, targets: Sequence[App], wanted_tunnel: str | None) -> Plan:
+    """The changes for every app that fails its check; any that can't be planned stops them all."""
+    plan = Plan()
+    working = deepcopy(raw)
+    for target in targets:
+        try:
+            _plan_target(plan, working, target, wanted_tunnel)
+        except CloudflareError as e:
+            if len(targets) == 1:
+                raise
+            raise CloudflareError(f"{target.hostname}: {e}") from e
+    return plan
+
+
+def _describe(target: App) -> str:
+    where = f"{target.origin}:{target.port}" if target.origin else f"port {target.port}"
+    name = f" ({target.name})" if target.name else ""
+    return f"{target.hostname}{name}: {where}, allow {', '.join(target.emails)}"
+
+
+def _print_plan(plan: Plan, targets: Sequence[App], account: str) -> None:
+    if len(targets) == 1:
+        print(f"plan for {targets[0].hostname} in account {account}:")
+    else:
+        print("apps:")
+        for target in targets:
+            print(f"  {_describe(target)}")
+        print(f"plan for {len(targets)} apps in account {account}:")
+    for description in plan.descriptions():
+        print(f"  {description}")
 
 
 def _confirmed() -> bool:
@@ -252,24 +315,19 @@ def _confirmed() -> bool:
     return answer.strip().lower() in ("y", "yes")
 
 
-def run(client: Client, args: argparse.Namespace) -> int:
-    host, emails = _target(args)
+def run(client: Client, args: argparse.Namespace, targets: Sequence[App]) -> int:
+    """Plans and, once confirmed, applies the changes ``targets`` need: netrecon, then other apps."""
     raw = dump.fetch(client, args.account)
-    report = _check(raw, host, args)
-    if report.ok:
+    plan = make_plan(raw, targets, args.tunnel)
+    if not plan.descriptions():
         print("nothing to do")
-        print(check.format_report(report), end="")
-        return 0
-    changes, tunnel = _plan(raw, host, emails, args, report)
-    print(f"plan for {host} in account {raw['account']['id']}:")
-    for change in changes:
-        print(f"  {change.description}")
+        return check.print_reports(raw, targets)
+    account = raw["account"]["id"]
+    _print_plan(plan, targets, account)
     if args.dry_run:
         return 0
     if not (args.yes or _confirmed()):
         print("cancelled")
         return 1
-    _execute(client, changes, tunnel)
-    report = _check(dump.fetch(client, raw["account"]["id"]), host, args)
-    print(check.format_report(report), end="")
-    return 0 if report.ok else 1
+    _execute(client, plan)
+    return check.print_reports(dump.fetch(client, account), targets)

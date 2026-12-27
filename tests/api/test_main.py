@@ -24,5 +24,5 @@ def test_docs(admin_client: Client) -> None:
     assert page.status_code == 200
     assert b"swagger-ui" in page.content
     schema = admin_client.get(reverse("api:openapi-json")).json()
-    assert set(schema["paths"]) == {"/api/v1/devices", "/api/v1/devices/{device_id}"}
+    assert set(schema["paths"]) == {"/api/v1/devices", "/api/v1/devices/{device_id}", "/api/v1/published-apps"}
     assert schema["components"]["securitySchemes"]["APITokenAuth"]["scheme"] == "bearer"

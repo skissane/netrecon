@@ -31,7 +31,7 @@ from netrecon.collector.sources import fingerbank
 from netrecon.core import cf_access, upgrade
 from netrecon.core import views as core_views
 from netrecon.core.management.commands.ensure_superuser import DEFAULT_USERNAME
-from netrecon.core.models import APIToken, Jurisdiction, School, SchoolTerm
+from netrecon.core.models import APIToken, Jurisdiction, PublishedApp, School, SchoolTerm
 from netrecon.inventory.models import FingerbankState, Owner, UpdateCheckState, UpgradeRun
 from screenshot_tests import fake_ai_usage, fake_network
 from tests.core.test_school_days import CALENDAR
@@ -168,6 +168,7 @@ def network(admin: User, host: Path, commit: str, now: datetime) -> fake_network
     Owner.objects.filter(name="Sam").update(school=school)
     SchoolTerm.objects.create(jurisdiction=region, year=2026, term=1, start_date="2026-01-27", end_date="2026-04-02")
     _create_api_tokens(admin, now)
+    _create_published_apps()
     fake_network.create_heartbeat(now)
     fake_network.create_events(network, now)
     fake_network.create_cast(network, now)
@@ -193,6 +194,16 @@ def _create_api_tokens(admin: User, now: datetime) -> None:
     ):
         APIToken.objects.create(
             user=admin, name=name, jti=name, scope=scope, expires_at=now + timedelta(days=365), revoked_at=revoked_at
+        )
+
+
+def _create_published_apps() -> None:
+    for name, port, emails, enabled in (
+        ("Photos", 8081, "alex@example.com\nsam@example.com", True),
+        ("Wiki", 8082, "alex@example.com", False),
+    ):
+        PublishedApp.objects.create(
+            name=name, hostname=f"{name.lower()}.example.com", port=port, allowed_emails=emails, enabled=enabled
         )
 
 
@@ -307,6 +318,8 @@ def _screenshot(page: Page, name: str) -> None:
         ("/admin/core/apitoken/", "api-tokens"),
         ("/admin/core/apitoken/create/", "create-api-token"),
         ("/admin/core/jurisdiction/", "jurisdictions"),
+        ("/admin/core/publishedapp/", "published-apps"),
+        ("/admin/core/publishedapp/add/", "add-published-app"),
         ("/admin/core/school/", "schools"),
         ("/admin/core/school/add/", "add-school"),
         ("/admin/inventory/owner/", "owners"),
