@@ -1,8 +1,14 @@
 {% extends "admin/base_site.html" %}
 
+{% load static %}
+
 {% comment %}
   The live Cloudflare configuration, as netrecon-cf dump writes it (core/cloudflare_views.py).
 {% endcomment %}
+{% block extrahead %}
+  {{ block.super }}
+  <script src="{% static 'core/copy.js' %}" defer></script>
+{% endblock extrahead %}
 {% block breadcrumbs %}
   <ol class="breadcrumbs">
     <li><a href="{% url 'admin:index' %}">Home</a></li>
@@ -23,8 +29,9 @@
       <p>
         Live, read-only. Same as <code>netrecon-cf dump</code>.
         <a href="{% url 'cloudflare_download' %}" class="button">Download YAML</a>
+        <button type="button" class="button" data-copy="cloudflare-yaml" hidden>Copy YAML</button>
       </p>
-      <pre><code>{{ text }}</code></pre>
+      <pre><code id="cloudflare-yaml">{{ text }}</code></pre>
     {% endif %}
   </div>
 {% endblock content %}
