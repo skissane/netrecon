@@ -153,3 +153,17 @@ def test_check_invalid_args(argv: list[str]) -> None:
     with pytest.raises(SystemExit) as exc_info:
         cli.parse_args(argv)
     assert exc_info.value.code == 2
+
+
+def test_expired_token_refreshed(capsys: pytest.CaptureFixture[str]) -> None:
+    api = FakeAPI()
+    expired = [True]
+
+    def fetch(url: str, token: str) -> tuple[int, bytes]:
+        if expired:
+            expired.clear()
+            return 400, json.dumps({"success": False, "errors": [{"code": 9109, "message": "expired"}]}).encode()
+        return api(url, token)
+
+    assert cli.main(["dump", "-o", "-"], system(), fetch) == 0
+    assert capsys.readouterr().out == (FIXTURES / "dump.yaml").read_text()

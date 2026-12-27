@@ -220,3 +220,32 @@ def test_budgeted_fetch_shares_its_budget(monkeypatch: pytest.MonkeyPatch) -> No
     with pytest.raises(CloudflareError, match="^/client/v4/zones: timed out$"):
         budgeted(f"{api.BASE_URL}/zones?page=1", "t")
     assert timeouts == [8.0]
+
+
+EXPIRED = (400, json.dumps({"success": False, "errors": [{"code": 9109, "message": "Invalid access token"}]}).encode())
+
+
+def test_expired_token_refreshed_once() -> None:
+    tokens: list[str] = []
+    responses = iter([EXPIRED, envelope({"a": 1}), EXPIRED, EXPIRED])
+
+    def fetch(url: str, token: str) -> tuple[int, bytes]:
+        tokens.append(token)
+        return next(responses)
+
+    fresh = iter(["t2", "t3"])
+    lines: list[str] = []
+    client = Client("t1", fetch, refresh=lambda: next(fresh), log=lines.append)
+    assert client.get("/x") == {"a": 1}
+    with pytest.raises(CloudflareError, match="^GET /x: 9109 Invalid access token$"):
+        client.get("/x")
+    assert tokens == ["t1", "t2", "t2", "t3"]
+    assert lines.count("access token expired; refreshing") == 2
+
+
+def test_expired_token_without_refresh() -> None:
+    fetch = Pages([EXPIRED])
+    with pytest.raises(CloudflareError, match="9109 Invalid access token"):
+        Client("t", fetch).get("/x")
+    assert len(fetch.urls) == 1
+    assert api._error_code(b"not json") is None

@@ -127,7 +127,9 @@ def _note(args: argparse.Namespace, message: str) -> None:
 
 def run_dump(args: argparse.Namespace, system: credentials.System, fetch: Fetch) -> None:
     _note(args, "finding the API token")
-    client = Client(credentials.find_token(system), fetch, log=_log(args))
+    client = Client(
+        credentials.find_token(system), fetch, log=_log(args), refresh=lambda: credentials.find_token(system)
+    )
     text = dump.to_yaml(dump.normalize(dump.fetch(client, args.account)))
     if str(args.output) == "-":
         sys.stdout.write(text)
@@ -190,7 +192,14 @@ def _run(args: argparse.Namespace, system: credentials.System, fetch: Fetch, sen
     creates_token = args.command == "apply" and (args.health_token or args.rotate_health_token)
     scopes = [health_token.CREATE_SCOPE] if creates_token else []
     _note(args, "finding the API token")
-    client = Client(credentials.find_token(system, scopes=scopes), fetch, send=send, log=_log(args))
+    client = Client(
+        credentials.find_token(system, scopes=scopes),
+        fetch,
+        send=send,
+        log=_log(args),
+        # sudo and an upgrade on netrecon's host can outlast cf's access token.
+        refresh=lambda: credentials.find_token(system, scopes=scopes),
+    )
     if args.command == "check":
         return check.print_reports(dump.fetch(client, args.account), targets)
     return apply.run(client, args, targets)
