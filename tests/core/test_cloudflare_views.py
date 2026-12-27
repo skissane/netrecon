@@ -37,7 +37,7 @@ def test_page_shows_dump(admin_client: Client, fake: FakeAPI) -> None:
     response = admin_client.get("/admin/cloudflare/")
     assert response.status_code == 200
     assert response.context["text"] == (FIXTURES / "dump.yaml").read_text()
-    assert 'href="/admin/cloudflare/download/"' in response.content.decode()
+    assert 'action="/admin/cloudflare/download/"' in response.content.decode()
     assert '<code id="cloudflare-yaml">' in response.content.decode()
     assert 'data-copy="cloudflare-yaml" hidden>Copy YAML</button>' in response.content.decode()
     assert "core/copy.js" in response.content.decode()

@@ -26,11 +26,14 @@
         <strong>Fetch failed</strong>: <code>{{ error }}</code>
       </p>
     {% else %}
-      <p>
-        Live, read-only. Same as <code>netrecon-cf dump</code>.
-        <a href="{% url 'cloudflare_download' %}" class="button">Download YAML</a>
-        <button type="button" class="button" data-copy="cloudflare-yaml" hidden>Copy YAML</button>
-      </p>
+      {# A form, not a link, so the Download button matches the Copy button. #}
+      <form method="get" action="{% url 'cloudflare_download' %}">
+        <p>
+          Live, read-only. Same as <code>netrecon-cf dump</code>.
+          <button type="submit" class="button">Download YAML</button>
+          <button type="button" class="button" data-copy="cloudflare-yaml" hidden>Copy YAML</button>
+        </p>
+      </form>
       <pre><code id="cloudflare-yaml">{{ text }}</code></pre>
     {% endif %}
   </div>
