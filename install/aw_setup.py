@@ -20,6 +20,8 @@ OS user, with a port of its own. It:
   that runs awatcher on that port, and prints the API key for netrecon.
 
 It's idempotent, and ``--check`` checks all of that instead.
+GNOME turns user extensions off on the lock screen, so ``--check`` reports the
+window watcher as pending unless the user is at the desktop and it's unlocked.
 It uses only the standard library and must keep working on Python 3.12.
 """
 
@@ -592,7 +594,10 @@ def setup(args: argparse.Namespace, system: System, paths: Paths) -> None:
 # --- Checking -------------------------------------------------------------------
 
 
-OK, FAILED = "ok", "failed"
+OK, PENDING, FAILED = "ok", "pending", "failed"
+# How old the window watcher's last event can be while the user is at the desktop: awatcher sends one
+# every second, which aw-server merges into the current event.
+MAX_EVENT_AGE = 60
 
 
 @dataclasses.dataclass(frozen=True)
@@ -694,7 +699,7 @@ def read_user_state(home: Path, port: int, unit: Path) -> str:
 
 
 def check_window_watcher(system: System, base: str, api_key: str, buckets: Collection[str]) -> CheckResult:
-    """Check that aw-server's latest window event is there and has a title."""
+    """Check that aw-server's latest window event is recent and has a title."""
     bucket = f"aw-watcher-window_{system.hostname()}"
     if bucket not in buckets:
         return CheckResult("window watcher", FAILED, f"no {bucket} bucket")
@@ -705,10 +710,61 @@ def check_window_watcher(system: System, base: str, api_key: str, buckets: Colle
     event = events[0]
     started = datetime.fromisoformat(event["timestamp"])
     age = int((system.now() - started).total_seconds() - float(event.get("duration", 0)))
-    title = str(event.get("data", {}).get("title", "")).strip()
-    if not title:
-        return CheckResult("window watcher", FAILED, f"last event {age}s ago has no title; extension loaded?")
+    if age > MAX_EVENT_AGE:
+        return CheckResult("window watcher", FAILED, f"last event {age}s ago")
+    if not str(event.get("data", {}).get("title", "")).strip():
+        return CheckResult("window watcher", PENDING, f"last event {age}s ago has no title; no window focused?")
     return CheckResult("window watcher", OK, f"last event {age}s ago")
+
+
+def parse_properties(text: str) -> dict[str, str]:
+    """``loginctl show-*`` output: ``Name=value`` lines."""
+    return dict(line.partition("=")[::2] for line in text.splitlines() if "=" in line)
+
+
+def session_state(system: System, name: str) -> str:
+    """Whether the user's graphical session is in front and unlocked: "active", or what it is instead."""
+    try:
+        session = parse_properties(system.run(["loginctl", "show-user", name, "--property=Display"])).get("Display")
+    except SetupError:
+        return "not logged in"
+    if not session:
+        return "no graphical session"
+    shown = system.run(["loginctl", "show-session", session, "--property=Active", "--property=LockedHint"])
+    properties = parse_properties(shown)
+    if properties.get("Active") != "yes":
+        return "session in background"
+    if properties.get("LockedHint") == "yes":
+        return "screen locked"
+    return "active"
+
+
+def extension_running_state(system: System, bus: Path) -> str:
+    """As the user: the extension's state in their running GNOME Shell, such as ACTIVE or ERROR."""
+    output = system.run(
+        ["env", f"DBUS_SESSION_BUS_ADDRESS=unix:path={bus}", "gnome-extensions", "info", EXTENSION_UUID]
+    )
+    match = re.search(r"^\s*State:\s*(\S+)", output, re.MULTILINE)
+    return match[1] if match else "unknown"
+
+
+def check_session(system: System, paths: Paths, user: pwd.struct_passwd) -> list[CheckResult]:
+    """The user's graphical session, and the extension in it. GNOME turns user extensions off while
+    the screen is locked, so the window watcher can only be checked while the user is at the desktop."""
+    state = session_state(system, user.pw_name)
+    if state != "active":
+        return [CheckResult("session", PENDING, f"{user.pw_name}: {state}; check again while they're using it")]
+    results = [CheckResult("session", OK, f"{user.pw_name}: active")]
+    try:
+        bus = paths.session_bus(user.pw_uid)
+        running = system.as_user(user, lambda: extension_running_state(system, bus))
+    except SetupError as error:
+        results.append(CheckResult("extension running", FAILED, str(error)))
+    else:
+        # GNOME Shell 45 calls a running extension ENABLED, and later versions ACTIVE.
+        ok = running in ("ACTIVE", "ENABLED")
+        results.append(CheckResult("extension running", OK if ok else FAILED, running.lower()))
+    return results
 
 
 def check_watcher(system: System, paths: Paths, user: pwd.struct_passwd, port: int) -> list[CheckResult]:
@@ -729,6 +785,8 @@ def check_watcher(system: System, paths: Paths, user: pwd.struct_passwd, port: i
         results.append(CheckResult("extension for user", FAILED, str(error)))
     else:
         results.append(CheckResult("extension for user", OK if extension == "enabled" else FAILED, extension))
+    session = check_session(system, paths, user)
+    results += session
     base = f"http://127.0.0.1:{port}/api/0"
     try:
         status, _body = system.http_get(f"{base}/info", {})
@@ -744,7 +802,8 @@ def check_watcher(system: System, paths: Paths, user: pwd.struct_passwd, port: i
         results.append(CheckResult("server", FAILED, f"api key not enforced (HTTP {anonymous}, {authorized})"))
         return results
     results.append(CheckResult("server", OK, "listening, api key enforced"))
-    results.append(check_window_watcher(system, base, state["api_key"], json.loads(body or b"{}")))
+    if session[0].status == OK:
+        results.append(check_window_watcher(system, base, state["api_key"], json.loads(body or b"{}")))
     return results
 
 
@@ -760,9 +819,12 @@ def check(args: argparse.Namespace, system: System, paths: Paths) -> None:
     results += check_watcher(system, paths, user, args.port)
     for result in results:
         system.say(f"{result.status.upper():8} {result.name}: {result.detail}")
-    bad = [result for result in results if result.status != OK]
-    if bad:
-        raise SetupError(f"{len(bad)} of {len(results)} checks failed")
+    failed = [result for result in results if result.status == FAILED]
+    if failed:
+        raise SetupError(f"{len(failed)} of {len(results)} checks failed")
+    pending = [result for result in results if result.status == PENDING]
+    if pending:
+        raise SetupError(f"{len(pending)} of {len(results)} checks pending")
     system.say(f"All {len(results)} checks passed")
 
 
