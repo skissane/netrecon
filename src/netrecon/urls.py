@@ -4,6 +4,7 @@ from django.views.generic import RedirectView
 
 from netrecon.api.main import api
 from netrecon.collector.views import health_page, run_all_sources_now, run_source_now
+from netrecon.core.cloudflare_views import cloudflare_download, cloudflare_page
 from netrecon.core.deploy_views import deploy_status_view, start_deploy_view
 from netrecon.core.health import healthz
 from netrecon.core.htmx import htmx_admin_view
@@ -59,6 +60,8 @@ urlpatterns = [
     path("admin/upgrade/status/", htmx_admin_view(upgrade_status_partial), name="upgrade_status"),
     path("admin/upgrade/start/", admin.site.admin_view(start_upgrade), name="upgrade_start"),
     path("admin/settings/", admin.site.admin_view(settings_page), name="settings"),
+    path("admin/cloudflare/", admin.site.admin_view(cloudflare_page), name="cloudflare"),
+    path("admin/cloudflare/download/", admin.site.admin_view(cloudflare_download), name="cloudflare_download"),
     path(
         "admin/settings/fingerbank-key/",
         admin.site.admin_view(set_fingerbank_api_key),

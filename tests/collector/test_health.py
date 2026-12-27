@@ -1081,7 +1081,7 @@ def test_published_app_health(settings: Settings, monkeypatch: pytest.MonkeyPatc
 @pytest.mark.django_db
 def test_cloudflare_health_deadline(settings: Settings, monkeypatch: pytest.MonkeyPatch) -> None:
     times = iter([0.0, 6.0])
-    monkeypatch.setattr(health, "monotonic", lambda: next(times))
+    monkeypatch.setattr(api, "monotonic", lambda: next(times))
 
     def fetch(url: str, token: str, *, timeout: float) -> tuple[int, bytes]:
         raise AssertionError("fetched after the deadline")

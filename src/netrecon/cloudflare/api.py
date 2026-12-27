@@ -5,6 +5,7 @@ import urllib.error
 import urllib.parse
 import urllib.request
 from collections.abc import Callable, Mapping
+from time import monotonic
 from typing import Any
 
 BASE_URL = "https://api.cloudflare.com/client/v4"
@@ -26,6 +27,19 @@ class CloudflareError(Exception):
 def urllib_fetch(url: str, token: str, *, timeout: float = TIMEOUT) -> tuple[int, bytes]:
     request = urllib.request.Request(url, headers={"Authorization": f"Bearer {token}", "Accept": "application/json"})
     return _open(request, timeout)
+
+
+def budgeted_fetch(seconds: float) -> Fetch:
+    """A fetch whose requests share one budget of ``seconds``, across all pages."""
+    deadline = monotonic() + seconds
+
+    def fetch(url: str, token: str) -> tuple[int, bytes]:
+        remaining = deadline - monotonic()
+        if remaining <= 0:
+            raise CloudflareError(f"{urllib.parse.urlsplit(url).path}: timed out")
+        return urllib_fetch(url, token, timeout=remaining)
+
+    return fetch
 
 
 def urllib_send(url: str, token: str, method: str, payload: JSONObject) -> tuple[int, bytes]:

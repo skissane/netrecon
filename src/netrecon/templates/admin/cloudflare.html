@@ -1,0 +1,30 @@
+{% extends "admin/base_site.html" %}
+
+{% comment %}
+  The live Cloudflare configuration, as netrecon-cf dump writes it (core/cloudflare_views.py).
+{% endcomment %}
+{% block breadcrumbs %}
+  <ol class="breadcrumbs">
+    <li><a href="{% url 'admin:index' %}">Home</a></li>
+    <li aria-current="page">Cloudflare</li>
+  </ol>
+{% endblock breadcrumbs %}
+{% block content %}
+  <div id="content-main">
+    {% if not token_set %}
+      <p>
+        No API token. Set with <code>install.py --cf-api-token</code>.
+      </p>
+    {% elif error %}
+      <p>
+        <strong>Fetch failed</strong>: <code>{{ error }}</code>
+      </p>
+    {% else %}
+      <p>
+        Live, read-only. Same as <code>netrecon-cf dump</code>.
+        <a href="{% url 'cloudflare_download' %}" class="button">Download YAML</a>
+      </p>
+      <pre><code>{{ text }}</code></pre>
+    {% endif %}
+  </div>
+{% endblock content %}

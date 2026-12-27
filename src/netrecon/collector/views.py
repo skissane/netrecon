@@ -86,6 +86,7 @@ def health_page(request: HttpRequest) -> HttpResponse:
         "can_upgrade": can_upgrade,
         "upgrade_active": upgrade_active,
         "preflight_reason": preflight_reason,
+        "cf_api_token_set": bool(settings.NETRECON_CF_API_TOKEN),
     }
     return TemplateResponse(request, "admin/health.html", context)
 
