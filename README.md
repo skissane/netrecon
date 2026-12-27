@@ -238,7 +238,9 @@ Use `--account` if the token reaches more than one account, and `-o -` to print 
 
 `uv run netrecon-cf check --ssh HOST` checks the live configuration against what netrecon needs: an Access application covering its hostname whose policies allow only its users' emails, a tunnel ingress rule routing to its web port with matching `originRequest.access` settings if enabled, and a proxied CNAME DNS record pointing at that tunnel.
 It gets the public hostnames, web port and active users' emails from netrecon by running `export_published_apps` on `HOST`, so your user there needs to be in the `docker` group.
-If netrecon is down or its settings are wrong, give `--hostname netrecon.example.com --email owner@example.com` (repeatable) and `--port` (default `8000`), with or without `--ssh`.
+On netrecon's host itself, leave out `--ssh`.
+If netrecon is down or its settings are wrong, give `--hostname netrecon.example.com --email owner@example.com` (repeatable) and `--port` (default `8000`).
+Those check only netrecon itself, unless you give `--ssh` or `--apps` as well.
 It also prints the `install.py --cf-access-team=... --cf-access-aud=...` flags for the matched application and exits non-zero if any check fails.
 Policy rules other than email and everyone rules fail the check, since it can't tell whom they let in.
 
@@ -260,7 +262,7 @@ The installer keeps the token on upgrade, hides it in dry runs and clears it wit
 ### Published apps
 
 `netrecon-cf` can also put other HTTP apps on netrecon's host behind Cloudflare Access, each with its own hostname.
-Add them in the admin under **Published apps**, and `check --ssh` and `apply --ssh` cover them too.
+Add them in the admin under **Published apps**, and `check` and `apply` cover them too.
 There is one plan and one prompt for everything, and an app that can't be planned stops the whole run.
 netrecon is on the internet, so read each hostname, port and email in the plan before you confirm it.
 The plan also names the emails that a replaced policy no longer allows.

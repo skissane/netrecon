@@ -15,7 +15,7 @@ PROG = "netrecon-cf"
 # src/netrecon/cloudflare/cli.py -> the checkout's root.
 REPO_ROOT = Path(__file__).resolve().parents[3]
 DEFAULT_OUTPUT = REPO_ROOT / "local" / "cloudflare" / "dump.yaml"
-EXPORT_COMMAND = "docker exec netrecon-web-1 python manage.py export_published_apps"
+EXPORT_COMMAND = ("docker", "exec", "netrecon-web-1", "python", "manage.py", "export_published_apps")
 
 
 def parse_args(argv: Sequence[str] | None) -> argparse.Namespace:
@@ -32,7 +32,7 @@ def parse_args(argv: Sequence[str] | None) -> argparse.Namespace:
     )
     common = argparse.ArgumentParser(add_help=False)
     common.add_argument("--account", help="account id or name (default: the only account)")
-    common.add_argument("--hostname", help="public hostname serving netrecon (default: from --ssh or --apps)")
+    common.add_argument("--hostname", help="public hostname serving netrecon (default: ask netrecon)")
     common.add_argument(
         "--email",
         action="append",
@@ -45,8 +45,8 @@ def parse_args(argv: Sequence[str] | None) -> argparse.Namespace:
         help=f"netrecon web port (default: {check.DEFAULT_WEB_PORT})",
     )
     source = common.add_mutually_exclusive_group()
-    source.add_argument("--ssh", metavar="HOST", help="get netrecon's settings and published apps from its host")
-    source.add_argument("--apps", type=Path, metavar="FILE", help="read them from export_published_apps' output")
+    source.add_argument("--ssh", metavar="HOST", help="netrecon's host, to ask over SSH (default: this machine)")
+    source.add_argument("--apps", type=Path, metavar="FILE", help="read export_published_apps' output instead")
     commands.add_parser("check", parents=[common], help="check the configuration against what netrecon needs")
     action = commands.add_parser("apply", parents=[common], help="fix the configuration so check passes")
     action.add_argument("--yes", action="store_true", help="skip confirmation")
@@ -64,8 +64,6 @@ def _own_flags_problem(args: argparse.Namespace) -> str | None:
     """What's wrong with the flags describing netrecon's own entry, if anything."""
     if args.hostname is None:
         origin = getattr(args, "origin", None)
-        if args.ssh is None and args.apps is None:
-            return "give --ssh, --apps or --hostname"
         return "--email, --port and --origin need --hostname" if args.emails or args.port or origin else None
     if not args.emails:
         return "--hostname needs --email"
@@ -113,13 +111,16 @@ def _own_app(args: argparse.Namespace) -> published.App | None:
     )
 
 
-def _ssh_export(host: str) -> bytes:
-    """The export from netrecon's host; ssh asks for any password on the terminal and prints its own errors."""
-    result = subprocess.run(
-        ["ssh", "--", host, EXPORT_COMMAND], stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, check=False
-    )
+def _run_export(host: str | None) -> bytes:
+    """The export from netrecon's host, or this machine; ssh and docker print their own errors to the terminal."""
+    command = EXPORT_COMMAND if host is None else ("ssh", "--", host, " ".join(EXPORT_COMMAND))
+    hint = "; use --ssh HOST if netrecon runs elsewhere" if host is None else ""
+    try:
+        result = subprocess.run(command, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, check=False)
+    except FileNotFoundError:
+        raise published.AppError(f"{command[0]}: command not found{hint}") from None
     if result.returncode:
-        raise published.AppError(f"{host}: export failed (exit {result.returncode})")
+        raise published.AppError(f"{host or 'netrecon'}: export failed (exit {result.returncode}){hint}")
     return result.stdout
 
 
@@ -127,8 +128,8 @@ def _targets(args: argparse.Namespace) -> list[published.App]:
     own = _own_app(args)
     if own is not None and args.ssh is None and args.apps is None:
         return [own]
-    source = args.apps if args.ssh is None else args.ssh
-    data = args.apps.read_bytes() if args.ssh is None else _ssh_export(args.ssh)
+    source = args.apps or args.ssh or "netrecon"
+    data = args.apps.read_bytes() if args.apps else _run_export(args.ssh)
     try:
         targets = published.parse_export(data).targets(own)
     except published.AppError as e:

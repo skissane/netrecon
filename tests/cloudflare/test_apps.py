@@ -161,15 +161,15 @@ def test_missing_apps_file(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -
     assert capsys.readouterr().err == f"netrecon-cf: {tmp_path / 'nope'}: No such file or directory\n"
 
 
-class FakeSSH:
-    """An ``ssh`` on ``PATH`` that records its arguments, and prints and returns what it's told."""
+class FakeCommand:
+    """A command on ``PATH`` that records its arguments, and prints and returns what it's told."""
 
-    def __init__(self, directory: Path) -> None:
+    def __init__(self, directory: Path, name: str) -> None:
         self.args = directory / "args"
         self.output = directory / "output"
         self.status = directory / "status"
         self.reply(b"")
-        script = directory / "ssh"
+        script = directory / name
         script.write_text(
             f"#!/bin/sh\nprintf '%s\\n' \"$@\" >'{self.args}'\ncat '{self.output}'\nexit $(cat '{self.status}')\n"
         )
@@ -181,21 +181,27 @@ class FakeSSH:
 
 
 @pytest.fixture
-def ssh(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> FakeSSH:
+def ssh(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> FakeCommand:
     directory = tmp_path / "bin"
     directory.mkdir()
     monkeypatch.setenv("PATH", f"{directory}{os.pathsep}{os.environ['PATH']}")
-    return FakeSSH(directory)
+    return FakeCommand(directory, "ssh")
+
+
+@pytest.fixture
+def docker(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> FakeCommand:
+    monkeypatch.setenv("PATH", f"{tmp_path}{os.pathsep}{os.environ['PATH']}")
+    return FakeCommand(tmp_path, "docker")
 
 
 def test_ssh_needs_no_other_flags(
-    ssh: FakeSSH, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+    ssh: FakeCommand, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
     api = AppsAPI()
     ssh.reply(published.to_yaml(Export((NETRECON,), (WIKI,))).encode())
     monkeypatch.setattr("builtins.input", lambda prompt: "y")
     assert cli.main(["apply", "--ssh", "host"], system(), api, send=api.send) == 0
-    assert ssh.args.read_text().splitlines() == ["--", "host", cli.EXPORT_COMMAND]
+    assert ssh.args.read_text().splitlines() == ["--", "host", " ".join(cli.EXPORT_COMMAND)]
     out = capsys.readouterr().out
     assert "  netrecon.example.com: port 8000, allow owner@example.com\n" in out
     assert out.count("All 5 checks passed") == 2
@@ -203,7 +209,25 @@ def test_ssh_needs_no_other_flags(
     assert cli.main(["check", "--ssh", "host"], system(), api) == 0
 
 
-def test_flags_override_the_exported_entry(ssh: FakeSSH, capsys: pytest.CaptureFixture[str]) -> None:
+def test_runs_on_the_host_itself(docker: FakeCommand, capsys: pytest.CaptureFixture[str]) -> None:
+    docker.reply(published.to_yaml(Export((NETRECON,), ())).encode())
+    assert cli.main(["check"], system(), AppsAPI()) == 0
+    assert docker.args.read_text().splitlines() == list(cli.EXPORT_COMMAND[1:])
+    capsys.readouterr()
+    docker.reply(b"", 1)
+    assert cli.main(["check"], system(), AppsAPI()) == 1
+    hint = "use --ssh HOST if netrecon runs elsewhere"
+    assert capsys.readouterr().err == f"netrecon-cf: netrecon: export failed (exit 1); {hint}\n"
+
+
+def test_no_docker(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]) -> None:
+    monkeypatch.setenv("PATH", str(tmp_path))
+    assert cli.main(["check"], system(), AppsAPI()) == 1
+    hint = "use --ssh HOST if netrecon runs elsewhere"
+    assert capsys.readouterr().err == f"netrecon-cf: docker: command not found; {hint}\n"
+
+
+def test_flags_override_the_exported_entry(ssh: FakeCommand, capsys: pytest.CaptureFixture[str]) -> None:
     # As when netrecon has the wrong settings.
     wrong = App("netrecon.example.com", 1, ("wrong@example.com",))
     ssh.reply(published.to_yaml(Export((wrong,), ())).encode())
@@ -211,7 +235,7 @@ def test_flags_override_the_exported_entry(ssh: FakeSSH, capsys: pytest.CaptureF
     assert "allows only owner@example.com" in capsys.readouterr().out
 
 
-def test_plan_names_removed_emails(ssh: FakeSSH, capsys: pytest.CaptureFixture[str]) -> None:
+def test_plan_names_removed_emails(ssh: FakeCommand, capsys: pytest.CaptureFixture[str]) -> None:
     api = AppsAPI()
     ssh.reply(published.to_yaml(Export((App(NETRECON.hostname, 8000, ("new@example.com",)),), ())).encode())
     assert cli.main(["apply", "--ssh", "host", "--dry-run"], system(), api, send=api.send) == 0
@@ -226,7 +250,9 @@ def test_plan_names_removed_emails(ssh: FakeSSH, capsys: pytest.CaptureFixture[s
         (b"netrecon: []\napps: []\n", 0, "no public hostnames or published apps"),
     ],
 )
-def test_ssh_errors(ssh: FakeSSH, output: bytes, status: int, message: str, capsys: pytest.CaptureFixture[str]) -> None:
+def test_ssh_errors(
+    ssh: FakeCommand, output: bytes, status: int, message: str, capsys: pytest.CaptureFixture[str]
+) -> None:
     ssh.reply(output, status)
     api = AppsAPI()
     assert cli.main(["apply", "--ssh", "host", "--yes"], system(), api, send=api.send) == 1
@@ -237,7 +263,6 @@ def test_ssh_errors(ssh: FakeSSH, output: bytes, status: int, message: str, caps
 @pytest.mark.parametrize(
     "argv",
     [
-        ["check"],
         ["check", "--ssh", "host", "--email", "owner@example.com"],
         ["check", "--ssh", "host", "--port", "8000"],
         ["apply", "--ssh", "host", "--origin", "web"],
