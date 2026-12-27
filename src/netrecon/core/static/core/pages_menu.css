@@ -45,6 +45,8 @@
   text-align: left;
   text-transform: none;
   letter-spacing: normal;
+  /* The top bar's 300 is too thin to read at this size. */
+  font-weight: 400;
   white-space: nowrap;
 }
 

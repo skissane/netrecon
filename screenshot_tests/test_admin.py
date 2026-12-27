@@ -309,7 +309,9 @@ def page(network: fake_network.FakeNetwork, admin: User, live_server: LiveServer
 def _screenshot(page: Page, name: str) -> None:
     for color_scheme in ("light", "dark"):
         page.emulate_media(color_scheme=color_scheme)
-        page.screenshot(path=SCREENSHOT_DIR / f"{name}-{color_scheme}.png", full_page=True)
+        # Finishes the admin's colour transitions on links, which would
+        # otherwise still show the previous scheme's colours.
+        page.screenshot(path=SCREENSHOT_DIR / f"{name}-{color_scheme}.png", full_page=True, animations="disabled")
 
 
 @pytest.mark.parametrize(
