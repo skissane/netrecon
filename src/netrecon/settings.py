@@ -150,6 +150,23 @@ def _env_cf_access_aud(name: str) -> str:
 NETRECON_CF_ACCESS_TEAM_DOMAIN = _env_cf_access_team_domain("NETRECON_CF_ACCESS_TEAM_DOMAIN")
 NETRECON_CF_ACCESS_AUD = _env_cf_access_aud("NETRECON_CF_ACCESS_AUD")
 
+# Optional deploys from CI (#283): the AUD of the deploy endpoint's own Access
+# application, and the client IDs of the service tokens allowed to deploy. Both
+# and the team domain must be set to enable.
+NETRECON_CF_DEPLOY_AUD = _env_cf_access_aud("NETRECON_CF_DEPLOY_AUD")
+_CLIENT_ID = re.compile(r"[A-Za-z0-9._-]+")
+
+
+def _env_client_ids(name: str) -> frozenset[str]:
+    ids = _env_list(name)
+    for value in ids:
+        if not _CLIENT_ID.fullmatch(value):
+            raise ImproperlyConfigured(f"{name} must be service token client IDs, not {value!r}.")
+    return frozenset(ids)
+
+
+NETRECON_CF_DEPLOY_CLIENT_IDS = _env_client_ids("NETRECON_CF_DEPLOY_CLIENT_IDS")
+
 # Optional read-only Cloudflare API token for the Health page's drift check, and
 # the host port its tunnel ingress rule should name.
 NETRECON_CF_API_TOKEN = os.environ.get("NETRECON_CF_API_TOKEN", "").strip()

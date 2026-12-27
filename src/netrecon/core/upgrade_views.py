@@ -55,19 +55,13 @@ def start_upgrade(request: HttpRequest) -> HttpResponse:
     if snapshot.is_active:
         messages.info(request, "upgrade already running")
         return redirect("upgrade")
-    if upgrade_dir is None:
-        messages.error(request, "upgrade dir not configured")
+    problem = upgrade.request_problem(upgrade_dir, snapshot)
+    if problem is not None or upgrade_dir is None:
+        messages.error(request, problem or "upgrade dir not configured")
         return redirect("health")
     banner = update_banner(now)
     if banner is None:
         messages.warning(request, "no update available")
-        return redirect("health")
-    if snapshot.status_error:
-        messages.error(request, snapshot.status_error)
-        return redirect("health")
-    if snapshot.preflight is None or not snapshot.preflight.ok:
-        reason = (snapshot.preflight.reason if snapshot.preflight else None) or "preflight failed"
-        messages.error(request, f"preflight failed: {reason}")
         return redirect("health")
     try:
         upgrade.write_request(

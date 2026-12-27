@@ -53,6 +53,16 @@ def parse_args(argv: Sequence[str] | None) -> argparse.Namespace:
     action.add_argument("--dry-run", action="store_true", help="only print the plan")
     action.add_argument("--tunnel", help="remote tunnel id or name for new routes (default: netrecon's)")
     action.add_argument("--origin", help="netrecon's HTTP origin hostname (default for new rules: localhost)")
+    action.add_argument(
+        "--deploy",
+        action="store_true",
+        help="also set up CI's deploy application and token, passing it to --ssh HOST, then to gh secret set",
+    )
+    action.add_argument(
+        "--rotate-deploy-token",
+        action="store_true",
+        help="give the deploy service token a new secret and store it (implies --deploy)",
+    )
     args = parser.parse_args(argv)
     if args.command in ("check", "apply"):
         if problem := _own_flags_problem(args):

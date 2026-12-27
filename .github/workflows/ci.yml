@@ -204,6 +204,41 @@ jobs:
           archive: netrecon-image.tar
           sha-prefix: sha-
 
+  # Deploys each master commit once its image is on GHCR (#283): it asks
+  # netrecon, through Cloudflare Access with a service token, to upgrade to
+  # it, and fails if the upgrade does. The token is in the deploy environment,
+  # which only master can deploy to. It does nothing until DEPLOY_HOSTNAME is
+  # set. See docs/maintenance.md.
+  deploy:
+    needs: publish
+    if: ${{ !cancelled() && needs.publish.result == 'success' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    environment: deploy
+    permissions:
+      contents: read
+    # One deploy at a time, in order; an older commit's finds master moved on.
+    concurrency:
+      group: deploy
+      cancel-in-progress: false
+      queue: max
+
+    steps:
+      - uses: actions/checkout@v7.0.1
+        with:
+          persist-credentials: false
+          sparse-checkout: install/ci_deploy.py
+          sparse-checkout-cone-mode: false
+
+      # Standard library only, on the runner's python3.
+      - name: Deploy
+        run: python3 install/ci_deploy.py
+        env:
+          DEPLOY_HOSTNAME: ${{ secrets.DEPLOY_HOSTNAME }}
+          DEPLOY_CLIENT_ID: ${{ secrets.DEPLOY_CLIENT_ID }}
+          DEPLOY_CLIENT_SECRET: ${{ secrets.DEPLOY_CLIENT_SECRET }}
+          DEPLOY_SHA: ${{ github.sha }}
+
   # Dependents check this job's outputs themselves, as its ancestor
   # dependabot-fix is skipped on most runs.
   coverage:

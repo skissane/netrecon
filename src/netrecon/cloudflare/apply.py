@@ -3,20 +3,40 @@
 One plan covers every app. They're planned in turn against a copy of the
 configuration that includes the earlier ones' ingress rules, as a tunnel's rules
 are written all at once.
+
+With ``--deploy``, it also sets up the deploy application CI deploys netrecon
+through (#283): a service token, an application for netrecon's deploy path that
+lets in only that token, and the tunnel's Access check for its AUD. With
+``--ssh``, it then passes the new token to netrecon's host with ``sudo
+netrecon-upgrade``. Last, it stores the token in GitHub's ``deploy`` environment
+with ``gh secret set``, as Cloudflare shows the secret only once. It refreshes a
+token that expires soon. If the
+account has no notification for expiring service tokens, it adds one that emails
+netrecon's users.
 """
 
 import argparse
+import shlex
+import subprocess
+import sys
 from collections.abc import Collection, Mapping, Sequence
 from copy import deepcopy
 from dataclasses import dataclass, field
+from datetime import UTC, datetime
+from pathlib import Path
 from typing import Any
 from urllib.parse import urlsplit
 
-from netrecon.cloudflare import check, dump
+from netrecon.cloudflare import check, deploy, dump
 from netrecon.cloudflare.api import Client, CloudflareError, JSONObject
 from netrecon.cloudflare.published import ORIGIN, App
 
 APP_ID = "{app_id}"
+# src/netrecon/cloudflare/apply.py -> the checkout's root, whose GitHub repository gh sets secrets in.
+REPO_ROOT = Path(__file__).resolve().parents[3]
+GITHUB_ENVIRONMENT = "deploy"
+DEPLOY_NAME = "netrecon deploy"
+ALERT_NAME = "Expiring Access service tokens"
 
 
 @dataclass
@@ -42,6 +62,54 @@ class TunnelChange:
     routes: list[str] = field(default_factory=list)
     # Rules' originRequest.access by hostname, whose audTag waits for a new Access application's AUD.
     pending: dict[str, JSONObject] = field(default_factory=dict)
+    # And those whose audTag waits for a new deploy application's AUD.
+    deploy_pending: dict[str, JSONObject] = field(default_factory=dict)
+
+
+@dataclass
+class DeployChange:
+    """The deploy application's changes: create it all, or refresh or rotate its tokens, and the expiry alert."""
+
+    hostname: str
+    create: bool = False
+    refresh: list[deploy.Token] = field(default_factory=list)
+    rotate: deploy.Token | None = None
+    # Who Cloudflare's expiring service token alert emails, if it needs creating.
+    alert_emails: list[str] = field(default_factory=list)
+    # netrecon's host, to pass a new token's install flags to over SSH.
+    ssh_host: str | None = None
+
+    def descriptions(self) -> list[str]:
+        """The changes in Cloudflare, made before the tunnels'."""
+        if self.create:
+            lines = [
+                f"create service token {DEPLOY_NAME} {self.hostname}",
+                f"create Access application {deploy.domain(self.hostname)}",
+                f'create Access policy "{DEPLOY_NAME}": service auth for that token only',
+            ]
+        else:
+            lines = [f"refresh service token {_token_name(t)} (expires {t.expires_at:%Y-%m-%d})" for t in self.refresh]
+        if self.rotate is not None:
+            lines.append(f"rotate service token {_token_name(self.rotate)}'s secret")
+        if self.alert_emails:
+            lines.append(f'create notification "{ALERT_NAME}": email {", ".join(self.alert_emails)}')
+        return lines
+
+    def last(self) -> list[str]:
+        """What follows every change in Cloudflare: telling netrecon's host, then GitHub, about a new secret."""
+        lines = []
+        if self.create:
+            host = f"on {self.ssh_host}" if self.ssh_host else "(printed, without --ssh)"
+            lines.append(f"run sudo netrecon-upgrade --cf-deploy-aud=... --cf-deploy-client-ids=... {host}")
+        if self.create or self.rotate is not None:
+            lines.append(
+                f"set GitHub secrets DEPLOY_HOSTNAME, DEPLOY_CLIENT_ID and DEPLOY_CLIENT_SECRET in {GITHUB_ENVIRONMENT}"
+            )
+        return lines
+
+
+def _token_name(token: deploy.Token) -> str:
+    return token.name or token.id
 
 
 @dataclass
@@ -49,10 +117,12 @@ class Plan:
     access: list[Change] = field(default_factory=list)
     tunnels: dict[str, TunnelChange] = field(default_factory=dict)
     dns: list[Change] = field(default_factory=list)
+    deploy: DeployChange | None = None
 
     def descriptions(self) -> list[str]:
         tunnels = [f"update tunnel {t.label}: {route}" for t in self.tunnels.values() for route in t.routes]
-        return [c.description for c in self.access] + tunnels + [c.description for c in self.dns]
+        deploys, last = (self.deploy.descriptions(), self.deploy.last()) if self.deploy is not None else ([], [])
+        return [c.description for c in self.access] + deploys + tunnels + [c.description for c in self.dns] + last
 
 
 def _covers(app: Mapping[str, Any], host: str) -> bool:
@@ -180,16 +250,28 @@ def _set_service(rule: JSONObject, target: App) -> None:
     rule["service"] = f"http://{origin}:{target.port}"
 
 
-def _set_access(rule: JSONObject, raw: JSONObject, report: check.CheckReport, new_app: bool) -> JSONObject:
+def _set_access(
+    rule: JSONObject, raw: JSONObject, report: check.CheckReport, new_app: bool, deploy_aud: str | None
+) -> JSONObject:
     auth_domain = (raw.get("organization") or {}).get("auth_domain") or ""
     team = dump.host(auth_domain).removesuffix(check.CF_ACCESS_SUFFIX)
     if not team:
         raise CloudflareError("no Zero Trust team domain")
     if not report.aud and not new_app:
         raise CloudflareError("Access application has no AUD")
-    access: JSONObject = {"required": True, "teamName": team, "audTag": [report.aud]}
+    access: JSONObject = {"required": True, "teamName": team, "audTag": deploy.audiences(report.aud or "", deploy_aud)}
     rule.setdefault("originRequest", {})["access"] = access
     return access
+
+
+def _tunnel_change(plan: Plan, tunnel: JSONObject, base: str) -> TunnelChange:
+    """The plan's change to ``tunnel``, made when first needed, from the configuration as it was."""
+    if tunnel["id"] not in plan.tunnels:
+        configuration = tunnel["configuration"]
+        path = f"{base}/cfd_tunnel/{tunnel['id']}/configurations"
+        old = deepcopy(configuration.get("config"))
+        plan.tunnels[tunnel["id"]] = TunnelChange(path, check.label(tunnel), old, configuration)
+    return plan.tunnels[tunnel["id"]]
 
 
 def _ingress(
@@ -200,11 +282,7 @@ def _ingress(
     if not failed & {check.TUNNEL_INGRESS, check.TUNNEL_ACCESS}:
         return
     host, configuration = target.hostname, tunnel["configuration"]
-    if tunnel["id"] not in plan.tunnels:
-        path = f"{base}/cfd_tunnel/{tunnel['id']}/configurations"
-        old = deepcopy(configuration.get("config"))
-        plan.tunnels[tunnel["id"]] = TunnelChange(path, check.label(tunnel), old, configuration)
-    change = plan.tunnels[tunnel["id"]]
+    change = _tunnel_change(plan, tunnel, base)
     config = configuration["config"] = configuration.get("config") or {}
     config["ingress"] = config.get("ingress") or []
     rule = _route_rule(config["ingress"], host)
@@ -212,7 +290,7 @@ def _ingress(
         _set_service(rule, target)
     route = f"{host} -> {rule.get('service')}"
     if check.TUNNEL_ACCESS in failed:
-        access = _set_access(rule, raw, report, check.ACCESS_APP in failed)
+        access = _set_access(rule, raw, report, check.ACCESS_APP in failed, deploy.app_aud(raw, host))
         if not report.aud:
             change.pending[host] = access
         route += f", Access check for team {access['teamName']}"
@@ -247,14 +325,16 @@ def _created(created: Mapping[str, JSONObject], host: str, key: str) -> str:
 
 def _update_tunnel(client: Client, change: TunnelChange, created: Mapping[str, JSONObject]) -> None:
     for host, access in change.pending.items():
-        access["audTag"] = [_created(created, host, "aud")]
+        access["audTag"][0] = _created(created, host, "aud")
+    for host, access in change.deploy_pending.items():
+        access["audTag"].append(_created(created, deploy.domain(host), "aud"))
     current = client.get(change.path)
     if not current or current.get("config") != change.old:
         raise CloudflareError("tunnel configuration changed; run apply again")
     client.write("PUT", change.path, {"config": change.configuration["config"]})
 
 
-def _execute(client: Client, plan: Plan) -> None:
+def _execute(client: Client, plan: Plan, base: str) -> None:
     created: dict[str, JSONObject] = {}
     for change in plan.access:
         path = change.path
@@ -263,17 +343,150 @@ def _execute(client: Client, plan: Plan) -> None:
         result = client.write(change.method, path, change.payload)
         if path.endswith("/apps"):
             created[change.host] = result
-    for tunnel in plan.tunnels.values():
-        _update_tunnel(client, tunnel, created)
-    for change in plan.dns:
-        client.write(change.method, change.path, change.payload)
+    # New secrets go to GitHub last, once netrecon's host trusts the token, so a deploy can't start too early.
+    # They go there even if a write fails, as Cloudflare never shows them again.
+    secrets: list[JSONObject] = []
+    try:
+        if plan.deploy is not None:
+            _execute_deploy(client, plan.deploy, base, created, secrets)
+        for tunnel in plan.tunnels.values():
+            _update_tunnel(client, tunnel, created)
+        for change in plan.dns:
+            client.write(change.method, change.path, change.payload)
+        if plan.deploy is not None and plan.deploy.create:
+            _configure_host(plan.deploy, created, str(secrets[0].get("client_id")))
+    finally:
+        if plan.deploy is not None:
+            for token in secrets:
+                _store_token(plan.deploy.hostname, token)
+
+
+def configure_host(host: str, flags: Sequence[str]) -> None:
+    """Run ``sudo netrecon-upgrade`` with ``flags`` on ``host`` over SSH, with a terminal for sudo."""
+    command = ["ssh", "-t", "--", host, shlex.join(["sudo", "netrecon-upgrade", *flags])]
+    try:
+        result = subprocess.run(command, check=False)
+    except FileNotFoundError:
+        raise CloudflareError("ssh: command not found") from None
+    if result.returncode:
+        raise CloudflareError(f"{host}: netrecon-upgrade failed (exit {result.returncode})")
+
+
+def _configure_host(change: DeployChange, created: Mapping[str, JSONObject], client_id: str) -> None:
+    """Pass the new deploy application's AUD and token to netrecon's host, or print the command without --ssh."""
+    flags = [
+        f"--cf-deploy-aud={_created(created, deploy.domain(change.hostname), 'aud')}",
+        f"--cf-deploy-client-ids={client_id}",
+    ]
+    command = shlex.join(["sudo", "netrecon-upgrade", *flags])
+    if change.ssh_host is None:
+        print(f"on netrecon's host, run: {command}")
+        return
+    print(f"{change.ssh_host}: {command}")
+    try:
+        configure_host(change.ssh_host, flags)
+    except CloudflareError as e:
+        raise CloudflareError(f"{e}; run {command} there") from e
+
+
+def set_github_secret(name: str, value: str) -> None:
+    """Store ``value`` as ``name`` in the checkout's repository's deploy environment, passing it on stdin."""
+    command = ["gh", "secret", "set", name, "--env", GITHUB_ENVIRONMENT]
+    try:
+        result = subprocess.run(command, input=value, text=True, cwd=REPO_ROOT, capture_output=True, check=False)
+    except FileNotFoundError:
+        raise CloudflareError("gh: command not found") from None
+    if result.returncode:
+        detail = (result.stderr or result.stdout).strip() or f"exit {result.returncode}"
+        raise CloudflareError(f"gh secret set {name}: {detail}")
+
+
+def _store_token(hostname: str, token: JSONObject) -> None:
+    """Store a new or rotated token in GitHub, as Cloudflare never shows its secret again."""
+    client_id = token.get("client_id")
+    secret = token.get("client_secret")
+    if not isinstance(client_id, str) or not isinstance(secret, str) or not client_id or not secret:
+        raise CloudflareError("service token has no client ID or secret")
+    try:
+        set_github_secret("DEPLOY_HOSTNAME", hostname)
+        set_github_secret("DEPLOY_CLIENT_ID", client_id)
+        set_github_secret("DEPLOY_CLIENT_SECRET", secret)
+    except CloudflareError as e:
+        raise CloudflareError(f"{e}; fix it, then run apply --deploy --rotate-deploy-token") from e
+    print(f"stored the deploy secrets in GitHub environment {GITHUB_ENVIRONMENT}")
+
+
+def _execute_deploy(
+    client: Client, change: DeployChange, base: str, created: dict[str, JSONObject], secrets: list[JSONObject]
+) -> None:
+    """Make the deploy application's changes, adding each new secret to ``secrets`` for storing."""
+    tokens = f"{base}/access/service_tokens"
+    if change.create:
+        name = f"{DEPLOY_NAME} {change.hostname}"
+        token = client.write("POST", tokens, {"name": name, "duration": deploy.TOKEN_DURATION})
+        secrets.append(token)
+        domain = deploy.domain(change.hostname)
+        app = client.write("POST", f"{base}/access/apps", {"type": "self_hosted", "domain": domain, "name": name})
+        created[domain] = app
+        policy = {
+            "name": DEPLOY_NAME,
+            "decision": deploy.NON_IDENTITY,
+            "precedence": 1,
+            "include": [{"service_token": {"token_id": _created({"": token}, "", "id")}}],
+            "exclude": [],
+            "require": [],
+        }
+        client.write("POST", f"{base}/access/apps/{_created(created, domain, 'id')}/policies", policy)
+    for expiring in change.refresh:
+        client.write("POST", f"{tokens}/{expiring.id}/refresh", {})
+    if change.rotate is not None:
+        secrets.append(client.write("POST", f"{tokens}/{change.rotate.id}/rotate", {}))
+    if change.alert_emails:
+        alert = {
+            "name": ALERT_NAME,
+            "alert_type": deploy.EXPIRY_ALERT_TYPE,
+            "enabled": True,
+            "mechanisms": {"email": [{"id": email} for email in change.alert_emails]},
+        }
+        client.write("POST", f"{base}/alerting/v3/policies", alert)
+
+
+def _plan_deploy(plan: Plan, raw: JSONObject, target: App, base: str, *, rotate: bool) -> None:
+    """The deploy application's changes for netrecon at ``target``, in ``plan``."""
+    host = target.hostname
+    apps = deploy.find_apps(raw, host)
+    if len(apps) > 1:
+        raise CloudflareError(f"multiple Access applications cover {deploy.domain(host)}; edit by hand")
+    policies = raw.get("alert_policies")
+    alert_emails = [] if policies is None or deploy.has_expiry_alert(policies) else list(target.emails)
+    if not apps:
+        plan.deploy = DeployChange(host, create=True, alert_emails=alert_emails)
+        _, tunnel, rule = check.check_tunnel_ingress(raw, host, target.port, target.origin)
+        access = (rule.get("originRequest") or {}).get("access") if isinstance(rule, Mapping) else None
+        if isinstance(tunnel, dict) and isinstance(access, dict) and isinstance(access.get("audTag"), list):
+            tunnel_change = _tunnel_change(plan, tunnel, base)
+            tunnel_change.deploy_pending[host] = access
+            tunnel_change.routes.append(f"{host}: Access check for the deploy application too")
+        return
+    now = datetime.now(UTC)
+    found = deploy.drift(raw, host, now=now)
+    if found.problems:
+        raise CloudflareError(f"deploy application: {'; '.join(found.problems)}; edit by hand")
+    change = DeployChange(host, refresh=found.expiring, alert_emails=alert_emails)
+    if rotate:
+        if len(found.allowed) != 1:
+            raise CloudflareError("deploy application lets in several service tokens; rotate by hand")
+        change.rotate = found.allowed[0]
+    if change.descriptions() or change.last():
+        plan.deploy = change
 
 
 def _plan_target(
     plan: Plan, raw: JSONObject, target: App, wanted_tunnel: str | None, own_hosts: Collection[str]
 ) -> None:
     report = check.check_target(raw, target)
-    if report.ok:
+    # --deploy fixes the deploy application, if anything can.
+    if all(result.status == check.OK or result.name == check.DEPLOY for result in report.results):
         return
     base = f"/accounts/{raw['account']['id']}"
     before = len(plan.descriptions())
@@ -285,8 +498,18 @@ def _plan_target(
         raise CloudflareError("no fix for:\n" + check.format_report(report).rstrip("\n"))
 
 
-def make_plan(raw: JSONObject, targets: Sequence[App], wanted_tunnel: str | None) -> Plan:
-    """The changes for every app that fails its check; any that can't be planned stops them all."""
+def make_plan(
+    raw: JSONObject,
+    targets: Sequence[App],
+    wanted_tunnel: str | None,
+    *,
+    deploy_to: App | None = None,
+    rotate: bool = False,
+) -> Plan:
+    """The changes for every app that fails its check, and for ``deploy_to``'s deploy application if given.
+
+    Any that can't be planned stops them all.
+    """
     plan = Plan()
     working = deepcopy(raw)
     own_hosts = [target.hostname for target in targets if not target.name]
@@ -297,6 +520,8 @@ def make_plan(raw: JSONObject, targets: Sequence[App], wanted_tunnel: str | None
             if len(targets) == 1:
                 raise
             raise CloudflareError(f"{target.hostname}: {e}") from e
+    if deploy_to is not None:
+        _plan_deploy(plan, working, deploy_to, f"/accounts/{raw['account']['id']}", rotate=rotate)
     return plan
 
 
@@ -326,10 +551,30 @@ def _confirmed() -> bool:
     return answer.strip().lower() in ("y", "yes")
 
 
+def _add_alert_policies(client: Client, raw: JSONObject) -> None:
+    """Adds the account's notification policies to ``raw``, if the API token can read them."""
+    try:
+        policies = client.get(f"/accounts/{raw['account']['id']}/alerting/v3/policies")
+    except CloudflareError as e:
+        print(f"netrecon-cf: {e}; expiry notification not checked", file=sys.stderr)
+        return
+    raw["alert_policies"] = [policy for policy in policies or [] if isinstance(policy, dict)]
+
+
 def run(client: Client, args: argparse.Namespace, targets: Sequence[App]) -> int:
     """Plans and, once confirmed, applies the changes ``targets`` need: netrecon, then other apps."""
     raw = dump.fetch(client, args.account)
-    plan = make_plan(raw, targets, args.tunnel)
+    own = [target for target in targets if not target.name]
+    wants_deploy = args.deploy or args.rotate_deploy_token
+    if wants_deploy and not own:
+        raise CloudflareError("--deploy needs netrecon's own hostname")
+    if wants_deploy:
+        _add_alert_policies(client, raw)
+    plan = make_plan(
+        raw, targets, args.tunnel, deploy_to=own[0] if wants_deploy else None, rotate=args.rotate_deploy_token
+    )
+    if plan.deploy is not None:
+        plan.deploy.ssh_host = args.ssh
     if not plan.descriptions():
         print("nothing to do")
         return check.print_reports(raw, targets)
@@ -340,5 +585,5 @@ def run(client: Client, args: argparse.Namespace, targets: Sequence[App]) -> int
     if not (args.yes or _confirmed()):
         print("cancelled")
         return 1
-    _execute(client, plan)
+    _execute(client, plan, f"/accounts/{account}")
     return check.print_reports(dump.fetch(client, account), targets)

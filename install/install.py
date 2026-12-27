@@ -115,6 +115,18 @@ PUBLIC_HOSTS_KEY = "NETRECON_PUBLIC_HOSTS"
 CF_ACCESS_TEAM_KEY = "NETRECON_CF_ACCESS_TEAM_DOMAIN"
 CF_ACCESS_AUD_KEY = "NETRECON_CF_ACCESS_AUD"
 CF_TOKEN_KEY = "NETRECON_CF_API_TOKEN"
+CF_DEPLOY_AUD_KEY = "NETRECON_CF_DEPLOY_AUD"
+CF_DEPLOY_CLIENTS_KEY = "NETRECON_CF_DEPLOY_CLIENT_IDS"
+OPTIONAL_KEYS = (
+    PUBLIC_HOSTS_KEY,
+    CF_ACCESS_TEAM_KEY,
+    CF_ACCESS_AUD_KEY,
+    CF_TOKEN_KEY,
+    CF_DEPLOY_AUD_KEY,
+    CF_DEPLOY_CLIENTS_KEY,
+)
+# A Cloudflare Access service token's client ID.
+CLIENT_ID = re.compile(r"[A-Za-z0-9._-]+")
 
 # One hostname, as settings.py accepts it.
 HOSTNAME = re.compile(r"[A-Za-z0-9]([A-Za-z0-9-]*[A-Za-z0-9])?(\.[A-Za-z0-9]([A-Za-z0-9-]*[A-Za-z0-9])?)*")
@@ -448,7 +460,7 @@ def render_env_file(values: Mapping[str, str]) -> str:
         "# netrecon's settings for this host, written by install.py.",
         "# Kept on later runs unless install.py is given --reconfigure; see compose/example.env.",
     ]
-    ordered = (*ENV_KEYS, PUBLIC_HOSTS_KEY, CF_ACCESS_TEAM_KEY, CF_ACCESS_AUD_KEY, CF_TOKEN_KEY, PASSWORD_KEY)
+    ordered = (*ENV_KEYS, *OPTIONAL_KEYS, PASSWORD_KEY)
     known = [key for key in ordered if key in values]
     extra = sorted(key for key in values if key not in ordered)
     lines.extend(f"{key}={values[key]}" for key in [*known, *extra])
@@ -840,14 +852,33 @@ def parse_cf_access_team(text: str) -> str:
     return f"https://{host.lower()}"
 
 
-def parse_cf_access_aud(text: str) -> str:
-    """``--cf-access-aud``'s Cloudflare Access AUD tag, checked for whitespace."""
+def parse_aud(flag: str, text: str) -> str:
+    """A Cloudflare Access AUD tag, checked for whitespace."""
     value = text.strip()
     if not value:
         return ""
     if any(char.isspace() for char in value):
-        raise InstallError(f"--cf-access-aud: {value}: must not contain whitespace")
+        raise InstallError(f"{flag}: {value}: must not contain whitespace")
     return value
+
+
+def parse_cf_access_aud(text: str) -> str:
+    """``--cf-access-aud``'s Cloudflare Access AUD tag."""
+    return parse_aud("--cf-access-aud", text)
+
+
+def parse_cf_deploy_aud(text: str) -> str:
+    """``--cf-deploy-aud``'s AUD tag: the deploy endpoint's Access application's."""
+    return parse_aud("--cf-deploy-aud", text)
+
+
+def parse_cf_deploy_client_ids(text: str) -> str:
+    """``--cf-deploy-client-ids``'s comma-separated service token client IDs."""
+    ids = [value.strip() for value in text.split(",") if value.strip()]
+    for value in ids:
+        if not CLIENT_ID.fullmatch(value):
+            raise InstallError(f"--cf-deploy-client-ids: {value}: not a client ID")
+    return ",".join(ids)
 
 
 def parse_cf_token(text: str) -> str:
@@ -862,6 +893,17 @@ def generate_password() -> str:
     return secrets.token_urlsafe(16)
 
 
+# How each optional setting's flag is checked.
+OPTIONAL_PARSERS: dict[str, Callable[[str], str]] = {
+    PUBLIC_HOSTS_KEY: parse_public_hosts,
+    CF_ACCESS_TEAM_KEY: parse_cf_access_team,
+    CF_ACCESS_AUD_KEY: parse_cf_access_aud,
+    CF_TOKEN_KEY: parse_cf_token,
+    CF_DEPLOY_AUD_KEY: parse_cf_deploy_aud,
+    CF_DEPLOY_CLIENTS_KEY: parse_cf_deploy_client_ids,
+}
+
+
 def build_env(
     system: System,
     network: Network,
@@ -869,10 +911,7 @@ def build_env(
     existing: Mapping[str, str] | None,
     reconfigure: bool,
     ip_range: str | None,
-    public_hosts: str | None,
-    cf_access_team: str | None,
-    cf_access_aud: str | None,
-    cf_api_token: str | None,
+    optional: Mapping[str, str | None],
     yes: bool,
     dry_run: bool,
     image: str,
@@ -884,7 +923,8 @@ def build_env(
     An existing env file is kept, with only the values it's missing filled in, unless ``reconfigure`` is set.
     The image is always the one this run installs, since re-running install.py is the upgrade.
     The netadmin user's initial password is generated on first install only: after that the user exists already.
-    The public hostnames are only ever given, so they're kept even with ``reconfigure``, unless given again.
+    The optional settings in ``optional``, by key, are only ever given (None where their flag isn't),
+    so they're kept even with ``reconfigure``, unless given again.
     """
     previous = existing or {}
     values = dict(previous) if existing is not None and not reconfigure else {}
@@ -929,13 +969,9 @@ def build_env(
                 values[key] = ",".join(str(ip) for ip in network.host_addresses)
             case _:
                 raise AssertionError(key)
-    for key, given, parser in (
-        (PUBLIC_HOSTS_KEY, public_hosts, parse_public_hosts),
-        (CF_ACCESS_TEAM_KEY, cf_access_team, parse_cf_access_team),
-        (CF_ACCESS_AUD_KEY, cf_access_aud, parse_cf_access_aud),
-        (CF_TOKEN_KEY, cf_api_token, parse_cf_token),
-    ):
-        setting = previous.get(key, "") if given is None else parser(given)
+    for key in OPTIONAL_KEYS:
+        given = optional.get(key)
+        setting = previous.get(key, "") if given is None else OPTIONAL_PARSERS[key](given)
         values.pop(key, None)
         if setting:
             values[key] = setting
@@ -980,6 +1016,16 @@ def parse_args(argv: Sequence[str]) -> argparse.Namespace:
         help="Cloudflare Access application AUD tag, kept until given again ('' for none)",
     )
     parser.add_argument("--cf-api-token", help="read-only Cloudflare token for Health, kept on upgrade ('' to clear)")
+    parser.add_argument(
+        "--cf-deploy-aud",
+        metavar="AUD",
+        help="AUD tag of the deploy endpoint's Access application, kept until given again ('' for none)",
+    )
+    parser.add_argument(
+        "--cf-deploy-client-ids",
+        metavar="IDS",
+        help="comma-separated service token client IDs CI deploys with, kept until given again ('' for none)",
+    )
     image = parser.add_mutually_exclusive_group()
     image.add_argument(
         "--image",
@@ -1058,10 +1104,14 @@ def settle(args: argparse.Namespace, system: System, paths: Paths, env_file: Pat
         existing=existing,
         reconfigure=args.reconfigure,
         ip_range=args.ip_range,
-        public_hosts=args.public_hosts,
-        cf_access_team=args.cf_access_team,
-        cf_access_aud=args.cf_access_aud,
-        cf_api_token=args.cf_api_token,
+        optional={
+            PUBLIC_HOSTS_KEY: args.public_hosts,
+            CF_ACCESS_TEAM_KEY: args.cf_access_team,
+            CF_ACCESS_AUD_KEY: args.cf_access_aud,
+            CF_TOKEN_KEY: args.cf_api_token,
+            CF_DEPLOY_AUD_KEY: args.cf_deploy_aud,
+            CF_DEPLOY_CLIENTS_KEY: args.cf_deploy_client_ids,
+        },
         yes=args.yes,
         dry_run=args.dry_run,
         image=image,

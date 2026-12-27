@@ -33,6 +33,8 @@ VOLATILE_KEYS = frozenset(
 VOLATILE_SUFFIXES = ("_modified_on",)
 SECRET_KEYS = frozenset({"client_secret", "credentials", "password", "private_key", "secret", "token"})
 SECRET_SUFFIXES = ("_secret", "_token", "_password", "_private_key")
+# Access policy rules that name a service token by id, not secrets.
+NOT_SECRET_KEYS = frozenset({"service_token", "any_valid_service_token"})
 LEADING_KEYS = ("name", "id")
 
 
@@ -66,6 +68,11 @@ def fetch_routes(client: Client, account_wanted: str | None = None) -> JSONObjec
     return {"account": account, "access_apps": apps, "tunnels": tunnels}
 
 
+def fetch_service_tokens(client: Client, account_id: str) -> list[JSONObject]:
+    """The account's Access service tokens (never their secrets, which Cloudflare shows only once)."""
+    return client.get_all(f"/accounts/{account_id}/access/service_tokens")
+
+
 def fetch(client: Client, account_wanted: str | None = None) -> JSONObject:
     """Everything the dump covers, as the API returns it."""
     routes = fetch_routes(client, account_wanted)
@@ -81,6 +88,7 @@ def fetch(client: Client, account_wanted: str | None = None) -> JSONObject:
         "apps": routes["access_apps"],
         "tunnels": routes["tunnels"],
         "zones": zones,
+        "service_tokens": fetch_service_tokens(client, str(account["id"])),
     }
 
 
@@ -91,7 +99,7 @@ def _is_volatile(key: str) -> bool:
 def _is_secret(key: str) -> bool:
     # cloudflared's credentials use CamelCase (TunnelSecret).
     snake = re.sub(r"(?<=[a-z0-9])(?=[A-Z])", "_", key).lower()
-    return snake in SECRET_KEYS or snake.endswith(SECRET_SUFFIXES)
+    return snake not in NOT_SECRET_KEYS and (snake in SECRET_KEYS or snake.endswith(SECRET_SUFFIXES))
 
 
 def _key_order(key: str) -> tuple[int, str]:
@@ -190,6 +198,7 @@ def normalize(raw: Mapping[str, Any]) -> JSONObject:
     ]
     records.sort(key=lambda r: (_str(r.get("name")), _str(r.get("type")), _str(r.get("content")), _str(r.get("id"))))
     idps = sorted(raw.get("identity_providers") or [], key=lambda i: (_str(i.get("name")), _str(i.get("id"))))
+    service_tokens = sorted(raw.get("service_tokens") or [], key=lambda t: (_str(t.get("name")), _str(t.get("id"))))
     return {
         "account": {"name": account.get("name"), "id": account.get("id")},
         "organization": clean(raw.get("organization") or {}),
@@ -197,6 +206,7 @@ def normalize(raw: Mapping[str, Any]) -> JSONObject:
         "access_apps": [{**clean(a), "policies": _policies(a.get("policies") or [])} for a in apps],
         "tunnels": [clean(t) for t in tunnels],
         "dns_records": [clean(r) for r in records],
+        "service_tokens": [clean(t) for t in service_tokens],
     }
 
 

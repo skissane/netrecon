@@ -5,6 +5,8 @@ Installed as ``/usr/local/sbin/netrecon-upgrade`` by ``install/install.py``.
 It checks that the checkout is clean and on ``master``, runs ``git pull --ff-only``
 as the checkout's non-root owner so ``.git`` stays user-owned, and then runs the
 newly pulled ``install/install.py``, passing it every other argument.
+With ``--target``, it fetches and fast-forwards to that commit instead of master's head,
+so a commit merged since the request, whose image may not be published yet, isn't installed.
 
 It uses only the standard library and runs on the host's own Python, so it must
 keep working on Python 3.12 (Ubuntu 24.04's): ruff checks it against 3.12.
@@ -17,6 +19,7 @@ import fcntl
 import json
 import os
 import pwd
+import re
 import subprocess
 import sys
 from collections.abc import Iterator, Sequence
@@ -31,6 +34,8 @@ DEFAULT_UPGRADE_SCRIPT = Path("/usr/local/sbin/netrecon-upgrade")
 STATUS_FILE = "status.json"
 LOG_FILE = "upgrade.log"
 LOCK_FILE = ".lock"
+REQUEST_FILE = "request"
+FULL_SHA = re.compile(r"[0-9a-f]{40}")
 NON_RUNNING_STATES = ("idle", "ok", "failed")
 
 
@@ -317,6 +322,17 @@ def _write_init_status(system: System, repo_dir: Path, upgrade_dir: Path) -> Non
     system.write_file(status_path, text, 0o644)
 
 
+def request_target(system: System, upgrade_dir: Path) -> str | None:
+    """The commit the web UI's request names, or None if it names none."""
+    text = system.read_text(upgrade_dir / REQUEST_FILE)
+    try:
+        data = json.loads(text or "")
+    except ValueError:
+        return None
+    target = data.get("target_sha") if isinstance(data, dict) else None
+    return target if isinstance(target, str) and FULL_SHA.fullmatch(target) else None
+
+
 def run_service(system: System, repo_dir: Path, upgrade_dir: Path, upgrade_script: Path) -> int:
     """Run ``netrecon-upgrade`` then ``install.py --check``, recording ``status.json`` and ``upgrade.log``."""
     if not system.is_root():
@@ -345,8 +361,10 @@ def run_service(system: System, repo_dir: Path, upgrade_dir: Path, upgrade_scrip
             0o644,
         )
         exit_code = 1
+        target = request_target(system, upgrade_dir)
         try:
-            step1 = system.run_logged([str(upgrade_script)], log_path, append=False)
+            command = [str(upgrade_script), *(["--target", target] if target else [])]
+            step1 = system.run_logged(command, log_path, append=False)
             if step1 != 0:
                 exit_code = step1
             else:
@@ -378,10 +396,15 @@ def parse_args(argv: Sequence[str]) -> tuple[argparse.Namespace, list[str]]:
     """Return upgrade.py's own options and the rest, which go to ``install.py`` unchanged."""
     parser = argparse.ArgumentParser(
         prog="netrecon-upgrade",
-        usage="%(prog)s [--dry-run] [install.py options]",
+        usage="%(prog)s [--dry-run] [--target SHA] [install.py options]",
         description="Pull master and run install.py. Other options go to install.py.",
     )
     parser.add_argument("--dry-run", action="store_true", help="don't pull; run install.py --dry-run")
+    parser.add_argument(
+        "--target",
+        metavar="SHA",
+        help="fast-forward to this commit, which must be on master's upstream, instead of its head",
+    )
     mode = parser.add_mutually_exclusive_group()
     mode.add_argument(
         "--service",
@@ -411,6 +434,18 @@ def installer_args(args: argparse.Namespace, rest: Sequence[str]) -> list[str]:
     return [*(["--dry-run"] if args.dry_run else []), *rest]
 
 
+def pull(system: System, repo_dir: Path, owner: Owner, target: str | None) -> str:
+    """Fast-forward the checkout to ``target``, or to its upstream's head; returns git's output."""
+    if target is None:
+        return system.run_git(repo_dir, ["pull", "--ff-only"], owner)
+    system.run_git(repo_dir, ["fetch", "--quiet"], owner)
+    try:
+        system.run_git(repo_dir, ["merge-base", "--is-ancestor", target, "@{upstream}"], owner)
+    except UpgradeError:
+        raise UpgradeError(f"{target[:7]}: not on {BRANCH}'s upstream") from None
+    return system.run_git(repo_dir, ["merge", "--ff-only", target], owner)
+
+
 def upgrade(args: argparse.Namespace, rest: Sequence[str], system: System, repo_dir: Path) -> int:
     """Validate git state, fast-forward master as the checkout's owner, and run ``install.py``."""
     if not args.dry_run and not system.is_root():
@@ -419,9 +454,11 @@ def upgrade(args: argparse.Namespace, rest: Sequence[str], system: System, repo_
     if not preflight.ok:
         raise UpgradeError(preflight.reason or "preflight failed")
     assert owner is not None
+    if args.target is not None and not FULL_SHA.fullmatch(args.target):
+        raise UpgradeError(f"--target: {args.target}: not a full commit SHA")
     if not args.dry_run:
         before = preflight.head
-        output = system.run_git(repo_dir, ["pull", "--ff-only"], owner)
+        output = pull(system, repo_dir, owner, args.target)
         after = system.run_git(repo_dir, ["rev-parse", "HEAD"], owner).strip()
         if after != before and output.strip():
             system.say(output.rstrip("\n"))
@@ -440,12 +477,12 @@ def main(
     upgrade_script = args.upgrade_script or DEFAULT_UPGRADE_SCRIPT
     try:
         if args.init_status:
-            if args.dry_run or rest or args.upgrade_script is not None:
+            if args.dry_run or rest or args.upgrade_script is not None or args.target is not None:
                 raise UpgradeError("--init-status takes only --upgrade-dir")
             init_status(host, repo, upgrade_dir)
             return 0
         if args.service:
-            if args.dry_run or rest:
+            if args.dry_run or rest or args.target is not None:
                 raise UpgradeError("--service takes only --upgrade-dir and --upgrade-script")
             return run_service(host, repo, upgrade_dir, upgrade_script)
         if args.upgrade_dir is not None or args.upgrade_script is not None:

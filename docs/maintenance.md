@@ -29,6 +29,18 @@ If `check-and-build` fails on master, that commit gets no image and can't be ins
 Pushing a `v*` tag runs `image.yml`, which adds the version (`v1.2.3` becomes `1.2.3`) to the commit's `sha-<commit>` image without rebuilding it.
 It fails if CI hasn't published that image, so tag a commit on master, and re-run the workflow if the tag came before CI finished.
 
+## Deploy
+
+CI's `deploy` job runs after `publish` on master and asks netrecon to upgrade to the commit, as described in the README's [Deploying from CI](../README.md#deploying-from-ci).
+It runs only the standard-library `install/ci_deploy.py` on the runner's Python, with a sparse checkout, and has only `contents: read`.
+It reaches netrecon with a Cloudflare Access service token in the `deploy` environment, which only master can deploy to.
+Jobs queue, so an older commit's finds master moved on and passes.
+
+Setup:
+
+1. Create the `deploy` environment with deployment branches limited to master (`just github-settings-ensure` does this from `pyproject.toml`).
+2. Run `uv run netrecon-cf apply --ssh HOST --deploy`, which passes the token to netrecon on `HOST`, then adds `DEPLOY_HOSTNAME`, `DEPLOY_CLIENT_ID` and `DEPLOY_CLIENT_SECRET` to that environment.
+
 ## Labels and dependency updates
 
 pyproject.toml declares every label, including the phase and decision labels, and all of them exist on GitHub.

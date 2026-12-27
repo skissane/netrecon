@@ -231,3 +231,11 @@ def test_env_ipv6_network_invalid(monkeypatch: pytest.MonkeyPatch, value: str) -
     monkeypatch.setenv("NETRECON_TEST_NET6", value)
     with pytest.raises(ImproperlyConfigured, match="NETRECON_TEST_NET6 must be an IPv6 network"):
         settings._env_ipv6_network("NETRECON_TEST_NET6")
+
+
+def test_env_client_ids(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("NETRECON_TEST_IDS", " a1.access, b2.access ,")
+    assert settings._env_client_ids("NETRECON_TEST_IDS") == {"a1.access", "b2.access"}
+    monkeypatch.setenv("NETRECON_TEST_IDS", "a1.access,b 2")
+    with pytest.raises(ImproperlyConfigured, match="client IDs"):
+        settings._env_client_ids("NETRECON_TEST_IDS")

@@ -31,6 +31,7 @@ from django.utils import timezone
 
 from netrecon.cloudflare import api, dump
 from netrecon.cloudflare import check as cf_check
+from netrecon.cloudflare import deploy as cf_deploy
 from netrecon.collector import adb_server, oui, runner, sshkey
 from netrecon.collector.scheduler import OVERRUN_GRACE, Job
 from netrecon.collector.sources import (
@@ -91,6 +92,7 @@ LOGIN_EXPIRY_WARNING = timedelta(days=3)
 APP_GID = 10001
 CLOUDFLARE = "Cloudflare Access"
 CLOUDFLARE_UNVERIFIED = "skipped: could not verify Cloudflare configuration"
+CLOUDFLARE_DEPLOY = "Cloudflare deploy"
 
 
 class Status(StrEnum):
@@ -226,12 +228,12 @@ def cloudflare_checks() -> list[Check]:
     # Fetched at most once, and only if a check needs it.
     routes = functools.cache(_cloudflare_routes)
     apps = PublishedApp.objects.filter(enabled=True)
-    return [check_cloudflare(routes), *(check_published_app(app, routes) for app in apps)]
+    deploys = [check_cloudflare_deploy(routes, _service_tokens)] if cf_access.deploy_is_enabled() else []
+    return [check_cloudflare(routes), *deploys, *(check_published_app(app, routes) for app in apps)]
 
 
-def _cloudflare_routes() -> api.JSONObject | None:
-    """The Access applications and tunnels, or None if they can't be fetched."""
-    # Share a short request budget across all pages.
+def _cloudflare_client() -> api.Client:
+    """A client whose requests share a short budget, across all pages."""
     deadline = monotonic() + 5
 
     def fetch(url: str, token: str) -> tuple[int, bytes]:
@@ -240,10 +242,30 @@ def _cloudflare_routes() -> api.JSONObject | None:
             raise TimeoutError
         return api.urllib_fetch(url, token, timeout=remaining)
 
+    return api.Client(settings.NETRECON_CF_API_TOKEN, fetch=fetch)
+
+
+def _cloudflare_routes() -> api.JSONObject | None:
+    """The Access applications and tunnels, or None if they can't be fetched."""
     try:
-        return dump.fetch_routes(api.Client(settings.NETRECON_CF_API_TOKEN, fetch=fetch))
+        return dump.fetch_routes(_cloudflare_client())
     except api.CloudflareError, OSError:
         # Never expose API error bodies or credentials in Health.
+        return None
+
+
+def _service_tokens(account_id: str) -> api.JSONObject | None:
+    """The account's service tokens and Access organization, or None if they can't be fetched.
+
+    The API token may not be allowed to.
+    """
+    client = _cloudflare_client()
+    try:
+        return {
+            "service_tokens": dump.fetch_service_tokens(client, account_id),
+            "organization": client.get(f"/accounts/{account_id}/access/organizations"),
+        }
+    except api.CloudflareError, OSError:
         return None
 
 
@@ -268,6 +290,39 @@ def check_cloudflare(fetch_routes: Callable[[], api.JSONObject | None]) -> Check
     if unknown:
         return Check(CLOUDFLARE, Status.OK, f"skipped policy evaluation for {', '.join(unknown)}: unsupported rules")
     return Check(CLOUDFLARE, Status.OK, "Access AUD, netadmin policy and tunnel routes match")
+
+
+def check_cloudflare_deploy(
+    fetch_routes: Callable[[], api.JSONObject | None],
+    fetch_tokens: Callable[[str], api.JSONObject | None],
+    now: datetime | None = None,
+) -> Check:
+    """Whether the deploy application lets in only trusted service tokens, none expiring soon or disabled when idle."""
+    routes = fetch_routes()
+    if routes is None:
+        return Check(CLOUDFLARE_DEPLOY, Status.OK, CLOUDFLARE_UNVERIFIED)
+    aud = settings.NETRECON_CF_DEPLOY_AUD
+    hosts = [host for host in settings.NETRECON_PUBLIC_HOSTS if cf_deploy.app_aud(routes, host) == aud]
+    if len(hosts) != 1:
+        return Check(CLOUDFLARE_DEPLOY, Status.FAILED, "expected one deploy application with the deploy AUD")
+    host = hosts[0]
+    tokens = fetch_tokens(str(routes["account"]["id"]))
+    config = routes if tokens is None else {**routes, **tokens}
+    current = now or timezone.now()
+    found = cf_deploy.drift(config, host, aud=aud, client_ids=settings.NETRECON_CF_DEPLOY_CLIENT_IDS, now=current)
+    if found.problems:
+        return Check(CLOUDFLARE_DEPLOY, Status.FAILED, f"{host}: {'; '.join(found.problems)}")
+    if tokens is None:
+        return Check(CLOUDFLARE_DEPLOY, Status.WARNING, f"{host}: can't list service tokens")
+    warnings = []
+    if found.expiring:
+        notes = "; ".join(cf_deploy.expiry_note(token, current) for token in found.expiring)
+        warnings.append(f"{notes}; run netrecon-cf apply --deploy")
+    if cleanup := cf_deploy.cleanup_note(config):
+        warnings.append(cleanup)
+    if warnings:
+        return Check(CLOUDFLARE_DEPLOY, Status.WARNING, "; ".join(warnings))
+    return Check(CLOUDFLARE_DEPLOY, Status.OK, f"{cf_deploy.domain(host)}: service auth for trusted tokens only")
 
 
 def check_published_app(app: PublishedApp, fetch_routes: Callable[[], api.JSONObject | None]) -> Check:

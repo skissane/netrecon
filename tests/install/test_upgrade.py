@@ -817,3 +817,85 @@ def test_real_git_service_integration(tmp_path: Path) -> None:
     log_text = (upgrade_dir / "upgrade.log").read_text()
     assert "upgrade done" in log_text
     assert "All checks passed" in log_text
+
+
+# --- --target ------------------------------------------------------------------------------------------------------
+
+
+def commit(upstream: Path, text: str) -> str:
+    (upstream / "README.md").write_text(text)
+    git(upstream, "add", "README.md")
+    git(upstream, "commit", "-m", text)
+    git(upstream, "push", "origin", "master")
+    return git(upstream, "rev-parse", "HEAD").strip()
+
+
+def test_real_git_target_stops_short_of_masters_head(tmp_path: Path) -> None:
+    _, upstream, checkout = make_repos(tmp_path)
+    target = commit(upstream, "v2\n")
+    commit(upstream, "v3\n")
+
+    system = RealGitSystem()
+    status, stdout, stderr = run_main(system, checkout, "--target", target)
+    assert (status, stderr) == (0, "")
+    assert "Fast-forward" in stdout
+    assert git(checkout, "rev-parse", "HEAD").strip() == target
+    assert system.installer_calls == [(checkout / "install" / "install.py", [])]
+
+
+def test_real_git_target_not_on_master_refused(tmp_path: Path) -> None:
+    _, upstream, checkout = make_repos(tmp_path)
+    git(upstream, "checkout", "-b", "other")
+    (upstream / "other.txt").write_text("other\n")
+    git(upstream, "add", "other.txt")
+    git(upstream, "commit", "-m", "other")
+    git(upstream, "push", "origin", "other")
+    other = git(upstream, "rev-parse", "HEAD").strip()
+
+    system = RealGitSystem()
+    status, _, stderr = run_main(system, checkout, "--target", other)
+    assert status == 1
+    assert f"{other[:7]}: not on master's upstream" in stderr
+    assert git(checkout, "rev-parse", "HEAD").strip() != other
+    assert system.installer_calls == []
+
+
+@pytest.mark.parametrize("target", ["abc1234", "-x", "F" * 40])
+def test_target_must_be_full_sha(tmp_path: Path, target: str) -> None:
+    system = FakeSystem()
+    status, _, stderr = run_main(system, tmp_path, f"--target={target}")
+    assert status == 1
+    assert "not a full commit SHA" in stderr
+    assert ["pull", "--ff-only"] not in [args for args, _ in system.git_calls]
+
+
+@pytest.mark.parametrize(
+    ("request_text", "expected"),
+    [
+        (json.dumps({"target_sha": NEW_COMMIT}), ["--target", NEW_COMMIT]),
+        (json.dumps({"target_sha": "abc1234"}), []),
+        (json.dumps({"target_sha": "--build"}), []),
+        (json.dumps([NEW_COMMIT]), []),
+        ("", []),
+        (None, []),
+    ],
+)
+def test_service_passes_requests_target(tmp_path: Path, request_text: str | None, expected: list[str]) -> None:
+    upgrade_dir = tmp_path / "upgrade"
+    upgrade_dir.mkdir()
+    if request_text is not None:
+        (upgrade_dir / "request").write_text(request_text)
+    upgrade_script = tmp_path / "netrecon-upgrade"
+    system = FakeSystem()
+    status, _, _ = run_main(
+        system, tmp_path, "--service", "--upgrade-dir", str(upgrade_dir), "--upgrade-script", str(upgrade_script)
+    )
+    assert status == 0
+    assert system.logged_calls[0][0] == [str(upgrade_script), *expected]
+
+
+def test_target_not_with_service_or_init_status(tmp_path: Path) -> None:
+    for mode in ("--service", "--init-status"):
+        status, _, stderr = run_main(FakeSystem(), tmp_path, mode, "--target", NEW_COMMIT)
+        assert status == 1
+        assert "takes only" in stderr

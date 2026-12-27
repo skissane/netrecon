@@ -23,6 +23,7 @@
     {"id": "pol-1", "uid": "pol-1", "name": "Owner", "decision": "allow", "precedence": 1, "include": [{"email": {"email": "owner@example.com"}}], "exclude": [], "require": [], "created_at": "2026-01-01T00:00:00Z"}
   ],
   "/accounts/0123456789abcdef0123456789abcdef/access/apps/app-2/policies": [],
+  "/accounts/0123456789abcdef0123456789abcdef/access/service_tokens": [],
   "/accounts/0123456789abcdef0123456789abcdef/cfd_tunnel?is_deleted=false": [
     {"id": "11111111-2222-3333-4444-555555555555", "name": "home", "status": "healthy", "remote_config": true, "config_src": "cloudflare", "tun_type": "cfd_tunnel", "connections": [{"colo_name": "xyz01"}], "conns_active_at": "2026-12-18T00:00:00Z", "conns_inactive_at": null, "created_at": "2026-01-01T00:00:00Z", "deleted_at": null, "metadata": {}},
     {"id": "66666666-7777-8888-9999-000000000000", "name": "legacy", "status": "down", "remote_config": false, "config_src": "local", "tun_type": "cfd_tunnel", "credentials_file": {"TunnelSecret": "abc"}, "tunnel_secret": "abc"}

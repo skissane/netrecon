@@ -804,10 +804,7 @@ def test_build_env_knows_every_key() -> None:
             existing=None,
             reconfigure=False,
             ip_range=None,
-            public_hosts=None,
-            cf_access_team=None,
-            cf_access_aud=None,
-            cf_api_token=None,
+            optional={},
             yes=True,
             dry_run=True,
             image="netrecon:test",
@@ -1387,3 +1384,27 @@ def test_parse_cf_token() -> None:
     assert not install.parse_cf_token("")
     with pytest.raises(install.InstallError, match="invalid token format"):
         install.parse_cf_token("bad token")
+
+
+def test_cf_deploy_settings_kept_until_given_again(tmp_path: Path) -> None:
+    where = paths(tmp_path)
+    system = FakeSystem(files=True, answers=["192.0.2.200/29"], images=IMAGES)
+    flags = ["--cf-deploy-aud=deploy-aud", "--cf-deploy-client-ids= one.access , two.access "]
+    for args, aud, ids in (
+        (flags, "deploy-aud", "one.access,two.access"),
+        ([], "deploy-aud", "one.access,two.access"),
+        (["--cf-deploy-aud=", "--cf-deploy-client-ids="], None, None),
+    ):
+        status, _, stderr = run_main(system, where, "--yes", *args)
+        assert status == 0, stderr
+        values = install.parse_env_file(where.env_file.read_text())
+        assert values.get("NETRECON_CF_DEPLOY_AUD") == aud
+        assert values.get("NETRECON_CF_DEPLOY_CLIENT_IDS") == ids
+
+
+def test_parse_cf_deploy_values() -> None:
+    assert install.parse_cf_deploy_client_ids("a.access,,b.access") == "a.access,b.access"
+    with pytest.raises(install.InstallError, match="not a client ID"):
+        install.parse_cf_deploy_client_ids("a b")
+    with pytest.raises(install.InstallError, match="--cf-deploy-aud: a b: must not contain whitespace"):
+        install.parse_cf_deploy_aud("a b")

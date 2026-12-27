@@ -113,6 +113,7 @@ It downloads the language server, about 250 MB, on the first run, so `just ci` l
 
 - `src/netrecon/` is the Django project: `settings.py`, `urls.py`, the custom admin site (`admin_site.py`) and gunicorn's settings (`gunicorn_conf.py`: the access log).
 - `src/netrecon/core/` holds shared pieces: the `/healthz/` view, the SQLite connection class (`database.py`, which creates the database file group-writable) and management commands: `ensure_superuser`, and `migrate_with_backup`, which the `migrate` service runs.
+  `deploy.py` and `deploy_views.py` are the endpoints CI deploys through with a Cloudflare service token (#283).
 - `src/netrecon/api/` is not an app: it holds the REST API's `NinjaAPI` (`main.py`), page shape (`pagination.py`) and model registry (`registry.py`).
   Each app's endpoints and handwritten schemas are in its own `api.py`, and authentication is in `core/api_tokens.py`, with the signing key in `core/jwt_auth.py`.
   A new model or field needs an entry in the registry, exposed or excluded with a reason, or `tests/api/test_registry.py` fails.
@@ -123,7 +124,8 @@ It downloads the language server, about 250 MB, on the first run, so `just ci` l
   `install/aw_setup.py` is the same kind of script, run on a desktop to set it up for the ActivityWatch source.
   `install/aw_deploy.py` does that from netrecon's host: it runs `aw_setup.py` on the desktop over SSH and saves the target with `manage.py activitywatch_target`.
   `install/ai_usage_setup.py` sets a machine up for the AI usage source, installing `install/ai_usage.py` as the forced command netrecon's key runs there.
-- `src/netrecon/cloudflare/` is `netrecon-cf`, a workstation command for the Cloudflare configuration netrecon runs behind (#192): `api.py` is the REST client, `credentials.py` finds the token (`CLOUDFLARE_API_TOKEN` or `cf`'s stored OAuth token), `dump.py` fetches and normalizes, `check.py` validates the normalized dump against what netrecon needs, `apply.py` plans and makes the writes that make the check pass, and `published.py` validates the list that `manage.py export_published_apps` writes on netrecon's host (#279).
+  `install/ci_deploy.py` is the same kind of script, run by CI's `deploy` job.
+- `src/netrecon/cloudflare/` is `netrecon-cf`, a workstation command for the Cloudflare configuration netrecon runs behind (#192): `api.py` is the REST client, `credentials.py` finds the token (`CLOUDFLARE_API_TOKEN` or `cf`'s stored OAuth token), `dump.py` fetches and normalizes, `check.py` validates the normalized dump against what netrecon needs, `apply.py` plans and makes the writes that make the check pass, `deploy.py` checks the deploy application (#283), and `published.py` validates the list that `manage.py export_published_apps` writes on netrecon's host (#279).
   It doesn't use Django, so the Health page's drift check (#196) can reuse it.
 - `tests/fixtures/` holds synthetic tool output for the parser tests.
   `tests/collector/fakes.py` holds the fake sockets and local servers the source tests share.
