@@ -17,8 +17,8 @@ from netrecon.collector.sources import update_check
 from netrecon.core import upgrade, version
 from netrecon.inventory.models import UpdateCheckState
 
-# The update check's own budget in the collector.
-UPDATE_CHECK_TIMEOUT = 30.0
+# Well inside gunicorn's 30-second worker timeout.
+UPDATE_CHECK_TIMEOUT = 20.0
 
 _FULL_SHA = re.compile(r"[0-9a-f]{40}")
 

@@ -893,6 +893,17 @@ def generate_password() -> str:
     return secrets.token_urlsafe(16)
 
 
+# How each optional setting's flag is checked.
+OPTIONAL_PARSERS: dict[str, Callable[[str], str]] = {
+    PUBLIC_HOSTS_KEY: parse_public_hosts,
+    CF_ACCESS_TEAM_KEY: parse_cf_access_team,
+    CF_ACCESS_AUD_KEY: parse_cf_access_aud,
+    CF_TOKEN_KEY: parse_cf_token,
+    CF_DEPLOY_AUD_KEY: parse_cf_deploy_aud,
+    CF_DEPLOY_CLIENTS_KEY: parse_cf_deploy_client_ids,
+}
+
+
 def build_env(
     system: System,
     network: Network,
@@ -900,12 +911,7 @@ def build_env(
     existing: Mapping[str, str] | None,
     reconfigure: bool,
     ip_range: str | None,
-    public_hosts: str | None,
-    cf_access_team: str | None,
-    cf_access_aud: str | None,
-    cf_api_token: str | None,
-    cf_deploy_aud: str | None,
-    cf_deploy_client_ids: str | None,
+    optional: Mapping[str, str | None],
     yes: bool,
     dry_run: bool,
     image: str,
@@ -917,7 +923,8 @@ def build_env(
     An existing env file is kept, with only the values it's missing filled in, unless ``reconfigure`` is set.
     The image is always the one this run installs, since re-running install.py is the upgrade.
     The netadmin user's initial password is generated on first install only: after that the user exists already.
-    The public hostnames are only ever given, so they're kept even with ``reconfigure``, unless given again.
+    The optional settings in ``optional``, by key, are only ever given (None where their flag isn't),
+    so they're kept even with ``reconfigure``, unless given again.
     """
     previous = existing or {}
     values = dict(previous) if existing is not None and not reconfigure else {}
@@ -962,15 +969,9 @@ def build_env(
                 values[key] = ",".join(str(ip) for ip in network.host_addresses)
             case _:
                 raise AssertionError(key)
-    for key, given, parser in (
-        (PUBLIC_HOSTS_KEY, public_hosts, parse_public_hosts),
-        (CF_ACCESS_TEAM_KEY, cf_access_team, parse_cf_access_team),
-        (CF_ACCESS_AUD_KEY, cf_access_aud, parse_cf_access_aud),
-        (CF_TOKEN_KEY, cf_api_token, parse_cf_token),
-        (CF_DEPLOY_AUD_KEY, cf_deploy_aud, parse_cf_deploy_aud),
-        (CF_DEPLOY_CLIENTS_KEY, cf_deploy_client_ids, parse_cf_deploy_client_ids),
-    ):
-        setting = previous.get(key, "") if given is None else parser(given)
+    for key in OPTIONAL_KEYS:
+        given = optional.get(key)
+        setting = previous.get(key, "") if given is None else OPTIONAL_PARSERS[key](given)
         values.pop(key, None)
         if setting:
             values[key] = setting
@@ -1103,12 +1104,14 @@ def settle(args: argparse.Namespace, system: System, paths: Paths, env_file: Pat
         existing=existing,
         reconfigure=args.reconfigure,
         ip_range=args.ip_range,
-        public_hosts=args.public_hosts,
-        cf_access_team=args.cf_access_team,
-        cf_access_aud=args.cf_access_aud,
-        cf_api_token=args.cf_api_token,
-        cf_deploy_aud=args.cf_deploy_aud,
-        cf_deploy_client_ids=args.cf_deploy_client_ids,
+        optional={
+            PUBLIC_HOSTS_KEY: args.public_hosts,
+            CF_ACCESS_TEAM_KEY: args.cf_access_team,
+            CF_ACCESS_AUD_KEY: args.cf_access_aud,
+            CF_TOKEN_KEY: args.cf_api_token,
+            CF_DEPLOY_AUD_KEY: args.cf_deploy_aud,
+            CF_DEPLOY_CLIENTS_KEY: args.cf_deploy_client_ids,
+        },
         yes=args.yes,
         dry_run=args.dry_run,
         image=image,

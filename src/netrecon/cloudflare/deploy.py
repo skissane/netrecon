@@ -162,6 +162,15 @@ def drift(
     allowed = [known[token_id] for token_id in ids if token_id in known]
     if missing := [token_id for token_id in ids if token_id not in known]:
         problems.append(f"policy names missing service tokens: {', '.join(missing)}")
+    token_problems, expiring = _token_problems(allowed, client_ids, current)
+    return Drift(problems + token_problems, expiring, allowed)
+
+
+def _token_problems(
+    allowed: Sequence[Token], client_ids: Collection[str] | None, now: datetime
+) -> tuple[list[str], list[Token]]:
+    """Problems with the tokens a deploy application lets in, given those netrecon trusts, and those expiring soon."""
+    problems = []
     if client_ids is not None:
         trusted = set(client_ids)
         if untrusted := sorted(t.client_id for t in allowed if t.client_id not in trusted):
@@ -170,11 +179,11 @@ def drift(
             problems.append(f"trusted client IDs not in policy: {', '.join(unused)}")
     expiring = []
     for token in allowed:
-        if token.expires_at is not None and token.expires_at <= current:
+        if token.expires_at is not None and token.expires_at <= now:
             problems.append(f"service token {token.name or token.id} expired")
-        elif token.expires_at is not None and token.expires_at - current <= EXPIRY_WARNING:
+        elif token.expires_at is not None and token.expires_at - now <= EXPIRY_WARNING:
             expiring.append(token)
-    return Drift(problems, expiring, allowed)
+    return problems, expiring
 
 
 def expiry_note(token: Token, now: datetime) -> str:

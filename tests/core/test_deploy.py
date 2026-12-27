@@ -225,7 +225,12 @@ def test_check_for_update_runs_the_real_check(monkeypatch: pytest.MonkeyPatch, s
     state = deploy.check_for_update(timezone.now())
     assert state is not None
     assert (state.status, state.target_sha) == (UpdateCheckState.Status.UPDATE_AVAILABLE, SHA_NEW)
-    assert calls == [(SHA_OLD, {"repo": "skissane/netrecon", "ghcr_repo": "skissane/netrecon", "timeout": 30.0})]
+    assert calls == [
+        (
+            SHA_OLD,
+            {"repo": "skissane/netrecon", "ghcr_repo": "skissane/netrecon", "timeout": deploy.UPDATE_CHECK_TIMEOUT},
+        )
+    ]
 
 
 @pytest.mark.django_db
