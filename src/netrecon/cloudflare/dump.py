@@ -151,6 +151,12 @@ def norm_host(name: str) -> str:
     return name.strip().lower().rstrip(".")
 
 
+def zone_for(zones: Sequence[Mapping[str, Any]], hostname: str) -> Mapping[str, Any] | None:
+    """The most specific zone ``hostname`` is in, if any."""
+    matches = [z for z in zones if ("." + hostname).endswith("." + norm_host(z["name"]))]
+    return max(matches, key=lambda z: len(z["name"]), default=None)
+
+
 def host(domain: str) -> str:
     """The hostname in an Access domain, which may have a scheme, port or path."""
     try:
