@@ -22,10 +22,8 @@ FORM = {
     "allowed_emails": "B@example.com\r\n\r\n a@example.com",
     "service_token_names": "sync\r\nbackup\r\nsync",
     "enabled": "on",
-    "token_paths-TOTAL_FORMS": "0",
-    "token_paths-INITIAL_FORMS": "0",
 }
-WITH_PATH = {"token_paths-TOTAL_FORMS": "1", "token_paths-0-path": "api/worker/", "token_paths-0-aud": ""}
+WITH_PATH = {"token_paths": "api/worker/\r\n\r\n/api/admin"}
 
 AUD = "0123456789abcdef" * 4
 
@@ -84,16 +82,24 @@ def test_admin_rejects(admin_client: Client, settings: Settings, changes: dict[s
 def test_admin_service_token_paths(admin_client: Client) -> None:
     assert admin_client.post(ADD, FORM | WITH_PATH).status_code == 302
     app = PublishedApp.objects.get()
-    assert app.as_app().paths == (published.TokenPath("/api/worker"),)
+    assert app.as_app().paths == (published.TokenPath("/api/admin"), published.TokenPath("/api/worker"))
+    PublishedAppPath.objects.filter(path="/api/worker").update(aud=AUD)
+    change = f"/admin/core/publishedapp/{app.pk}/change/"
+    page = admin_client.get(change).content.decode()
+    assert "/api/admin\n/api/worker</textarea>" in page
+    assert f"/api/admin -<br>/api/worker {AUD}" in page
+    # A kept path keeps its AUD.
+    assert admin_client.post(change, FORM | {"token_paths": "/api/worker\r\n/api/new"}).status_code == 302
+    assert app.as_app().paths == (published.TokenPath("/api/new"), published.TokenPath("/api/worker", AUD))
 
 
 @pytest.mark.parametrize(
     ("changes", "error"),
     [
-        ({"service_token_names": ""}, "Service token paths need service tokens."),
-        ({"token_paths-0-path": "/api/../admin"}, "bad path: /api/../admin"),
-        ({"token_paths-0-path": "/"}, "bad path: /"),
-        ({"token_paths-0-aud": "not-hex"}, "bad AUD: not-hex"),
+        ({"service_token_names": ""}, "service token paths need service tokens"),
+        ({"token_paths": "/api/../admin"}, "bad path: /api/../admin"),
+        ({"token_paths": "/"}, "bad path: /"),
+        ({"token_paths": "/api\r\napi/"}, "duplicate path: /api"),
     ],
 )
 def test_admin_rejects_service_token_paths(admin_client: Client, changes: dict[str, str], error: str) -> None:

@@ -342,7 +342,7 @@ An app that checks that JWT itself must accept that.
 
 #### Service token paths
 
-To let an app's service tokens reach only some of its paths, such as `/api/worker`, add them under **Service token paths** in the app's admin page.
+To let an app's service tokens reach only some of its paths, such as `/api/worker`, list them under **Limit to paths**, beside **Service tokens** in the app's admin page.
 Each path covers everything under it, and all of an app's paths let in its listed tokens.
 `apply` gives each path its own Access application, with only a Service Auth policy for those tokens, as it does for netrecon's deploy path.
 It then removes the Service Auth policy from the hostname's application, so the tokens no longer get past Access anywhere else.
