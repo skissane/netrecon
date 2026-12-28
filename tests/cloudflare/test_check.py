@@ -238,8 +238,15 @@ def test_policies_bypass_and_unsupported_decision_fail() -> None:
         {
             "id": "p2",
             "name": "Service",
-            "decision": "non_identity",
+            "decision": "isolate",
             "precedence": 2,
+            "include": [{"everyone": {}}],
+        },
+        {
+            "id": "p4",
+            "name": "Tokens",
+            "decision": "non_identity",
+            "precedence": 4,
             "include": [{"any_valid_service_token": {}}],
         },
         {"id": "p3", "name": "Owner", "decision": "allow", "precedence": 3, "include": [{"email": {"email": OWNER}}]},
@@ -247,7 +254,11 @@ def test_policies_bypass_and_unsupported_decision_fail() -> None:
     report = check.check_config(base_config(access_apps=[app]), hostname=HOST, emails=[OWNER])
     detail = result_by_name(report, "Access policies").detail
     assert 'bypass policy "Open"' in detail
-    assert 'unsupported policy decision "non_identity" in "Service"' in detail
+    assert 'unsupported policy decision "isolate" in "Service"' in detail
+    # Service Auth applies only to service tokens, so it's checked on its own.
+    assert "Tokens" not in detail
+    tokens = result_by_name(report, "Service tokens")
+    assert (tokens.status, tokens.detail) == (check.FAILED, 'unexpected service auth policy "Tokens"')
 
 
 def test_policies_allow_everyone_or_non_email_rule_fails() -> None:
@@ -698,3 +709,11 @@ def test_access_drift_without_app() -> None:
     problems, known = check.access_drift(config, "netrecon.example.com", ["owner@example.com"], 8000, aud="aaaa")
     assert problems == ["expected one matching Access application", "expected one tunnel routing to HTTP port 8000"]
     assert known
+
+
+def test_expected_aud_and_tunnel_access() -> None:
+    report = check.check_config(base_config(), hostname=HOST, emails=[OWNER], expected_aud=AUD, tunnel_access=True)
+    assert result_by_name(report, "Access AUD") == check.CheckResult("Access AUD", check.OK, AUD)
+    # Published apps need cloudflared's own check of the JWT.
+    detail = "not enabled on ingress rule"
+    assert result_by_name(report, "Tunnel Access") == check.CheckResult("Tunnel Access", check.FAILED, detail)

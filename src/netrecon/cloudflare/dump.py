@@ -5,9 +5,12 @@ is a pure function from those to the dump: secrets redacted, volatile fields
 dropped, lists sorted and keys in a stable order.
 """
 
+import os
 import re
+import tempfile
 import urllib.parse
 from collections.abc import Mapping, Sequence
+from pathlib import Path
 from typing import Any
 
 from netrecon.cloudflare.api import Client, CloudflareError, JSONObject
@@ -278,3 +281,16 @@ def _inline(value: Any) -> str:
 def to_yaml(value: Any) -> str:
     """Block-style YAML for JSON-like ``value``, keys in their given order."""
     return "\n".join(_lines(value)) + "\n"
+
+
+def write_private(path: Path, text: str) -> None:
+    """Writes ``text`` readable only by its owner, since it names real hosts and emails, or holds a secret."""
+    path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+    fd, tmp = tempfile.mkstemp(dir=path.parent, prefix=f".{path.name}.", suffix=".tmp")
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as f:
+            f.write(text)
+        os.replace(tmp, path)
+    except BaseException:
+        os.unlink(tmp)
+        raise

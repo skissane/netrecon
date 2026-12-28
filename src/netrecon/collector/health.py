@@ -14,7 +14,7 @@ about to expire.
 
 import functools
 import stat
-from collections.abc import Callable
+from collections.abc import Callable, Mapping
 from dataclasses import asdict, dataclass
 from datetime import UTC, datetime, timedelta
 from enum import StrEnum
@@ -31,6 +31,7 @@ from django.utils import timezone
 from netrecon.cloudflare import api, dump
 from netrecon.cloudflare import check as cf_check
 from netrecon.cloudflare import deploy as cf_deploy
+from netrecon.cloudflare import service_tokens as cf_tokens
 from netrecon.collector import adb_server, oui, runner, sshkey
 from netrecon.collector.scheduler import OVERRUN_GRACE, first_run_window
 from netrecon.collector.sources import (
@@ -226,9 +227,10 @@ def cloudflare_checks() -> list[Check]:
         return [Check(CLOUDFLARE, Status.OK, "skipped (no API token)")]
     # Fetched at most once, and only if a check needs it.
     routes = functools.cache(_cloudflare_routes)
+    tokens = functools.cache(_service_tokens)
     apps = PublishedApp.objects.filter(enabled=True)
-    deploys = [check_cloudflare_deploy(routes, _service_tokens)] if cf_access.deploy_is_enabled() else []
-    return [check_cloudflare(routes), *deploys, *(check_published_app(app, routes) for app in apps)]
+    deploys = [check_cloudflare_deploy(routes, tokens)] if cf_access.deploy_is_enabled() else []
+    return [check_cloudflare(routes), *deploys, *(check_published_app(app, routes, tokens) for app in apps)]
 
 
 def _cloudflare_client() -> api.Client:
@@ -307,29 +309,65 @@ def check_cloudflare_deploy(
         return Check(CLOUDFLARE_DEPLOY, Status.WARNING, f"{host}: can't list service tokens")
     warnings = []
     if found.expiring:
-        notes = "; ".join(cf_deploy.expiry_note(token, current) for token in found.expiring)
+        notes = "; ".join(cf_tokens.expiry_note(token, current) for token in found.expiring)
         warnings.append(f"{notes}; run netrecon-cf apply --deploy")
-    if cleanup := cf_deploy.cleanup_note(config):
+    if cleanup := cf_tokens.cleanup_note(config):
         warnings.append(cleanup)
     if warnings:
         return Check(CLOUDFLARE_DEPLOY, Status.WARNING, "; ".join(warnings))
     return Check(CLOUDFLARE_DEPLOY, Status.OK, f"{cf_deploy.domain(host)}: service auth for trusted tokens only")
 
 
-def check_published_app(app: PublishedApp, fetch_routes: Callable[[], api.JSONObject | None]) -> Check:
-    """Whether Access lets the app's users in and the tunnel routes to it."""
+def check_published_app(
+    app: PublishedApp,
+    fetch_routes: Callable[[], api.JSONObject | None],
+    fetch_tokens: Callable[[str], api.JSONObject | None],
+    now: datetime | None = None,
+) -> Check:
+    """Whether Access lets the app's users and service tokens in and the tunnel routes to it."""
     name = f"Published app {app.name}"
     if app.hostname in settings.NETRECON_PUBLIC_HOSTS:
         return Check(name, Status.FAILED, f"{app.hostname} is netrecon's own hostname")
     routes = fetch_routes()
     if routes is None:
         return Check(name, Status.OK, CLOUDFLARE_UNVERIFIED)
-    problems, known = cf_check.access_drift(routes, app.hostname, app.emails, app.port, origin=app.origin)
+    problems, known = cf_check.access_drift(
+        routes, app.hostname, app.emails, app.port, aud=app.aud or None, origin=app.origin, tunnel_access=True
+    )
+    access_app = cf_check.check_access_app(routes, app.hostname)[1]
+    warnings: list[str] = []
+    if access_app is not None and (app.service_tokens or cf_tokens.service_auth_policies(access_app)):
+        token_problems, warnings = _published_app_tokens(app, routes, access_app, fetch_tokens, now or timezone.now())
+        problems += token_problems
     if problems:
         return Check(name, Status.FAILED, f"{app.hostname}: {'; '.join(problems)}")
+    if warnings:
+        return Check(name, Status.WARNING, f"{app.hostname}: {'; '.join(warnings)}")
     if not known:
         return Check(name, Status.OK, f"skipped policy evaluation for {app.hostname}: unsupported rules")
     return Check(name, Status.OK, f"{app.hostname}: Access policies and tunnel route match")
+
+
+def _published_app_tokens(
+    app: PublishedApp,
+    routes: api.JSONObject,
+    access_app: Mapping[str, Any],
+    fetch_tokens: Callable[[str], api.JSONObject | None],
+    now: datetime,
+) -> tuple[list[str], list[str]]:
+    """Problems with the app's Service Auth policy and tokens, and warnings, such as tokens expiring soon."""
+    tokens = fetch_tokens(str(routes["account"]["id"]))
+    config = routes if tokens is None else {**routes, **tokens}
+    found = cf_tokens.app_drift(config, access_app, app.service_tokens, now)
+    warnings = []
+    if tokens is None:
+        warnings.append("can't list service tokens")
+    if found.expiring:
+        notes = "; ".join(cf_tokens.expiry_note(token, now) for token in found.expiring)
+        warnings.append(f"{notes}; run netrecon-cf apply")
+    if app.service_tokens and (cleanup := cf_tokens.cleanup_note(config)):
+        warnings.append(cleanup)
+    return found.problems, warnings
 
 
 def check_oui(path: Path | None) -> Check:

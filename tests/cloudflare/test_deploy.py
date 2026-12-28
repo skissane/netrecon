@@ -4,7 +4,7 @@ from typing import Any
 
 import pytest
 
-from netrecon.cloudflare import check, deploy, dump
+from netrecon.cloudflare import check, deploy, dump, service_tokens
 from tests.cloudflare.deploy_fixture import CLIENT_ID, DEPLOY_AUD, add_deploy_app
 from tests.cloudflare.fake_api import FakeAPI
 
@@ -91,11 +91,11 @@ def test_drift_unused_client_id_and_expiring() -> None:
     cfg, _ = config(expires_at=NOW + timedelta(days=10, hours=1))
     found = deploy.drift(cfg, HOST, client_ids={CLIENT_ID, "spare.access"}, now=NOW)
     assert found.problems == ["trusted client IDs not in policy: spare.access"]
-    assert deploy.expiry_note(found.expiring[0], NOW) == "service token netrecon deploy expires in 10 days"
+    assert service_tokens.expiry_note(found.expiring[0], NOW) == "service token netrecon deploy expires in 10 days"
     cfg["service_tokens"][0]["expires_at"] = "soon"
     assert deploy.drift(cfg, HOST, now=NOW).expiring == []
     cfg["service_tokens"][0]["expires_at"] = "2027-06-01T00:00:00"
-    assert deploy.tokens(cfg)["tok-1"].expires_at == datetime(2027, 6, 1, tzinfo=UTC)
+    assert service_tokens.tokens(cfg)["tok-1"].expires_at == datetime(2027, 6, 1, tzinfo=UTC)
     assert deploy.drift({"access_apps": []}, HOST).problems == [f"no Access applications cover {HOST}/api/v1/deploy"]
 
 
@@ -161,19 +161,19 @@ def test_check_config_checks_the_deploy_app_and_audtag() -> None:
 )
 def test_cleanup_note(cleanup: dict[str, object] | None, noted: bool) -> None:
     organization = {} if cleanup is None else {"service_token_inactivity": cleanup}
-    assert (deploy.cleanup_note({"organization": organization}) is not None) == noted
-    assert deploy.cleanup_note({}) is None
+    assert (service_tokens.cleanup_note({"organization": organization}) is not None) == noted
+    assert service_tokens.cleanup_note({}) is None
 
 
 def test_has_expiry_alert() -> None:
-    assert not deploy.has_expiry_alert([])
-    assert not deploy.has_expiry_alert([{"alert_type": "other", "enabled": True}])
-    assert not deploy.has_expiry_alert([{"alert_type": deploy.EXPIRY_ALERT_TYPE, "enabled": False}])
-    assert deploy.has_expiry_alert([{"alert_type": deploy.EXPIRY_ALERT_TYPE, "enabled": True}])
+    assert not service_tokens.has_expiry_alert([])
+    assert not service_tokens.has_expiry_alert([{"alert_type": "other", "enabled": True}])
+    assert not service_tokens.has_expiry_alert([{"alert_type": service_tokens.EXPIRY_ALERT_TYPE, "enabled": False}])
+    assert service_tokens.has_expiry_alert([{"alert_type": service_tokens.EXPIRY_ALERT_TYPE, "enabled": True}])
 
 
 def test_tokens_without_expiry() -> None:
-    found = deploy.tokens({"service_tokens": [{"id": "t", "expires_at": None}, {"name": "no id"}]})
+    found = service_tokens.tokens({"service_tokens": [{"id": "t", "expires_at": None}, {"name": "no id"}]})
     assert list(found) == ["t"]
     assert found["t"].expires_at is None
 

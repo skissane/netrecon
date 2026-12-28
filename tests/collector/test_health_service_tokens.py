@@ -1,0 +1,81 @@
+"""Tests for the Health page's checks of published apps' service tokens and AUD (#285)."""
+
+from datetime import timedelta
+from typing import Any
+
+import pytest
+from django.utils import timezone
+from pytest_django.fixtures import Settings
+
+from netrecon.cloudflare import api
+from netrecon.collector import health
+from netrecon.collector.health import Check, Status
+from netrecon.core.models import PublishedApp
+from tests.cloudflare.fake_api import TOKEN, FakeAPI
+
+HOST = "wiki.example.com"
+NAME = "Published app Wiki"
+
+
+def response(fake: FakeAPI, suffix: str) -> Any:
+    return next(v for k, v in fake.responses.items() if k.endswith(suffix))
+
+
+@pytest.mark.django_db
+def test_published_app_tokens(settings: Settings, monkeypatch: pytest.MonkeyPatch) -> None:
+    fake = FakeAPI()
+    monkeypatch.setattr(api, "urllib_fetch", lambda url, token, *, timeout: fake(url, token))
+    settings.NETRECON_CF_API_TOKEN = TOKEN
+    # The fixture's app-1 and tunnel route, moved to the published app's hostname.
+    response(fake, "/access/apps")[1]["domain"] = HOST
+    rule = response(fake, "/configurations")["config"]["ingress"][0]
+    rule.update(hostname=HOST, originRequest={"access": {"required": True, "audTag": ["aaaa"], "teamName": "example"}})
+    app = PublishedApp.objects.create(
+        name="Wiki", hostname=HOST, port=8000, allowed_emails="owner@example.com", service_token_names="backup"
+    )
+
+    def app_check() -> Check:
+        return health.cloudflare_checks()[-1]
+
+    assert app_check() == Check(NAME, Status.FAILED, f"{HOST}: expected one service auth policy, found 0")
+    rule = {"service_token": {"token_id": "tok-1"}}
+    policy = {"id": "pol-3", "name": "Tokens", "decision": "non_identity", "precedence": 3, "include": [rule]}
+    response(fake, "/app-1/policies").append(policy)
+    token = {"id": "tok-1", "name": "backup", "client_id": "made-up.access", "expires_at": "2099-01-01T00:00:00Z"}
+    response(fake, "/service_tokens").append(token)
+    assert app_check() == Check(NAME, Status.OK, f"{HOST}: Access policies and tunnel route match")
+
+    token["expires_at"] = (timezone.now() + timedelta(days=10, hours=1)).isoformat()
+    detail = f"{HOST}: service token backup expires in 10 days; run netrecon-cf apply"
+    assert app_check() == Check(NAME, Status.WARNING, detail)
+    organization = response(fake, "/access/organizations")
+    organization["service_token_inactivity"] = {"enabled": True, "action": "disable", "inactivity_threshold_days": 30}
+    assert app_check().detail.endswith("; inactivity cleanup disables service tokens unused for 30 days")
+
+    token["name"] = "renamed"
+    detail = f"{HOST}: policy lets in unlisted service tokens: renamed; service tokens not in policy: backup"
+    assert app_check() == Check(NAME, Status.FAILED, detail)
+    tokens = next(k for k in fake.responses if k.endswith("/service_tokens"))
+    fake.responses.pop(tokens)
+    assert app_check() == Check(NAME, Status.WARNING, f"{HOST}: can't list service tokens")
+
+    app.service_token_names = ""
+    app.save()
+    assert app_check() == Check(NAME, Status.FAILED, f'{HOST}: unexpected service auth policy "Tokens"')
+
+
+@pytest.mark.django_db
+def test_published_app_aud_and_tunnel_check(settings: Settings, monkeypatch: pytest.MonkeyPatch) -> None:
+    fake = FakeAPI()
+    monkeypatch.setattr(api, "urllib_fetch", lambda url, token, *, timeout: fake(url, token))
+    settings.NETRECON_CF_API_TOKEN = TOKEN
+    response(fake, "/access/apps")[1]["domain"] = HOST
+    rule = response(fake, "/configurations")["config"]["ingress"][0]
+    rule["hostname"] = HOST
+    app = PublishedApp.objects.create(name="Wiki", hostname=HOST, port=8000, allowed_emails="owner@example.com")
+    assert health.cloudflare_checks()[-1] == Check(NAME, Status.FAILED, f"{HOST}: tunnel Access check off")
+    rule["originRequest"] = {"access": {"required": True, "audTag": ["aaaa"], "teamName": "example"}}
+    app.aud = "bbbbbbbbbbbbbbbb"
+    app.save()
+    detail = f"{HOST}: Access AUD mismatch; tunnel audTag mismatch"
+    assert health.cloudflare_checks()[-1] == Check(NAME, Status.FAILED, detail)

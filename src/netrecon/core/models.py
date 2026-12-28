@@ -167,6 +167,19 @@ class PublishedApp(models.Model):
         help_text="Usually blank. Needed if cloudflared can't reach the app at localhost, e.g. from its own container.",
     )
     allowed_emails = models.TextField(help_text="Who Cloudflare Access lets in, one per line.")
+    aud = models.CharField(
+        "AUD",
+        max_length=128,
+        blank=True,
+        help_text="The Access application's AUD tag, which the app checks Cloudflare's JWT against."
+        " netrecon-cf check prints it. Health flags a mismatch.",
+    )
+    service_token_names = models.TextField(
+        "service tokens",
+        blank=True,
+        help_text="Access service tokens let in without a login, for scripts and other clients, by name, one per line."
+        " netrecon-cf apply creates any that don't exist and saves their secrets on your workstation.",
+    )
     enabled = models.BooleanField(
         default=True, help_text="netrecon-cf skips disabled apps, but doesn't remove them from Cloudflare."
     )
@@ -181,7 +194,9 @@ class PublishedApp(models.Model):
             "name": published.clean_name,
             "hostname": published.clean_hostname,
             "origin": published.clean_origin,
+            "aud": published.clean_aud,
             "allowed_emails": lambda value: "\n".join(published.clean_emails(_nonblank_lines(value))),
+            "service_token_names": lambda value: "\n".join(published.clean_token_names(_nonblank_lines(value))),
         }
         errors = {}
         for field, cleaner in cleaners.items():
@@ -200,9 +215,19 @@ class PublishedApp(models.Model):
     def emails(self) -> list[str]:
         return _nonblank_lines(self.allowed_emails)
 
+    @property
+    def service_tokens(self) -> list[str]:
+        return _nonblank_lines(self.service_token_names)
+
     def as_app(self) -> published.App:
         return published.App(
-            hostname=self.hostname, port=self.port, emails=tuple(self.emails), name=self.name, origin=self.origin
+            hostname=self.hostname,
+            port=self.port,
+            emails=tuple(self.emails),
+            name=self.name,
+            origin=self.origin,
+            service_tokens=tuple(self.service_tokens),
+            aud=self.aud,
         )
 
     @override

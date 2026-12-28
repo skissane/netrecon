@@ -14,6 +14,11 @@ token that expires soon. If the
 account has no notification for expiring service tokens, it adds one that emails
 netrecon's users.
 
+A published app's service tokens (#285) are let in by a Service Auth policy on
+its own Access application. Tokens are found by name, and any that don't exist
+are created first. Their secrets, and rotated ones, are written to files under
+``local/`` as Cloudflare shows them only once.
+
 With ``--health-token``, it also creates the read-only API token for netrecon's
 Health page (``health_token``), and passes it to the host with the same command.
 """
@@ -30,8 +35,9 @@ from pathlib import Path
 from typing import Any
 from urllib.parse import urlsplit
 
-from netrecon.cloudflare import check, deploy, dump, health_token
+from netrecon.cloudflare import app_tokens, check, deploy, dump, health_token, service_tokens
 from netrecon.cloudflare.api import Client, CloudflareError, JSONObject
+from netrecon.cloudflare.app_tokens import TokenChange
 from netrecon.cloudflare.published import ORIGIN, App
 
 APP_ID = "{app_id}"
@@ -40,6 +46,7 @@ REPO_ROOT = Path(__file__).resolve().parents[3]
 GITHUB_ENVIRONMENT = "deploy"
 DEPLOY_NAME = "netrecon deploy"
 ALERT_NAME = "Expiring Access service tokens"
+SERVICE_AUTH_NAME = "netrecon service tokens"
 
 
 @dataclass
@@ -50,6 +57,8 @@ class Change:
     payload: JSONObject
     # The hostname whose new Access application this creates, or whose id its path needs.
     host: str = ""
+    # The service tokens whose ids make up the payload's include rules, as new tokens' ids aren't known yet.
+    token_names: tuple[str, ...] = ()
 
 
 @dataclass
@@ -75,8 +84,8 @@ class DeployChange:
 
     hostname: str
     create: bool = False
-    refresh: list[deploy.Token] = field(default_factory=list)
-    rotate: deploy.Token | None = None
+    refresh: list[service_tokens.Token] = field(default_factory=list)
+    rotate: service_tokens.Token | None = None
     # Who Cloudflare's expiring service token alert emails, if it needs creating.
     alert_emails: list[str] = field(default_factory=list)
 
@@ -89,9 +98,9 @@ class DeployChange:
                 f'create Access policy "{DEPLOY_NAME}": service auth for that token only',
             ]
         else:
-            lines = [f"refresh service token {_token_name(t)} (expires {t.expires_at:%Y-%m-%d})" for t in self.refresh]
+            lines = [f"refresh service token {t.label} (expires {t.expires_at:%Y-%m-%d})" for t in self.refresh]
         if self.rotate is not None:
-            lines.append(f"rotate service token {_token_name(self.rotate)}'s secret")
+            lines.append(f"rotate service token {self.rotate.label}'s secret")
         if self.alert_emails:
             lines.append(f'create notification "{ALERT_NAME}": email {", ".join(self.alert_emails)}')
         return lines
@@ -109,16 +118,13 @@ class DeployChange:
         return []
 
 
-def _token_name(token: deploy.Token) -> str:
-    return token.name or token.id
-
-
 @dataclass
 class Plan:
     access: list[Change] = field(default_factory=list)
     tunnels: dict[str, TunnelChange] = field(default_factory=dict)
     dns: list[Change] = field(default_factory=list)
     deploy: DeployChange | None = None
+    tokens: TokenChange = field(default_factory=TokenChange)
     health: health_token.HealthTokenChange | None = None
     # netrecon's host, to pass new tokens' install flags to over SSH.
     ssh_host: str | None = None
@@ -136,8 +142,15 @@ class Plan:
         if flags := self.host_flags():
             where = f"on {self.ssh_host}" if self.ssh_host else "(printed, without --ssh)"
             host.append(f"run sudo netrecon-upgrade {' '.join(flags)} {where}")
-        changes = [c.description for c in self.access] + deploys + healths + tunnels + [c.description for c in self.dns]
-        return changes + host + deletes + last
+        changes = (
+            self.tokens.descriptions()
+            + [c.description for c in self.access]
+            + deploys
+            + healths
+            + tunnels
+            + [c.description for c in self.dns]
+        )
+        return changes + host + deletes + last + self.tokens.last()
 
 
 def _covers(app: Mapping[str, Any], host: str) -> bool:
@@ -166,19 +179,28 @@ def _plan_app(
 
 def _granting_policy(raw: JSONObject, app: Mapping[str, Any] | None, policies: list[JSONObject]) -> JSONObject:
     """The one allow or bypass policy to replace, or an empty dict to create one."""
-    candidates = [p for p in policies if p.get("decision") != "deny"]
+    candidates = [p for p in policies if p.get("decision") != "deny" and not service_tokens.is_service_auth(p)]
     if len(candidates) > 1:
         raise CloudflareError("several allow policies; edit by hand")
     if not candidates:
         return {}
     old = candidates[0]
-    name = check.policy_name(old)
     if old.get("decision") not in ("allow", "bypass"):
-        raise CloudflareError(f'unsupported decision in policy "{name}"; edit by hand')
-    shared = any(old.get("id") == p.get("id") for a in raw["apps"] if a is not app for p in a["policies"])
-    if old.get("reusable") or shared:
-        raise CloudflareError(f'reusable policy "{name}"; edit by hand')
+        raise CloudflareError(f'unsupported decision in policy "{check.policy_name(old)}"; edit by hand')
+    _require_unshared(raw, app, old)
     return old
+
+
+def _require_unshared(raw: JSONObject, app: Mapping[str, Any] | None, policy: JSONObject) -> None:
+    """Refuse to edit a policy another application uses too."""
+    shared = any(policy.get("id") == p.get("id") for a in raw["apps"] if a is not app for p in a["policies"])
+    if policy.get("reusable") or shared:
+        raise CloudflareError(f'reusable policy "{check.policy_name(policy)}"; edit by hand')
+
+
+def _require_own_app(app: Mapping[str, Any], host: str) -> None:
+    if app.get("type") != "self_hosted" or any(dump.host(d) != host for d in dump.app_domains(app)):
+        raise CloudflareError(f"Access application {check.label(app)} is shared or not self-hosted; edit by hand")
 
 
 def _next_precedence(policies: list[JSONObject]) -> int:
@@ -187,14 +209,26 @@ def _next_precedence(policies: list[JSONObject]) -> int:
     return max(taken, default=0) + 1
 
 
-def _access(raw: JSONObject, base: str, target: App) -> list[Change]:
-    host, emails = target.hostname, set(target.emails)
+def _access(raw: JSONObject, base: str, target: App, tokens: TokenChange) -> list[Change]:
+    """The changes to the app's Access application and its policies: the allow policy, then Service Auth."""
+    host = target.hostname
     changes, path, policies, app = _plan_app(raw, base + "/access/apps", host, target.name or f"netrecon {host}")
-    if app is not None:
-        if check.check_policies(app, emails).status == check.OK:
-            return []
-        if app.get("type") != "self_hosted" or any(dump.host(d) != host for d in dump.app_domains(app)):
-            raise CloudflareError(f"Access application {check.label(app)} is shared or not self-hosted; edit by hand")
+    if app is None or check.check_policies(app, set(target.emails)).status != check.OK:
+        if app is not None:
+            _require_own_app(app, host)
+        changes += _allow_policy(raw, target, path, policies, app)
+    taken = [*policies, *(change.payload for change in changes)]
+    auth = _service_auth(raw, target, path, policies, app, taken, tokens)
+    if auth and app is not None:
+        _require_own_app(app, host)
+    return changes + auth
+
+
+def _allow_policy(
+    raw: JSONObject, target: App, path: str, policies: list[JSONObject], app: Mapping[str, Any] | None
+) -> list[Change]:
+    """The change creating or replacing the policy that allows the app's emails."""
+    host, emails = target.hostname, set(target.emails)
     old = _granting_policy(raw, app, policies)
     policy = {
         "name": old.get("name") or "netrecon",
@@ -209,14 +243,60 @@ def _access(raw: JSONObject, base: str, target: App) -> list[Change]:
         raise CloudflareError(verdict.detail)
     allow = f"allow {', '.join(target.emails)}"
     if not old:
-        changes.append(Change(f'create Access policy "{policy["name"]}": {allow}', "POST", path, policy, host))
-        return changes
+        return [Change(f'create Access policy "{policy["name"]}": {allow}', "POST", path, policy, host)]
     dropped = "; drops its require and exclude rules" if old.get("require") or old.get("exclude") else ""
     removed = check.include_emails(old) - emails
     removes = f"; removes {', '.join(sorted(removed))}" if removed else ""
     description = f'replace Access policy "{policy["name"]}": {allow}{removes}{dropped}'
-    changes.append(Change(description, "PUT", f"{path}/{old['id']}", policy))
-    return changes
+    return [Change(description, "PUT", f"{path}/{old['id']}", policy)]
+
+
+def _service_auth(
+    raw: JSONObject,
+    target: App,
+    path: str,
+    policies: list[JSONObject],
+    app: Mapping[str, Any] | None,
+    taken: list[JSONObject],
+    tokens: TokenChange,
+) -> list[Change]:
+    """The change to the Service Auth policy letting in the app's service tokens, noting them in ``tokens``."""
+    names = target.service_tokens
+    for name in names:
+        tokens.add(raw, name)
+    olds = [p for p in policies if service_tokens.is_service_auth(p)]
+    if len(olds) > 1:
+        raise CloudflareError("several service auth policies; edit by hand")
+    old = olds[0] if olds else {}
+    if old:
+        _require_unshared(raw, app, old)
+    label = check.policy_name(old) if old else SERVICE_AUTH_NAME
+    if not names:
+        return (
+            [Change(f'delete Access policy "{label}": service auth', "DELETE", f"{path}/{old['id']}", {})]
+            if old
+            else []
+        )
+    ids, problems = service_tokens.policy_token_ids(old) if old else ([], [])
+    wanted = {tokens.ids[name] for name in names if name in tokens.ids}
+    if old and not problems and len(wanted) == len(names) and set(ids) == wanted:
+        return []
+    policy: JSONObject = {
+        "name": label,
+        "decision": service_tokens.NON_IDENTITY,
+        "precedence": old["precedence"] if "precedence" in old else _next_precedence(taken),
+        "include": [],
+        "exclude": [],
+        "require": [],
+    }
+    allow = f"service auth for {', '.join(names)}"
+    if not old:
+        return [Change(f'create Access policy "{label}": {allow}', "POST", path, policy, target.hostname, names)]
+    known = service_tokens.tokens(raw)
+    removed = sorted(known[i].label if i in known else i for i in set(ids) - wanted)
+    removes = f"; removes {', '.join(removed)}" if removed else ""
+    description = f'replace Access policy "{label}": {allow}{removes}'
+    return [Change(description, "PUT", f"{path}/{old['id']}", policy, target.hostname, names)]
 
 
 def _serves(tunnel: Mapping[str, Any], hosts: Collection[str]) -> bool:
@@ -304,7 +384,8 @@ def _ingress(
     if check.TUNNEL_INGRESS in failed:
         _set_service(rule, target)
     route = f"{host} -> {rule.get('service')}"
-    if check.TUNNEL_ACCESS in failed:
+    # A published app's new route gets the Access check too.
+    if check.TUNNEL_ACCESS in failed or (target.name and not check.access_enabled(rule)):
         access = _set_access(rule, raw, report, check.ACCESS_APP in failed, deploy.app_aud(raw, host))
         if not report.aud:
             change.pending[host] = access
@@ -349,11 +430,24 @@ def _update_tunnel(client: Client, change: TunnelChange, created: Mapping[str, J
 
 
 def _execute(client: Client, plan: Plan, base: str) -> None:
+    # Secrets are saved even if a later write fails, as Cloudflare never shows them again.
+    secrets: list[tuple[str, JSONObject]] = []
+    try:
+        ids = app_tokens.execute(client, plan.tokens, base, secrets)
+        _execute_rest(client, plan, base, ids)
+    finally:
+        for name, token in secrets:
+            app_tokens.save_secret(name, token)
+
+
+def _execute_rest(client: Client, plan: Plan, base: str, token_ids: Mapping[str, str]) -> None:
     created: dict[str, JSONObject] = {}
     for change in plan.access:
         path = change.path
         if APP_ID in path:
             path = path.replace(APP_ID, _created(created, change.host, "id"))
+        if change.token_names:
+            change.payload["include"] = [{"service_token": {"token_id": token_ids[n]}} for n in change.token_names]
         result = client.write(change.method, path, change.payload)
         if path.endswith("/apps"):
             created[change.host] = result
@@ -451,14 +545,14 @@ def _execute_deploy(
     tokens = f"{base}/access/service_tokens"
     if change.create:
         name = f"{DEPLOY_NAME} {change.hostname}"
-        token = client.write("POST", tokens, {"name": name, "duration": deploy.TOKEN_DURATION})
+        token = client.write("POST", tokens, {"name": name, "duration": service_tokens.TOKEN_DURATION})
         secrets.append(token)
         domain = deploy.domain(change.hostname)
         app = client.write("POST", f"{base}/access/apps", {"type": "self_hosted", "domain": domain, "name": name})
         created[domain] = app
         policy = {
             "name": DEPLOY_NAME,
-            "decision": deploy.NON_IDENTITY,
+            "decision": service_tokens.NON_IDENTITY,
             "precedence": 1,
             "include": [{"service_token": {"token_id": _created({"": token}, "", "id")}}],
             "exclude": [],
@@ -472,7 +566,7 @@ def _execute_deploy(
     if change.alert_emails:
         alert = {
             "name": ALERT_NAME,
-            "alert_type": deploy.EXPIRY_ALERT_TYPE,
+            "alert_type": service_tokens.EXPIRY_ALERT_TYPE,
             "enabled": True,
             "mechanisms": {"email": [{"id": email} for email in change.alert_emails]},
         }
@@ -486,7 +580,7 @@ def _plan_deploy(plan: Plan, raw: JSONObject, target: App, base: str, *, rotate:
     if len(apps) > 1:
         raise CloudflareError(f"multiple Access applications cover {deploy.domain(host)}; edit by hand")
     policies = raw.get("alert_policies")
-    alert_emails = [] if policies is None or deploy.has_expiry_alert(policies) else list(target.emails)
+    alert_emails = [] if policies is None or service_tokens.has_expiry_alert(policies) else list(target.emails)
     if not apps:
         plan.deploy = DeployChange(host, create=True, alert_emails=alert_emails)
         _, tunnel, rule = check.check_tunnel_ingress(raw, host, target.port, target.origin)
@@ -518,11 +612,14 @@ def _plan_target(
         return
     base = f"/accounts/{raw['account']['id']}"
     before = len(plan.descriptions())
-    plan.access += _access(raw, base, target)
+    plan.access += _access(raw, base, target, plan.tokens)
     tunnel = _tunnel(raw, target, wanted_tunnel, own_hosts)
     _ingress(plan, tunnel, base, target, raw, report)
     plan.dns += _dns(raw, target.hostname, tunnel)
-    if len(plan.descriptions()) == before:
+    # A token another app shares may already be refreshed, apply can't change an AUD,
+    # and the final check shows any problem left.
+    unfixable = {r.name for r in report.results if r.status == check.FAILED} <= {check.SERVICE_TOKENS, check.ACCESS_AUD}
+    if len(plan.descriptions()) == before and not unfixable:
         raise CloudflareError("no fix for:\n" + check.format_report(report).rstrip("\n"))
 
 
@@ -533,10 +630,11 @@ def make_plan(
     *,
     deploy_to: App | None = None,
     rotate: bool = False,
+    rotate_tokens: Sequence[str] = (),
 ) -> Plan:
     """The changes for every app that fails its check, and for ``deploy_to``'s deploy application if given.
 
-    Any that can't be planned stops them all.
+    Any that can't be planned stops them all. ``rotate_tokens`` names published apps' tokens to rotate.
     """
     plan = Plan()
     working = deepcopy(raw)
@@ -550,13 +648,21 @@ def make_plan(
             raise CloudflareError(f"{target.hostname}: {e}") from e
     if deploy_to is not None:
         _plan_deploy(plan, working, deploy_to, f"/accounts/{raw['account']['id']}", rotate=rotate)
+    listed = {name for target in targets for name in target.service_tokens}
+    for name in dict.fromkeys(rotate_tokens):
+        token = app_tokens.named_token(working, name) if name in listed else None
+        if token is None:
+            why = "not created yet" if name in plan.tokens.create else "no published app lists it"
+            raise CloudflareError(f"can't rotate service token {name}: {why}")
+        plan.tokens.rotate.append(token)
     return plan
 
 
 def _describe(target: App) -> str:
     where = f"{target.origin}:{target.port}" if target.origin else f"port {target.port}"
     name = f" ({target.name})" if target.name else ""
-    return f"{target.hostname}{name}: {where}, allow {', '.join(target.emails)}"
+    tokens = f", service tokens {', '.join(target.service_tokens)}" if target.service_tokens else ""
+    return f"{target.hostname}{name}: {where}, allow {', '.join(target.emails)}{tokens}"
 
 
 def _print_plan(plan: Plan, targets: Sequence[App], account: str) -> None:
@@ -602,7 +708,12 @@ def run(client: Client, args: argparse.Namespace, targets: Sequence[App]) -> int
     if wants_deploy:
         _add_alert_policies(client, raw)
     plan = make_plan(
-        raw, targets, args.tunnel, deploy_to=own[0] if wants_deploy else None, rotate=args.rotate_deploy_token
+        raw,
+        targets,
+        args.tunnel,
+        deploy_to=own[0] if wants_deploy else None,
+        rotate=args.rotate_deploy_token,
+        rotate_tokens=args.rotate_token,
     )
     plan.ssh_host = args.ssh
     if wants_health:
