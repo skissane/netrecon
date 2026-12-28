@@ -167,6 +167,13 @@ class PublishedApp(models.Model):
         help_text="Usually blank. Needed if cloudflared can't reach the app at localhost, e.g. from its own container.",
     )
     allowed_emails = models.TextField(help_text="Who Cloudflare Access lets in, one per line.")
+    aud = models.CharField(
+        "AUD",
+        max_length=128,
+        blank=True,
+        help_text="The Access application's AUD tag, which the app checks Cloudflare's JWT against."
+        " netrecon-cf check prints it. Health flags a mismatch.",
+    )
     service_token_names = models.TextField(
         "service tokens",
         blank=True,
@@ -187,6 +194,7 @@ class PublishedApp(models.Model):
             "name": published.clean_name,
             "hostname": published.clean_hostname,
             "origin": published.clean_origin,
+            "aud": published.clean_aud,
             "allowed_emails": lambda value: "\n".join(published.clean_emails(_nonblank_lines(value))),
             "service_token_names": lambda value: "\n".join(published.clean_token_names(_nonblank_lines(value))),
         }
@@ -219,6 +227,7 @@ class PublishedApp(models.Model):
             name=self.name,
             origin=self.origin,
             service_tokens=tuple(self.service_tokens),
+            aud=self.aud,
         )
 
     @override

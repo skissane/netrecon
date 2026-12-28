@@ -384,7 +384,8 @@ def _ingress(
     if check.TUNNEL_INGRESS in failed:
         _set_service(rule, target)
     route = f"{host} -> {rule.get('service')}"
-    if check.TUNNEL_ACCESS in failed:
+    # A published app's new route gets the Access check too.
+    if check.TUNNEL_ACCESS in failed or (target.name and not check.access_enabled(rule)):
         access = _set_access(rule, raw, report, check.ACCESS_APP in failed, deploy.app_aud(raw, host))
         if not report.aud:
             change.pending[host] = access
@@ -615,9 +616,10 @@ def _plan_target(
     tunnel = _tunnel(raw, target, wanted_tunnel, own_hosts)
     _ingress(plan, tunnel, base, target, raw, report)
     plan.dns += _dns(raw, target.hostname, tunnel)
-    # A token another app shares may already be refreshed, and the final check shows any problem left.
-    tokens_only = {r.name for r in report.results if r.status == check.FAILED} == {check.SERVICE_TOKENS}
-    if len(plan.descriptions()) == before and not tokens_only:
+    # A token another app shares may already be refreshed, apply can't change an AUD,
+    # and the final check shows any problem left.
+    unfixable = {r.name for r in report.results if r.status == check.FAILED} <= {check.SERVICE_TOKENS, check.ACCESS_AUD}
+    if len(plan.descriptions()) == before and not unfixable:
         raise CloudflareError("no fix for:\n" + check.format_report(report).rstrip("\n"))
 
 

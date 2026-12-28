@@ -1051,11 +1051,13 @@ def test_published_app_health(settings: Settings, monkeypatch: pytest.MonkeyPatc
         assert own.detail.startswith("skipped: requires")
         return check
 
+    rule = next(v for k, v in fake.responses.items() if k.endswith("/configurations"))["config"]["ingress"][0]
+    access = {"required": True, "audTag": ["aaaa"], "teamName": "example"}
+    rule["originRequest"] = {"access": access}
     assert app_check() == Check(name, Status.OK, "netrecon.example.com: Access policies and tunnel route match")
     # The own check is skipped, so this is one fetch for both.
     assert len(fake.requests) == len(set(fake.requests))
 
-    rule = next(v for k, v in fake.responses.items() if k.endswith("/configurations"))["config"]["ingress"][0]
     rule["originRequest"] = {"access": {"required": True, "audTag": ["stale"], "teamName": "example"}}
     app.allowed_emails = "owner@example.com\nother@example.com"
     app.origin = "web"
@@ -1066,7 +1068,7 @@ def test_published_app_health(settings: Settings, monkeypatch: pytest.MonkeyPatc
     )
     assert app_check() == Check(name, Status.FAILED, detail)
 
-    rule.update(service="http://web:8000", originRequest={})
+    rule.update(service="http://web:8000", originRequest={"access": access})
     policies = next(v for k, v in fake.responses.items() if k.endswith("/app-1/policies"))
     policies[1]["include"] = [{"group": {"id": "example"}}]
     detail = "skipped policy evaluation for netrecon.example.com: unsupported rules"

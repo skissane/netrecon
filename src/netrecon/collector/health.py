@@ -331,7 +331,9 @@ def check_published_app(
     routes = fetch_routes()
     if routes is None:
         return Check(name, Status.OK, CLOUDFLARE_UNVERIFIED)
-    problems, known = cf_check.access_drift(routes, app.hostname, app.emails, app.port, origin=app.origin)
+    problems, known = cf_check.access_drift(
+        routes, app.hostname, app.emails, app.port, aud=app.aud or None, origin=app.origin, tunnel_access=True
+    )
     access_app = cf_check.check_access_app(routes, app.hostname)[1]
     warnings: list[str] = []
     if access_app is not None and (app.service_tokens or cf_tokens.service_auth_policies(access_app)):

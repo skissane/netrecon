@@ -312,7 +312,12 @@ The plan also names the emails that a replaced policy no longer allows.
 Without SSH, save the output of `manage.py export_published_apps` or `GET /api/v1/published-apps` and give it with `--apps FILE`.
 netrecon itself never writes to Cloudflare, and an app you disable or delete stays there until you remove it by hand.
 
-With `--cf-api-token` set, the Health page checks each enabled app: Access lets in the listed emails, the tunnel routes to its port, and the tunnel's AUD tag, if it has one, is the Access application's.
+Each app's tunnel route checks Cloudflare's JWT itself (`originRequest.access`), so the app gets only requests that passed Access.
+`apply` turns that on for new and existing routes, and `check` fails without it.
+`check` and `apply` print each app's team domain and AUD, for an app that checks the JWT too.
+Copy the AUD to the app's **AUD** field, and `check` and the Health page flag it if the Access application's changes.
+
+With `--cf-api-token` set, the Health page checks each enabled app: Access lets in the listed emails, the tunnel routes to its port with the Access check on, and the AUD tag matches the app's AUD, or the Access application's without one.
 
 #### Service tokens
 

@@ -1,5 +1,6 @@
 """Tests for ``netrecon-cf check`` and ``apply`` with other apps (--apps) and from netrecon's host (--ssh)."""
 
+import json
 import os
 from pathlib import Path
 from typing import override
@@ -287,3 +288,37 @@ def test_bad_flags(argv: list[str]) -> None:
     with pytest.raises(SystemExit) as exc_info:
         cli.parse_args(argv)
     assert exc_info.value.code == 2
+
+
+def test_published_routes_get_the_access_check(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
+    api = AppsAPI()
+    path = tmp_path / "apps.yaml"
+    path.write_text(published.to_yaml(Export((), (WIKI,))))
+    assert api.run("--apps", str(path), "--yes") == 0
+    out = capsys.readouterr().out
+    assert f"update tunnel {TUNNEL}: wiki.example.com -> http://localhost:8082, Access check for team example\n" in out
+    rule = api.responses[api.config]["config"]["ingress"][1]
+    assert rule["originRequest"]["access"] == {
+        "required": True,
+        "teamName": "example",
+        "audTag": ["aud-wiki.example.com"],
+    }
+    # What the app checks Cloudflare's JWT against.
+    assert "wiki.example.com:\n" in out
+    assert "team=https://example.cloudflareaccess.com aud=aud-wiki.example.com\nAll 5 checks passed\n" in out
+
+    # apply can't change an AUD, so a wrong one only fails the check.
+    wrong = App(WIKI.hostname, WIKI.port, WIKI.emails, WIKI.name, aud="0123456789abcdef")
+    path.write_text(published.to_yaml(Export((), (wrong,))))
+    api.writes.clear()
+    assert api.run("--apps", str(path), "--yes") == 1
+    captured = capsys.readouterr()
+    assert "FAILED   Access AUD: aud-wiki.example.com, expected 0123456789abcdef\n" in captured.out
+    assert not captured.err
+    assert not api.writes
+
+
+def test_bad_aud_in_export() -> None:
+    entry = {**published.as_dict(Export((), (WIKI,)))["apps"][0], "aud": "not hex"}
+    with pytest.raises(published.AppError, match="app 1: bad AUD: not hex"):
+        published.parse_export(json.dumps({"netrecon": [], "apps": [entry]}).encode())

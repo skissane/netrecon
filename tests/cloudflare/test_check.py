@@ -709,3 +709,11 @@ def test_access_drift_without_app() -> None:
     problems, known = check.access_drift(config, "netrecon.example.com", ["owner@example.com"], 8000, aud="aaaa")
     assert problems == ["expected one matching Access application", "expected one tunnel routing to HTTP port 8000"]
     assert known
+
+
+def test_expected_aud_and_tunnel_access() -> None:
+    report = check.check_config(base_config(), hostname=HOST, emails=[OWNER], expected_aud=AUD, tunnel_access=True)
+    assert result_by_name(report, "Access AUD") == check.CheckResult("Access AUD", check.OK, AUD)
+    # Published apps need cloudflared's own check of the JWT.
+    detail = "not enabled on ingress rule"
+    assert result_by_name(report, "Tunnel Access") == check.CheckResult("Tunnel Access", check.FAILED, detail)

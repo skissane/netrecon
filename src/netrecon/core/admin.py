@@ -89,7 +89,16 @@ class PublishedAppAdmin(admin.ModelAdmin[PublishedApp]):
         (
             None,
             {
-                "fields": ("name", "hostname", "port", "origin", "allowed_emails", "service_token_names", "enabled"),
+                "fields": (
+                    "name",
+                    "hostname",
+                    "port",
+                    "origin",
+                    "allowed_emails",
+                    "service_token_names",
+                    "aud",
+                    "enabled",
+                ),
                 "description": format_html(
                     "Puts another web app on netrecon's host behind a Cloudflare login."
                     " Saving doesn't change Cloudflare: to publish, run <code>{}</code>"

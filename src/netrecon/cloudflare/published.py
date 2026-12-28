@@ -24,9 +24,10 @@ ORIGIN = re.compile(r"[a-zA-Z0-9.-]+")
 TOKEN_NAME = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]*")
 MAX_HOSTNAME = 253
 MAX_TOKEN_NAME = 100
-KEYS = frozenset({"name", "hostname", "port", "origin", "emails", "service_tokens"})
-# Keys only other apps have: netrecon's own application lets in only its users.
-NAMED_KEYS = frozenset({"name", "service_tokens"})
+AUD = re.compile(r"[0-9a-f]{16,128}")
+KEYS = frozenset({"name", "hostname", "port", "origin", "emails", "service_tokens", "aud"})
+# Keys only other apps have: netrecon's own application lets in only its users, and its AUD is a setting.
+NAMED_KEYS = frozenset({"name", "service_tokens", "aud"})
 EXPORT_KEYS = ("netrecon", "apps")
 
 
@@ -45,6 +46,8 @@ class App:
     origin: str = ""
     # The names of the Access service tokens let in without a login (#285).
     service_tokens: tuple[str, ...] = ()
+    # The Access application's AUD the app trusts, if it's been set; blank for netrecon itself.
+    aud: str = ""
 
 
 def _show(value: object) -> str:
@@ -105,6 +108,14 @@ def clean_token_names(values: Iterable[object]) -> tuple[str, ...]:
     return tuple(sorted(names))
 
 
+def clean_aud(value: object) -> str:
+    """An Access application's AUD tag, or blank."""
+    aud = value.strip().lower() if isinstance(value, str) else ""
+    if not isinstance(value, str) or (aud and not AUD.fullmatch(aud)):
+        raise AppError(f"bad AUD: {_show(value)}")
+    return aud
+
+
 def _parse_app(entry: object, *, named: bool) -> App:
     if not isinstance(entry, Mapping):
         raise AppError("not a mapping")
@@ -123,6 +134,7 @@ def _parse_app(entry: object, *, named: bool) -> App:
         name=clean_name(entry.get("name")) if named else "",
         origin=clean_origin(entry.get("origin", "")),
         service_tokens=clean_token_names(tokens),
+        aud=clean_aud(entry.get("aud", "")),
     )
 
 
@@ -196,7 +208,7 @@ def _as_dict(app: App) -> dict[str, Any]:
     entry = {"hostname": app.hostname, "port": app.port, "origin": app.origin, "emails": list(app.emails)}
     if not app.name:
         return entry
-    return {"name": app.name, **entry, "service_tokens": list(app.service_tokens)}
+    return {"name": app.name, **entry, "service_tokens": list(app.service_tokens), "aud": app.aud}
 
 
 def as_dict(export: Export) -> dict[str, Any]:

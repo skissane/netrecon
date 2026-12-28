@@ -23,6 +23,7 @@ class PublishedAppOut(PublicHostnameOut):
 
     name: str
     service_tokens: list[str] = Field(description="The names of the Access service tokens let in without a login.")
+    aud: str = Field(description="The Access application's AUD tag the app trusts, or blank.")
 
 
 class PublishedAppsOut(Schema):

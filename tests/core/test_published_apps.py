@@ -64,6 +64,7 @@ def test_admin_normalizes(admin_client: Client) -> None:
         ({"origin": "http://web"}, "bad origin host: http://web"),
         ({"allowed_emails": "a@example.com, b@example.com"}, "bad email: a@example.com, b@example.com"),
         ({"service_token_names": "backup script"}, "bad service token name: backup script"),
+        ({"aud": "not-hex"}, "bad AUD: not-hex"),
     ],
 )
 def test_admin_rejects(admin_client: Client, settings: Settings, changes: dict[str, str], error: str) -> None:
@@ -120,6 +121,7 @@ def test_api(client: Client, settings: Settings) -> None:
         "origin": "",
         "emails": ["a@example.com", "b@example.com"],
         "service_tokens": [],
+        "aud": "",
     }
     assert response.json() == {"netrecon": [own], "apps": [app]}
     assert published.parse_export(response.content) == published_apps.export()

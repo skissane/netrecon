@@ -26,6 +26,7 @@ WHOLE_HOST_PATHS = frozenset({"", "/", "/*"})
 DEFAULT_PORTS = {"http": 80}
 
 ACCESS_APP = "Access app"
+ACCESS_AUD = "Access AUD"
 ACCESS_POLICIES = "Access policies"
 TUNNEL_INGRESS = "Tunnel ingress"
 TUNNEL_ACCESS = "Tunnel Access"
@@ -356,18 +357,21 @@ def check_tunnel_ingress(
 
 
 def _check_tunnel_access(
-    rule: Mapping[str, Any], app_aud: str | None, team_domain: str | None, deploy_aud: str | None = None
+    rule: Mapping[str, Any],
+    app_aud: str | None,
+    team_domain: str | None,
+    deploy_aud: str | None = None,
+    *,
+    required_on: bool = False,
 ) -> CheckResult:
+    """cloudflared's own check of the Access JWT, which ``required_on`` requires, as for published apps."""
     origin_request = rule.get("originRequest")
     access = origin_request.get("access") if isinstance(origin_request, Mapping) else None
-    if not isinstance(access, Mapping):
-        return CheckResult(TUNNEL_ACCESS, OK, "not enabled on ingress rule")
-
-    required = access.get("required")
-    aud_tag = access.get("audTag")
-    team_name = _str(access.get("teamName")).strip()
-    if not required and not aud_tag and not team_name:
-        return CheckResult(TUNNEL_ACCESS, OK, "not enabled on ingress rule")
+    required = access.get("required") if isinstance(access, Mapping) else None
+    aud_tag = access.get("audTag") if isinstance(access, Mapping) else None
+    team_name = _str(access.get("teamName")).strip() if isinstance(access, Mapping) else ""
+    if not isinstance(access, Mapping) or (not required and not aud_tag and not team_name):
+        return CheckResult(TUNNEL_ACCESS, FAILED if required_on else OK, "not enabled on ingress rule")
 
     problems: list[str] = []
     if not required:
@@ -425,12 +429,20 @@ def check_dns(config: Mapping[str, Any], hostname: str, tunnel: Mapping[str, Any
 
 
 def access_drift(
-    config: JSONObject, hostname: str, emails: Iterable[str], port: int, *, aud: str | None = None, origin: str = ""
+    config: JSONObject,
+    hostname: str,
+    emails: Iterable[str],
+    port: int,
+    *,
+    aud: str | None = None,
+    origin: str = "",
+    tunnel_access: bool = False,
 ) -> tuple[list[str], bool]:
     """Problems with one app's route and its users' access, and whether its policies could be evaluated.
 
     Other allowed emails aren't a problem. ``aud`` is the audience the app itself
     expects; without one, the Access application's own is what the tunnel should check.
+    ``tunnel_access`` requires the tunnel's own Access check, as published apps do.
     """
     hostname = dump.norm_host(hostname)
     problems = []
@@ -451,6 +463,8 @@ def access_drift(
         problems.append(f"expected one tunnel routing to {where}")
     if rule is not None and aud and (stale := _stale_aud_tag(rule, aud, deploy.app_aud(config, hostname))):
         problems.append(stale)
+    elif rule is not None and tunnel_access and not access_enabled(rule):
+        problems.append("tunnel Access check off")
     return problems, known
 
 
@@ -471,15 +485,20 @@ def _not_allowed(app: Mapping[str, Any], emails: Iterable[str]) -> tuple[list[st
     return blocked, all_known
 
 
+def access_enabled(rule: Mapping[str, Any]) -> bool:
+    origin_request = rule.get("originRequest")
+    access = origin_request.get("access") if isinstance(origin_request, Mapping) else None
+    return isinstance(access, Mapping) and bool(access.get("required") or access.get("audTag"))
+
+
 def _stale_aud_tag(rule: Mapping[str, Any], aud: str, deploy_aud: str | None) -> str | None:
     """A problem with the ingress rule's cloudflared Access check, if it's on and doesn't expect ``aud``.
 
     It must expect the deploy application's AUD too, if there's one.
     """
-    origin_request = rule.get("originRequest")
-    access = origin_request.get("access") if isinstance(origin_request, Mapping) else None
-    if not isinstance(access, Mapping) or not (access.get("required") or access.get("audTag")):
+    if not access_enabled(rule):
         return None
+    access = rule["originRequest"]["access"]
     if not deploy.same_audiences(access.get("audTag"), deploy.audiences(aud, deploy_aud)):
         return "tunnel audTag mismatch"
     return None
@@ -493,6 +512,8 @@ def check_config(
     port: int = DEFAULT_WEB_PORT,
     origin: str = "",
     tokens: Sequence[str] = (),
+    expected_aud: str = "",
+    tunnel_access: bool = False,
     now: datetime | None = None,
 ) -> CheckReport:
     """Validate a normalized Cloudflare configuration dump against what netrecon, or another app, needs.
@@ -500,6 +521,8 @@ def check_config(
     A check that depends on an earlier one that found nothing to check is left out.
     The deploy application is checked only if there's one at ``hostname``, and
     service tokens only if the app lists some or its application lets some in.
+    ``expected_aud`` is the AUD the app itself trusts, if known, and
+    ``tunnel_access`` requires cloudflared's own Access check, as published apps do.
     """
     norm_hostname = dump.norm_host(hostname)
     expected_emails = {e.strip().lower() for e in emails if e.strip()}
@@ -516,6 +539,8 @@ def check_config(
     aud = None
     if app is not None:
         aud = _str(app.get("aud")).strip() or None
+        if expected_aud:
+            results.append(_check_aud(aud, expected_aud))
         results.append(check_policies(app, expected_emails))
         if tokens or service_tokens.service_auth_policies(app):
             results.append(check_service_tokens(config, app, tokens, now))
@@ -524,7 +549,7 @@ def check_config(
     results.append(ingress_result)
     deploy_aud = deploy.app_aud(config, norm_hostname)
     if rule is not None:
-        results.append(_check_tunnel_access(rule, aud, team_domain, deploy_aud))
+        results.append(_check_tunnel_access(rule, aud, team_domain, deploy_aud, required_on=tunnel_access))
     if tunnel is not None and _str(tunnel.get("id")).strip():
         results.append(check_dns(config, norm_hostname, tunnel))
     if deploy.find_apps(config, norm_hostname):
@@ -550,6 +575,12 @@ def check_deploy(config: Mapping[str, Any], hostname: str, now: datetime | None 
         return CheckResult(DEPLOY, FAILED, "; ".join(problems))
     names = ", ".join(token.name or token.id for token in found.allowed) or "service tokens"
     return CheckResult(DEPLOY, OK, f"{deploy.domain(hostname)} lets in only {names}")
+
+
+def _check_aud(aud: str | None, expected: str) -> CheckResult:
+    if aud != expected:
+        return CheckResult(ACCESS_AUD, FAILED, f"{aud or '<missing>'}, expected {expected}")
+    return CheckResult(ACCESS_AUD, OK, expected)
 
 
 def check_service_tokens(
@@ -582,6 +613,8 @@ def format_report(report: CheckReport, *, install_flags: bool = True) -> str:
     lines = [f"{result.status.upper():8} {result.name}: {result.detail}" for result in report.results]
     if install_flags:
         lines += _install_flags(report)
+    elif report.team_domain and report.aud:
+        lines.append(f"team={report.team_domain} aud={report.aud}")
     failed = sum(1 for result in report.results if result.status != OK)
     if failed:
         lines.append(f"{failed} of {len(report.results)} checks failed")
@@ -599,6 +632,8 @@ def check_target(raw: JSONObject, target: App) -> CheckReport:
         port=target.port,
         origin=target.origin,
         tokens=target.service_tokens,
+        expected_aud=target.aud,
+        tunnel_access=bool(target.name),
     )
 
 
