@@ -33,7 +33,7 @@ from netrecon.cloudflare import check as cf_check
 from netrecon.cloudflare import deploy as cf_deploy
 from netrecon.cloudflare import service_tokens as cf_tokens
 from netrecon.collector import adb_server, oui, runner, sshkey
-from netrecon.collector.scheduler import OVERRUN_GRACE, Job
+from netrecon.collector.scheduler import OVERRUN_GRACE, first_run_window
 from netrecon.collector.sources import (
     activitywatch,
     adb,
@@ -418,8 +418,9 @@ def check_source(source: Source, heartbeat: CollectorHeartbeat | None, now: date
     latest = runs.exclude(status=ScanRun.Status.RUNNING).order_by("-started").first()
     started = heartbeat.started if heartbeat else None
     if latest is None or (started is not None and latest.started < started):
-        # The first run comes within the scheduler's jitter of the collector starting.
-        if started is None or now < started + source.interval * Job.jitter + source.timeout + SLACK:
+        # The first run comes within the scheduler's first-run window of the collector starting.
+        window = timedelta(seconds=first_run_window(source.interval.total_seconds()))
+        if started is None or now < started + window + source.timeout + SLACK:
             return Check(name, Status.PENDING, "no run yet")
         return Check(name, Status.FAILED, f"no run since the collector started {_ago(started, now)}")
     duration = latest.duration(now)
@@ -484,7 +485,8 @@ def check_update(heartbeat: CollectorHeartbeat | None, now: datetime) -> Check:
     state = UpdateCheckState.objects.filter(pk=1, running_sha=current_sha).first()
     if state is None or state.attempted_at is None:
         started = heartbeat.started if heartbeat else None
-        if started is None or now < started + interval * Job.jitter + timeout + SLACK:
+        window = timedelta(seconds=first_run_window(interval.total_seconds()))
+        if started is None or now < started + window + timeout + SLACK:
             return Check(name, Status.PENDING, f"{short}; not checked yet")
         return Check(name, Status.FAILED, f"{short}; no check since the collector started {_ago(started, now)}")
 

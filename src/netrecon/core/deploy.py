@@ -125,12 +125,15 @@ def deploy(sha: str, client_id: str, now: datetime) -> Outcome:
     return Outcome(Result.REQUESTED, f"upgrade to {version.short_sha(sha)} requested")
 
 
-def status(now: datetime) -> dict[str, str]:
-    """The upgrade's state, for CI to poll."""
+def status(now: datetime) -> dict[str, object]:
+    """The upgrade's state and its phases so far, for CI to poll."""
     snapshot = upgrade.load_snapshot(settings.NETRECON_UPGRADE_DIR, now=now, include_log=False)
     return {
         "state": snapshot.state,
         "summary": snapshot.summary,
         "target_sha": snapshot.target_sha,
         "running_sha": snapshot.running_sha,
+        "phases": [
+            {"name": phase.name, "seconds": phase.seconds, "running": phase.running} for phase in snapshot.phases
+        ],
     }

@@ -57,6 +57,30 @@
       </dd>
     {% endif %}
   </dl>
+  {% if snapshot.phases %}
+    <div class="upgrade-phases-section">
+      <h3>Phases</h3>
+      <table id="upgrade-phases" class="upgrade-phases">
+        <thead>
+          <tr>
+            <th scope="col">Phase</th>
+            <th scope="col">Duration</th>
+          </tr>
+        </thead>
+        <tbody>
+          {% for phase in snapshot.phases %}
+            <tr>
+              <td>{{ phase.name }}</td>
+              <td>
+                {{ phase.label|default:"—" }}
+                {% if phase.running %}(running){% endif %}
+              </td>
+            </tr>
+          {% endfor %}
+        </tbody>
+      </table>
+    </div>
+  {% endif %}
   <div class="upgrade-log-section">
     <h3>
       Log tail

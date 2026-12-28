@@ -28,6 +28,7 @@ def _write_upgrade_dir(
     exit_code: int | None = None,
     create_request: bool = True,
     log_text: str = "",
+    phases: list[dict[str, object]] | None = None,
 ) -> None:
     payload = {
         "state": state,
@@ -44,6 +45,7 @@ def _write_upgrade_dir(
             "reason": preflight_reason,
             "checked_at": timezone.now().isoformat(),
         },
+        "phases": phases or [],
     }
     (upgrade_dir / upgrade.STATUS_FILE).write_text(json.dumps(payload), encoding="utf-8")
     if create_request:
@@ -179,6 +181,10 @@ def test_upgrade_page_and_status_partial(client: Client, settings: Settings, tmp
         from_sha=SHA_OLD,
         started_at=(now - timedelta(seconds=10)).isoformat(),
         log_text="pulling image...\nrestarting web...\n",
+        phases=[
+            {"name": "git", "started_at": (now - timedelta(seconds=9)).isoformat(), "seconds": 1.5},
+            {"name": "image", "started_at": (now - timedelta(seconds=7)).isoformat(), "seconds": None},
+        ],
     )
     page = client.get("/admin/upgrade/")
     assert page.status_code == 200
@@ -191,6 +197,9 @@ def test_upgrade_page_and_status_partial(client: Client, settings: Settings, tmp
     assert 'data-state="running"' in html
     assert 'hx-get="/admin/upgrade/status/"' in html
     assert "restarting web..." in html
+    assert 'id="upgrade-phases"' in html
+    assert "<td>image</td>" in html
+    assert "(running)" in html
 
     partial = client.get("/admin/upgrade/status/", headers={"HX-Request": "true"})
     assert partial.status_code == 200

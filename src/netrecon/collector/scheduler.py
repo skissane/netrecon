@@ -38,6 +38,9 @@ MAX_SLEEP = 30.0
 POLL_INTERVAL = 1.0
 # How long shutdown waits for running jobs.
 SHUTDOWN_GRACE = 5.0
+# The most the first runs are spread over after the collector starts, so a
+# restart (an upgrade) is checked in seconds, not a tenth of the longest interval.
+FIRST_RUN_SPREAD = 30.0
 
 
 @dataclass(frozen=True)
@@ -65,6 +68,15 @@ class Job:
     def delay(self, failures: int, random_fraction: float) -> float:
         """Seconds until the next run, after ``failures`` failures in a row."""
         return self.backoff(failures) + self.jitter * self.interval * random_fraction
+
+    def first_run_window(self) -> float:
+        """The most seconds after the collector starts before the first run is due."""
+        return first_run_window(self.interval, self.jitter)
+
+
+def first_run_window(interval: float, jitter: float = Job.jitter) -> float:
+    """The most seconds after the collector starts before a job's first run is due."""
+    return min(jitter * interval, FIRST_RUN_SPREAD)
 
 
 @dataclass(frozen=True)
@@ -174,10 +186,10 @@ class Scheduler:
         self._request_poll_interval = request_poll_interval
         start = self.clock.now()
         start_wall = self._wall_clock()
-        # The first runs are spread over each job's jitter, so they don't all start at once.
+        # The first runs are spread over each job's jitter, up to FIRST_RUN_SPREAD, so they don't all start at once.
         self._states: list[_JobState] = []
         for job in jobs:
-            initial_delay = job.jitter * job.interval * self._random()
+            initial_delay = job.first_run_window() * self._random()
             self._states.append(
                 _JobState(
                     job,

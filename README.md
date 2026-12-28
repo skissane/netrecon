@@ -53,6 +53,7 @@ On the first install it prints the `netadmin` user's initial password, once: cha
 To check that it's working, run `sudo ./install/install.py --check`.
 It checks the service and containers, the collector's addresses and log, that the web port is reachable only from the host, and the app's own checks: the database, and that every discovery source has run and found devices.
 Right after a start it waits, up to five minutes by default (`--wait`), for the sources' first runs.
+The collector starts each source within 30 seconds of starting itself.
 The app's checks are also on the web UI's **Health** page.
 
 The image comes from GitHub's container registry, tagged with the commit (`sha-<commit>`), so CI must have built it first.
@@ -73,7 +74,9 @@ To detect the network again and generate the collector's addresses afresh, add `
 If nothing has changed, the service is left running as it is.
 
 You can also trigger an upgrade without extra arguments by touching `/var/opt/netrecon/upgrade/request` (don't delete the file).
-`netrecon-upgrade.path` watches that file and starts `netrecon-upgrade.service`, which runs `netrecon-upgrade` followed by `install.py --check`, writes its status and preflight result to `/var/opt/netrecon/upgrade/status.json`, and streams its output to `/var/opt/netrecon/upgrade/upgrade.log`.
+`netrecon-upgrade.path` watches that file and starts `netrecon-upgrade.service`, which runs `netrecon-upgrade` followed by `install.py --check`, writes its status and preflight result to `/var/opt/netrecon/upgrade/status.json`, and streams its output to `/var/opt/netrecon/upgrade/upgrade.log`, each line stamped with the UTC time.
+`status.json` also lists the upgrade's phases (`git`, `image`, `setup`, `restart`, `prune` and `check`) with how long each took.
+The **Upgrade** page shows them, and so do the CI `deploy` job's log and summary.
 Requests while an upgrade is already running are ignored.
 When the request names a commit, as the web UI's do, `netrecon-upgrade --target SHA` fetches and fast-forwards to that commit instead of master's head, and refuses one that isn't on master.
 So a commit merged after the request, whose image may not be published yet, isn't installed.

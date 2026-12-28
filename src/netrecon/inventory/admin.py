@@ -35,6 +35,7 @@ from django.utils import timezone
 from django.utils.html import format_html, format_html_join
 from django.utils.safestring import SafeString, mark_safe
 
+from netrecon.core.upgrade import phase_summary as upgrade_phase_summary
 from netrecon.inventory.activity_export import (
     ActivityExportFilter,
     AttributionFilter,
@@ -839,9 +840,14 @@ class UpgradeRunAdmin(ReadOnlyAdmin[UpgradeRun]):
         "from_sha",
         "to_sha",
         "exit_code",
+        "phase_times",
     )
     list_filter = ("status",)
     date_hierarchy = "started_at"
+
+    @admin.display(description="phases")
+    def phase_times(self, obj: UpgradeRun) -> str:
+        return upgrade_phase_summary(obj.phases)
 
 
 @admin.register(CastStatus)
