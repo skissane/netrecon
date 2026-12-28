@@ -342,6 +342,7 @@ def _write_init_status(system: System, repo_dir: Path, upgrade_dir: Path) -> Non
             existing = parsed
     preflight = check_preflight(system, repo_dir)
     if existing is not None and existing.get("state") in (*NON_RUNNING_STATES, "running"):
+        phases = existing.get("phases")
         text = render_status(
             state="failed" if existing["state"] == "running" else existing["state"],
             from_sha=existing.get("from_sha"),
@@ -350,7 +351,7 @@ def _write_init_status(system: System, repo_dir: Path, upgrade_dir: Path) -> Non
             finished_at=existing.get("finished_at"),
             exit_code=existing.get("exit_code"),
             preflight=preflight,
-            phases=phases if isinstance(phases := existing.get("phases"), list) else (),
+            phases=phases if isinstance(phases, list) else (),
         )
     else:
         text = render_status(
