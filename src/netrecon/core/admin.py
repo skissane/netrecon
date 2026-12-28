@@ -94,7 +94,7 @@ class PublishedAppForm(forms.ModelForm[PublishedApp]):
 
     class Meta:
         model = PublishedApp
-        fields = "__all__"
+        fields = ("name", "hostname", "port", "origin", "allowed_emails", "aud", "enabled", "service_token_names")
 
     @override
     def __init__(self, *args: Any, **kwargs: Any) -> None:
