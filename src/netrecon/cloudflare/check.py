@@ -571,16 +571,13 @@ def check_config(
     if deploy.find_apps(config, norm_hostname):
         results.append(check_deploy(config, norm_hostname, now))
 
+    path_auds = {path.path: token_paths.app_aud(config, norm_hostname, path.path) for path in paths}
     return CheckReport(
         results=tuple(results),
         team_domain=team_domain if app is not None else None,
         aud=aud,
         deploy_flags=deploy.install_flags(config, norm_hostname),
-        path_auds=tuple(
-            (path.path, found)
-            for path in paths
-            if (found := token_paths.app_aud(config, norm_hostname, path.path)) is not None
-        ),
+        path_auds=tuple((path, found) for path, found in path_auds.items() if found),
     )
 
 
