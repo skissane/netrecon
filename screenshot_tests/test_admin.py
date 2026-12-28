@@ -32,7 +32,7 @@ from netrecon.collector.sources import fingerbank
 from netrecon.core import cf_access, upgrade
 from netrecon.core import views as core_views
 from netrecon.core.management.commands.ensure_superuser import DEFAULT_USERNAME
-from netrecon.core.models import APIToken, Jurisdiction, PublishedApp, PublishedAppPath, School, SchoolTerm
+from netrecon.core.models import APIToken, Jurisdiction, PublishedApp, PublishedAppToken, School, SchoolTerm
 from netrecon.inventory.models import FingerbankState, Owner, UpdateCheckState, UpgradeRun
 from screenshot_tests import fake_ai_usage, fake_network
 from tests.cloudflare.fake_api import TOKEN, FakeAPI
@@ -208,9 +208,9 @@ def _create_published_apps() -> None:
             name=name, hostname=f"{name.lower()}.example.com", port=port, allowed_emails=emails, enabled=enabled
         )
     photos = PublishedApp.objects.get(name="Photos")
-    photos.service_token_names = "photo-sync"
-    photos.save()
-    PublishedAppPath.objects.create(app=photos, path="/api/sync")
+    PublishedAppToken.objects.create(app=photos, name="photo-sync", paths="/api/sync")
+    PublishedAppToken.objects.create(app=photos, name="photo-backup")
+    photos.sync_paths()
 
 
 def _upgrade_phases(started: datetime) -> list[dict[str, object]]:

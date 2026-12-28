@@ -174,12 +174,6 @@ class PublishedApp(models.Model):
         help_text="The Access application's AUD tag, which the app checks Cloudflare's JWT against."
         " netrecon-cf apply fills it in if blank. Health flags a mismatch.",
     )
-    service_token_names = models.TextField(
-        "service tokens",
-        blank=True,
-        help_text="Access service tokens let in without a login, for scripts and other clients, by name, one per line."
-        " netrecon-cf apply creates any that don't exist and saves their secrets on your workstation.",
-    )
     enabled = models.BooleanField(
         default=True, help_text="netrecon-cf skips disabled apps, but doesn't remove them from Cloudflare."
     )
@@ -196,7 +190,6 @@ class PublishedApp(models.Model):
             "origin": published.clean_origin,
             "aud": published.clean_aud,
             "allowed_emails": lambda value: "\n".join(published.clean_emails(_nonblank_lines(value))),
-            "service_token_names": lambda value: "\n".join(published.clean_token_names(_nonblank_lines(value))),
         }
         errors = {}
         for field, cleaner in cleaners.items():
@@ -215,19 +208,37 @@ class PublishedApp(models.Model):
     def emails(self) -> list[str]:
         return _nonblank_lines(self.allowed_emails)
 
-    @property
-    def service_tokens(self) -> list[str]:
-        return _nonblank_lines(self.service_token_names)
+    def token_reach(self) -> tuple[list[str], dict[str, list[str]]]:
+        """The tokens that reach the whole hostname, and those that reach each path, by path."""
+        whole: list[str] = []
+        by_path: dict[str, list[str]] = {}
+        for token in self.tokens.all():
+            if not token.path_list:
+                whole.append(token.name)
+            for path in token.path_list:
+                by_path.setdefault(path, []).append(token.name)
+        return sorted(whole), {path: sorted(names) for path, names in sorted(by_path.items())}
+
+    def sync_paths(self) -> None:
+        """Keeps a row, for its AUD, for each path the tokens reach, and none for any other."""
+        wanted = self.token_reach()[1]
+        self.token_paths.exclude(path__in=wanted).delete()
+        existing = set(self.token_paths.values_list("path", flat=True))
+        PublishedAppPath.objects.bulk_create(
+            PublishedAppPath(app=self, path=path) for path in wanted if path not in existing
+        )
 
     def as_app(self) -> published.App:
+        whole, by_path = self.token_reach()
+        auds = {p.path: p.aud for p in self.token_paths.all()}
         return published.App(
             hostname=self.hostname,
             port=self.port,
             emails=tuple(self.emails),
             name=self.name,
             origin=self.origin,
-            service_tokens=tuple(self.service_tokens),
-            paths=tuple(published.TokenPath(p.path, p.aud) for p in self.token_paths.all()),
+            service_tokens=tuple(whole),
+            paths=tuple(published.TokenPath(path, auds.get(path, ""), tuple(names)) for path, names in by_path.items()),
             aud=self.aud,
         )
 
@@ -236,15 +247,56 @@ class PublishedApp(models.Model):
         return self.name
 
 
-class PublishedAppPath(models.Model):
-    """A path of a published app that only its service tokens reach (issue #296).
+class PublishedAppToken(models.Model):
+    """An Access service token a published app lets in without a login (issues #285, #296)."""
 
-    It gets its own Access application, which lets in only the app's service
-    tokens, and the hostname's application then lets in only its emails.
-    """
+    app = models.ForeignKey(PublishedApp, on_delete=models.CASCADE, related_name="tokens")
+    name = models.CharField(
+        max_length=published.MAX_TOKEN_NAME,
+        help_text="netrecon-cf apply creates it if it doesn't exist, and saves its secret on your workstation."
+        " An app can share a token with another by listing the same name.",
+    )
+    paths = models.TextField(
+        blank=True,
+        help_text="The paths it reaches, e.g. /api/worker, one per line, each with everything under it."
+        " Blank: the whole hostname.",
+    )
+
+    class Meta:
+        ordering = ["name"]
+        verbose_name = "service token"
+        constraints = [models.UniqueConstraint(fields=["app", "name"], name="unique_published_app_token")]
+
+    @override
+    def clean(self) -> None:
+        super().clean()
+        errors = {}
+        try:
+            if self.name:
+                self.name = published.clean_token_names([self.name])[0]
+        except published.AppError as e:
+            errors["name"] = str(e)
+        try:
+            self.paths = "\n".join(published.clean_path_list(self.path_list))
+        except published.AppError as e:
+            errors["paths"] = str(e)
+        if errors:
+            raise ValidationError(errors)
+
+    @property
+    def path_list(self) -> list[str]:
+        return _nonblank_lines(self.paths)
+
+    @override
+    def __str__(self) -> str:
+        return self.name
+
+
+class PublishedAppPath(models.Model):
+    """The AUD of the Access application for a path of a published app that some of its tokens reach (issue #296)."""
 
     app = models.ForeignKey(PublishedApp, on_delete=models.CASCADE, related_name="token_paths")
-    path = models.CharField(max_length=published.MAX_PATH + 1, help_text="e.g. /api/worker, and everything under it.")
+    path = models.CharField(max_length=published.MAX_PATH + 1)
     aud = models.CharField(
         "AUD",
         max_length=128,

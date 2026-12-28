@@ -6,6 +6,7 @@ from django import forms
 from django.contrib import admin
 from django.contrib.auth.models import User
 from django.core.exceptions import PermissionDenied, ValidationError
+from django.db import models
 from django.db.models import QuerySet
 from django.http import HttpRequest, HttpResponse
 from django.shortcuts import redirect
@@ -15,9 +16,8 @@ from django.urls import URLPattern, path
 from django.utils import timezone
 from django.utils.html import format_html
 
-from netrecon.cloudflare import published
 from netrecon.core import api_tokens, school_import
-from netrecon.core.models import APIToken, Jurisdiction, PublishedApp, PublishedAppPath, School, SchoolTerm
+from netrecon.core.models import APIToken, Jurisdiction, PublishedApp, PublishedAppToken, School, SchoolTerm
 
 admin.site.register(Jurisdiction)
 
@@ -81,54 +81,15 @@ class SchoolAdmin(admin.ModelAdmin[School]):
     search_fields = ("name",)
 
 
-class PublishedAppForm(forms.ModelForm[PublishedApp]):
-    """Edits the app's service token paths as lines, beside its service tokens."""
-
-    token_paths = forms.CharField(
-        label="Limit to paths",
-        widget=forms.Textarea(attrs={"rows": 3}),
-        required=False,
-        help_text="Paths the service tokens reach, e.g. /api/worker, one per line, each with everything under it."
-        " Blank: the whole hostname.",
-    )
-
-    class Meta:
-        model = PublishedApp
-        fields = ("name", "hostname", "port", "origin", "allowed_emails", "aud", "enabled", "service_token_names")
-
-    @override
-    def __init__(self, *args: Any, **kwargs: Any) -> None:
-        super().__init__(*args, **kwargs)
-        if self.instance.pk:
-            self.fields["token_paths"].initial = "\n".join(p.path for p in self.instance.token_paths.all())
-
-    @override
-    def clean(self) -> dict[str, Any]:
-        super().clean()
-        cleaned = self.cleaned_data
-        lines = [line.strip() for line in cleaned.get("token_paths", "").splitlines() if line.strip()]
-        tokens = [line for line in cleaned.get("service_token_names", "").splitlines() if line.strip()]
-        try:
-            paths = published.clean_paths([published.TokenPath(line) for line in lines], tokens)
-        except published.AppError as e:
-            self.add_error("token_paths", str(e))
-        else:
-            cleaned["token_paths"] = [path.path for path in paths]
-        return cleaned
-
-    def save_paths(self) -> None:
-        """Adds and removes the app's paths, keeping the AUDs of those it keeps."""
-        wanted = self.cleaned_data["token_paths"]
-        self.instance.token_paths.exclude(path__in=wanted).delete()
-        existing = set(self.instance.token_paths.values_list("path", flat=True))
-        PublishedAppPath.objects.bulk_create(
-            PublishedAppPath(app=self.instance, path=path) for path in wanted if path not in existing
-        )
+class PublishedAppTokenInline(admin.TabularInline[PublishedAppToken, PublishedApp]):
+    model = PublishedAppToken
+    extra = 0
+    formfield_overrides = {models.TextField: {"widget": forms.Textarea(attrs={"rows": 2, "cols": 40})}}
 
 
 @admin.register(PublishedApp)
 class PublishedAppAdmin(admin.ModelAdmin[PublishedApp]):
-    form = PublishedAppForm
+    inlines = (PublishedAppTokenInline,)
     list_display = ("name", "hostname", "port", "origin", "allowed", "enabled")
     list_filter = ("enabled",)
     search_fields = ("name", "hostname")
@@ -137,7 +98,7 @@ class PublishedAppAdmin(admin.ModelAdmin[PublishedApp]):
         (
             None,
             {
-                "fields": ("name", "hostname", "port", "origin", "allowed_emails", "aud", "enabled"),
+                "fields": ("name", "hostname", "port", "origin", "allowed_emails", "aud", "path_auds", "enabled"),
                 "description": format_html(
                     "Puts another web app on netrecon's host behind a Cloudflare login."
                     " Saving doesn't change Cloudflare: to publish, run <code>{}</code>"
@@ -146,17 +107,16 @@ class PublishedAppAdmin(admin.ModelAdmin[PublishedApp]):
                 ),
             },
         ),
-        ("Service tokens", {"fields": ("service_token_names", "token_paths", "path_auds")}),
     )
 
     @override
     def save_related(self, request: HttpRequest, form: Any, formsets: Any, change: bool) -> None:
         super().save_related(request, form, formsets, change)
-        form.save_paths()
+        form.instance.sync_paths()
 
     @admin.display(description="Path AUDs")
     def path_auds(self, app: PublishedApp) -> str:
-        """Each path's Access application's AUD, which netrecon-cf apply fills in."""
+        """The AUD of the Access application for each path a service token reaches, which netrecon-cf apply fills in."""
         return "\n".join(f"{p.path} {p.aud or '-'}" for p in app.token_paths.all()) or "-"
 
     @admin.display(description="Allowed emails")

@@ -327,13 +327,13 @@ With `--cf-api-token` set, the Health page checks each enabled app: Access lets 
 #### Service tokens
 
 Scripts and other clients without a browser can reach a published app with an Access service token instead of a login.
-List the tokens' names under **Service tokens** in the app's admin page.
+Add a row for each under **Service tokens** in the app's admin page, with its name and, optionally, its paths.
 A name can be listed on several apps, which then share one token.
-`apply` creates any token that doesn't exist, valid for a year, and adds a Service Auth policy that lets in only the listed tokens to the app's Access application.
+`apply` creates any token that doesn't exist, valid for a year, and adds a Service Auth policy that lets in only the tokens without paths to the app's Access application.
 It writes each new token's client ID and secret to `local/cloudflare/service-tokens/NAME.env`, readable only by you, as Cloudflare shows the secret only once.
 A client sends them in the `CF-Access-Client-Id` and `CF-Access-Client-Secret` headers.
 `apply --rotate-token NAME` gives a token a new secret and writes it the same way.
-`apply` refreshes a token that expires within 30 days, and removes a Service Auth policy from an app that lists no tokens.
+`apply` refreshes a token that expires within 30 days, and removes a Service Auth policy from an app that lists no tokens for its whole hostname.
 
 `check` and the Health page flag a token the policy lets in that isn't listed, a listed one it doesn't, and tokens that have expired or expire within 30 days.
 The Health page needs the API token's Access: Service Tokens read permission for this.
@@ -342,14 +342,13 @@ An app that checks that JWT itself must accept that.
 
 #### Service token paths
 
-To let an app's service tokens reach only some of its paths, such as `/api/worker`, list them under **Limit to paths**, beside **Service tokens** in the app's admin page.
-Each path covers everything under it, and all of an app's paths let in its listed tokens.
-`apply` gives each path its own Access application, with only a Service Auth policy for those tokens, as it does for netrecon's deploy path.
-It then removes the Service Auth policy from the hostname's application, so the tokens no longer get past Access anywhere else.
+A token's paths, such as `/api/worker`, one per line, limit it to those paths and everything under them.
+`apply` gives each path its own Access application, with only a Service Auth policy for the tokens that list it, as it does for netrecon's deploy path.
+A token with paths isn't in the hostname's own Service Auth policy, so it gets past Access nowhere else.
 The tunnel route's Access check accepts each path's AUD too.
 `check` and `apply` print each path's AUD, and `apply` saves a blank one in netrecon, as it does the app's own.
-`check` and the Health page flag a path whose application is missing, has another policy or whose AUD has changed, and a Service Auth policy left on the hostname's application.
-An app without paths works as before.
+The admin page shows them under **Path AUDs**.
+`check` and the Health page flag a path whose application is missing, has another policy, lets in other tokens or whose AUD has changed.
 
 ## Development
 

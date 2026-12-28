@@ -19,8 +19,7 @@ WORKER = App(
     8081,
     ("a@example.com",),
     "Photos",
-    service_tokens=("worker",),
-    paths=(TokenPath("/api/worker"),),
+    paths=(TokenPath("/api/worker", tokens=("worker",)),),
 )
 DOMAIN = "photos.example.com/api/worker"
 
@@ -30,9 +29,7 @@ def test_create_and_repeat(tmp_path: Path, secrets: Path, capsys: pytest.Capture
     apps = apps_file(tmp_path, WORKER)
     assert api.run("--apps", apps, "--dry-run") == 0
     out = capsys.readouterr().out
-    assert (
-        "  photos.example.com (Photos): port 8081, allow a@example.com, service tokens worker on /api/worker\n" in out
-    )
+    assert "  photos.example.com (Photos): port 8081, allow a@example.com, /api/worker for worker\n" in out
     plan = out.split("plan for 2 apps in account 0123456789abcdef0123456789abcdef:\n")[1].splitlines()
     assert plan == [
         "  create service token worker",
@@ -52,7 +49,7 @@ def test_create_and_repeat(tmp_path: Path, secrets: Path, capsys: pytest.Capture
     rule = next(r for r in api.responses[api.config]["config"]["ingress"] if r.get("hostname") == WORKER.hostname)
     assert rule["originRequest"]["access"]["audTag"] == ["aud-photos.example.com", f"aud-{DOMAIN}"]
     out = capsys.readouterr().out
-    assert "OK       Service token paths: /api/worker: service auth for worker\n" in out
+    assert "OK       Service token paths: service auth for /api/worker: worker\n" in out
     assert (
         f"team=https://example.cloudflareaccess.com aud=aud-photos.example.com\npath=/api/worker aud=aud-{DOMAIN}\n"
         in out
@@ -92,7 +89,7 @@ def test_drift(tmp_path: Path, secrets: Path, capsys: pytest.CaptureFixture[str]
     api = TokensAPI()
     assert api.run("--apps", apps_file(tmp_path, WORKER), "--yes") == 0
     capsys.readouterr()
-    saved = App(**{**WORKER.__dict__, "paths": (TokenPath("/api/worker", "f" * 64),)})
+    saved = App(**{**WORKER.__dict__, "paths": (TokenPath("/api/worker", "f" * 64, ("worker",)),)})
     apps = apps_file(tmp_path, saved)
     assert cli.main(["check", *OWN, "--apps", apps], system(), api) == 1
     assert "FAILED   Service token paths: /api/worker: path AUD mismatch\n" in capsys.readouterr().out
@@ -126,7 +123,7 @@ def test_save_auds(tmp_path: Path, secrets: Path, capsys: pytest.CaptureFixture[
     assert api.run("--apps", apps_file(tmp_path, WORKER), "--yes") == 0
     capsys.readouterr()
     raw = dump.fetch(Client(TOKEN, fetch=api))
-    paths = (TokenPath("/api/worker"), TokenPath("/api/other"))
+    paths = (TokenPath("/api/worker", tokens=("worker",)), TokenPath("/api/other", tokens=("worker",)))
     target = App(**{**WORKER.__dict__, "aud": "aud-photos.example.com", "paths": paths})
     assert app_auds.save(raw, [target], None, from_file=True) == [target]
     out = capsys.readouterr()
@@ -137,7 +134,7 @@ def test_save_auds(tmp_path: Path, secrets: Path, capsys: pytest.CaptureFixture[
 def test_replace_policy(tmp_path: Path, secrets: Path, capsys: pytest.CaptureFixture[str]) -> None:
     api = TokensAPI()
     assert api.run("--apps", apps_file(tmp_path, WORKER), "--yes") == 0
-    two = App(**{**WORKER.__dict__, "service_tokens": ("backup", "worker")})
+    two = App(**{**WORKER.__dict__, "paths": (TokenPath("/api/worker", tokens=("backup", "worker")),)})
     apps = apps_file(tmp_path, two)
     api.writes.clear()
     capsys.readouterr()
@@ -182,8 +179,9 @@ def test_export() -> None:
         ({"service_token_paths": [{"path": 1}]}, "bad path: 1"),
         ({"service_token_paths": [{"path": "/a b"}]}, "bad path: /a b"),
         ({"service_token_paths": [{"path": "/x"}, {"path": "x/"}]}, "duplicate path: /x"),
-        ({"service_token_paths": [{"path": "/x", "aud": "zz"}]}, "bad AUD: zz"),
-        ({"service_tokens": []}, "service token paths need service tokens"),
+        ({"service_token_paths": [{"path": "/x", "aud": "zz", "tokens": ["a"]}]}, "bad AUD: zz"),
+        ({"service_token_paths": [{"path": "/x", "tokens": []}]}, "/x: no service tokens"),
+        ({"service_token_paths": [{"path": "/x", "tokens": "a"}]}, "/x: tokens: expected a list"),
     ):
         with pytest.raises(published.AppError, match=message):
             published.parse_export(json.dumps({"netrecon": [], "apps": [entry | changes]}).encode())

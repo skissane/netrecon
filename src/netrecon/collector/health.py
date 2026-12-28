@@ -346,7 +346,7 @@ def check_published_app(
     )
     access_app = cf_check.check_access_app(routes, app.hostname)[1]
     warnings: list[str] = []
-    if access_app is not None and (app.service_tokens or cf_tokens.service_auth_policies(access_app)):
+    if access_app is not None and (target.all_tokens or cf_tokens.service_auth_policies(access_app)):
         token_problems, warnings = _published_app_tokens(
             target, routes, access_app, fetch_tokens, now or timezone.now()
         )
@@ -369,15 +369,15 @@ def _published_app_tokens(
 ) -> tuple[list[str], list[str]]:
     """Problems with the app's Service Auth policies and tokens, and warnings, such as tokens expiring soon.
 
-    With service token paths, only their applications let the tokens in, and the hostname's lets in none.
+    Each service token path's application lets in only its own tokens.
     """
     tokens = fetch_tokens(str(routes["account"]["id"]))
     config = routes if tokens is None else {**routes, **tokens}
-    found = cf_tokens.app_drift(config, access_app, () if app.paths else app.service_tokens, now)
+    found = cf_tokens.app_drift(config, access_app, app.service_tokens, now)
     problems = list(found.problems)
     expiring = {token.id: token for token in found.expiring}
     for path in app.paths:
-        on_path = cf_paths.drift(config, app.hostname, path.path, app.service_tokens, aud=path.aud or None, now=now)
+        on_path = cf_paths.drift(config, app.hostname, path.path, path.tokens, aud=path.aud or None, now=now)
         problems += [f"{path.path}: {problem}" for problem in on_path.problems]
         expiring |= {token.id: token for token in on_path.expiring}
     warnings = []
@@ -386,7 +386,7 @@ def _published_app_tokens(
     if expiring:
         notes = "; ".join(cf_tokens.expiry_note(token, now) for token in expiring.values())
         warnings.append(f"{notes}; run netrecon-cf apply")
-    if app.service_tokens and (cleanup := cf_tokens.cleanup_note(config)):
+    if app.all_tokens and (cleanup := cf_tokens.cleanup_note(config)):
         warnings.append(cleanup)
     return problems, warnings
 

@@ -44,9 +44,10 @@ class Command(BaseCommand):
             path = published.clean_path(path)
         except published.AppError as e:
             raise CommandError(f"{name}: {e}") from e
-        found = PublishedAppPath.objects.filter(app__name=name, path=path).first()
-        if found is None:
+        app = PublishedApp.objects.filter(name=name).first()
+        if app is None or path not in app.token_reach()[1]:
             raise CommandError(f"{name}: no such service token path: {path}")
+        found, _ = PublishedAppPath.objects.get_or_create(app=app, path=path)
         if found.aud == aud:
             return
         if found.aud:

@@ -52,14 +52,16 @@ MODELS: Mapping[str, Exposed | Excluded] = {
         excluded_fields={
             "id": "Nothing refers to it.",
             "allowed_emails": "Exposed as a list, emails.",
-            "service_token_names": "Exposed as a list, service_tokens.",
             "enabled": "Only enabled apps are listed.",
         },
         extra_fields=frozenset({"emails", "service_tokens", "service_token_paths"}),
     ),
     "core.PublishedAppPath": Exposed(
-        TokenPathOut, excluded_fields={"id": "Nothing refers to it.", "app": "Nested in its published app."}
+        TokenPathOut,
+        excluded_fields={"id": "Nothing refers to it.", "app": "Nested in its published app."},
+        extra_fields=frozenset({"tokens"}),
     ),
+    "core.PublishedAppToken": Excluded("Exposed as its app's service_tokens and service_token_paths."),
     "core.School": Excluded(_NOT_YET),
     "core.SchoolTerm": Excluded(_NOT_YET),
     "inventory.Activity": Excluded(_NOT_YET),

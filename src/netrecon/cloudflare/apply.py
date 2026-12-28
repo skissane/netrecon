@@ -40,7 +40,7 @@ from urllib.parse import urlsplit
 from netrecon.cloudflare import app_auds, app_tokens, check, deploy, dump, health_token, service_tokens, token_paths
 from netrecon.cloudflare.api import Client, CloudflareError, JSONObject
 from netrecon.cloudflare.app_tokens import TokenChange
-from netrecon.cloudflare.published import ORIGIN, App
+from netrecon.cloudflare.published import ORIGIN, App, TokenPath
 
 APP_ID = "{app_id}"
 # src/netrecon/cloudflare/apply.py -> the checkout's root, whose GitHub repository gh sets secrets in.
@@ -224,21 +224,18 @@ def _access(raw: JSONObject, base: str, target: App, tokens: TokenChange) -> lis
         changes += _allow_policy(raw, target, path, policies, app)
     taken = [*policies, *(change.payload for change in changes)]
     # The paths' applications come first, so their tokens never lose access.
-    paths = [
-        change for token_path in target.paths for change in _token_path(raw, base, target, token_path.path, tokens)
-    ]
-    names = () if target.paths else target.service_tokens
-    auth = _service_auth(raw, names, host, path, policies, app, taken, tokens)
+    paths = [change for token_path in target.paths for change in _token_path(raw, base, target, token_path, tokens)]
+    auth = _service_auth(raw, target.service_tokens, host, path, policies, app, taken, tokens)
     if auth and app is not None:
         _require_own_app(app, host)
     return changes + paths + auth
 
 
-def _token_path(raw: JSONObject, base: str, target: App, path: str, tokens: TokenChange) -> list[Change]:
+def _token_path(raw: JSONObject, base: str, target: App, token_path: TokenPath, tokens: TokenChange) -> list[Change]:
     """The changes to the application for one of the app's service token paths, which lets in only its tokens."""
+    path, names = token_path.path, token_path.tokens
     domain = token_paths.domain(target.hostname, path)
     apps = token_paths.find_apps(raw, target.hostname, path)
-    names = target.service_tokens
     if len(apps) > 1:
         raise CloudflareError(f"multiple Access applications cover {domain}; edit by hand")
     if not apps:
@@ -696,7 +693,7 @@ def make_plan(
             raise CloudflareError(f"{target.hostname}: {e}") from e
     if deploy_to is not None:
         _plan_deploy(plan, working, deploy_to, f"/accounts/{raw['account']['id']}", rotate=rotate)
-    listed = {name for target in targets for name in target.service_tokens}
+    listed = {name for target in targets for name in target.all_tokens}
     for name in dict.fromkeys(rotate_tokens):
         token = app_tokens.named_token(working, name) if name in listed else None
         if token is None:
@@ -710,8 +707,7 @@ def _describe(target: App) -> str:
     where = f"{target.origin}:{target.port}" if target.origin else f"port {target.port}"
     name = f" ({target.name})" if target.name else ""
     tokens = f", service tokens {', '.join(target.service_tokens)}" if target.service_tokens else ""
-    if target.paths:
-        tokens += f" on {', '.join(path.path for path in target.paths)}"
+    tokens += "".join(f", {path.path} for {', '.join(path.tokens)}" for path in target.paths)
     return f"{target.hostname}{name}: {where}, allow {', '.join(target.emails)}{tokens}"
 
 

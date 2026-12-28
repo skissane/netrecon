@@ -533,7 +533,7 @@ def check_config(
     A check that depends on an earlier one that found nothing to check is left out.
     The deploy application is checked only if there's one at ``hostname``, and
     service tokens only if the app lists some or its application lets some in.
-    With ``paths``, the tokens get only those paths' applications, and none the hostname's.
+    Each of ``paths`` has an application of its own for its tokens.
     ``expected_aud`` is the AUD the app itself trusts, if known, and
     ``tunnel_access`` requires cloudflared's own Access check, as published apps do.
     """
@@ -555,11 +555,10 @@ def check_config(
         if expected_aud:
             results.append(_check_aud(aud, expected_aud))
         results.append(check_policies(app, expected_emails))
-        host_tokens = () if paths else tokens
-        if host_tokens or service_tokens.service_auth_policies(app):
-            results.append(check_service_tokens(config, app, host_tokens, now))
+        if tokens or service_tokens.service_auth_policies(app):
+            results.append(check_service_tokens(config, app, tokens, now))
     if paths:
-        results.append(check_token_paths(config, norm_hostname, paths, tokens, now))
+        results.append(check_token_paths(config, norm_hostname, paths, now))
 
     ingress_result, tunnel, rule = check_tunnel_ingress(config, norm_hostname, port, origin)
     results.append(ingress_result)
@@ -599,22 +598,21 @@ def check_token_paths(
     config: Mapping[str, Any],
     hostname: str,
     paths: Sequence[TokenPath],
-    names: Sequence[str],
     now: datetime | None = None,
 ) -> CheckResult:
-    """Each path's application: Service Auth for only the listed tokens, with the AUD the app trusts, if set."""
+    """Each path's application: Service Auth for only its tokens, with the AUD the app trusts, if set."""
     current = now or datetime.now().astimezone()
     problems = []
     for path in paths:
-        found = token_paths.drift(config, hostname, path.path, names, aud=path.aud or None, now=current)
+        found = token_paths.drift(config, hostname, path.path, path.tokens, aud=path.aud or None, now=current)
         problems += [f"{path.path}: {problem}" for problem in found.problems]
         problems += [f"{path.path}: {service_tokens.expiry_note(token, current)}" for token in found.expiring]
     if note := service_tokens.cleanup_note(config):
         problems.append(note)
     if problems:
         return CheckResult(TOKEN_PATHS, FAILED, "; ".join(problems))
-    where = ", ".join(path.path for path in paths)
-    return CheckResult(TOKEN_PATHS, OK, f"{where}: service auth for {', '.join(sorted(names))}")
+    allowed = "; ".join(f"{path.path}: {', '.join(path.tokens)}" for path in paths)
+    return CheckResult(TOKEN_PATHS, OK, f"service auth for {allowed}")
 
 
 def _check_aud(aud: str | None, expected: str) -> CheckResult:
