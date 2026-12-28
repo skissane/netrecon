@@ -125,6 +125,16 @@ def expiry_problems(allowed: Sequence[Token], now: datetime) -> tuple[list[str],
     return problems, expiring
 
 
+def name_problems(allowed: Sequence[Token], names: Collection[str]) -> list[str]:
+    """Problems with the tokens a policy lets in, given the names it should."""
+    problems = []
+    if unlisted := sorted({t.label for t in allowed} - set(names)):
+        problems.append(f"policy lets in unlisted service tokens: {', '.join(unlisted)}")
+    if absent := sorted(set(names) - {t.name for t in allowed}):
+        problems.append(f"service tokens not in policy: {', '.join(absent)}")
+    return problems
+
+
 def app_drift(
     config: Mapping[str, Any], app: Mapping[str, Any], names: Collection[str], now: datetime | None = None
 ) -> Drift:
@@ -142,11 +152,7 @@ def app_drift(
     if "service_tokens" not in config:
         return Drift(problems, [], [])
     allowed, missing = allowed_tokens(config, ids)
-    problems += missing
-    if unlisted := sorted({t.label for t in allowed} - set(names)):
-        problems.append(f"policy lets in unlisted service tokens: {', '.join(unlisted)}")
-    if absent := sorted(set(names) - {t.name for t in allowed}):
-        problems.append(f"service tokens not in policy: {', '.join(absent)}")
+    problems += missing + name_problems(allowed, names)
     expired, expiring = expiry_problems(allowed, now or datetime.now(UTC))
     return Drift(problems + expired, expiring, allowed)
 

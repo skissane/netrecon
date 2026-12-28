@@ -16,7 +16,7 @@ from collections.abc import Mapping
 
 from ninja import Schema
 
-from netrecon.core.api import PublishedAppOut
+from netrecon.core.api import PublishedAppOut, TokenPathOut
 from netrecon.inventory.api import AddressOut, DeviceOut, InterfaceOut, OwnerOut
 
 
@@ -55,7 +55,10 @@ MODELS: Mapping[str, Exposed | Excluded] = {
             "service_token_names": "Exposed as a list, service_tokens.",
             "enabled": "Only enabled apps are listed.",
         },
-        extra_fields=frozenset({"emails", "service_tokens"}),
+        extra_fields=frozenset({"emails", "service_tokens", "service_token_paths"}),
+    ),
+    "core.PublishedAppPath": Exposed(
+        TokenPathOut, excluded_fields={"id": "Nothing refers to it.", "app": "Nested in its published app."}
     ),
     "core.School": Excluded(_NOT_YET),
     "core.SchoolTerm": Excluded(_NOT_YET),

@@ -10,7 +10,7 @@ from pytest_django.fixtures import Settings
 
 from netrecon.cloudflare import published
 from netrecon.core import published_apps
-from netrecon.core.models import PublishedApp
+from netrecon.core.models import PublishedApp, PublishedAppPath
 
 ADD = "/admin/core/publishedapp/add/"
 URL = "/api/v1/published-apps"
@@ -22,7 +22,12 @@ FORM = {
     "allowed_emails": "B@example.com\r\n\r\n a@example.com",
     "service_token_names": "sync\r\nbackup\r\nsync",
     "enabled": "on",
+    "token_paths-TOTAL_FORMS": "0",
+    "token_paths-INITIAL_FORMS": "0",
 }
+WITH_PATH = {"token_paths-TOTAL_FORMS": "1", "token_paths-0-path": "api/worker/", "token_paths-0-aud": ""}
+
+AUD = "0123456789abcdef" * 4
 
 pytestmark = pytest.mark.django_db
 
@@ -76,6 +81,28 @@ def test_admin_rejects(admin_client: Client, settings: Settings, changes: dict[s
     assert not PublishedApp.objects.exists()
 
 
+def test_admin_service_token_paths(admin_client: Client) -> None:
+    assert admin_client.post(ADD, FORM | WITH_PATH).status_code == 302
+    app = PublishedApp.objects.get()
+    assert app.as_app().paths == (published.TokenPath("/api/worker"),)
+
+
+@pytest.mark.parametrize(
+    ("changes", "error"),
+    [
+        ({"service_token_names": ""}, "Service token paths need service tokens."),
+        ({"token_paths-0-path": "/api/../admin"}, "bad path: /api/../admin"),
+        ({"token_paths-0-path": "/"}, "bad path: /"),
+        ({"token_paths-0-aud": "not-hex"}, "bad AUD: not-hex"),
+    ],
+)
+def test_admin_rejects_service_token_paths(admin_client: Client, changes: dict[str, str], error: str) -> None:
+    response = admin_client.post(ADD, FORM | WITH_PATH | changes)
+    assert response.status_code == 200
+    assert error in response.content.decode()
+    assert not PublishedApp.objects.exists()
+
+
 def test_export(settings: Settings) -> None:
     settings.NETRECON_PUBLIC_HOSTS = ["netrecon.example.com", "netrecon.example.net"]
     settings.NETRECON_WEB_PORT = 8080
@@ -96,6 +123,15 @@ def test_export(settings: Settings) -> None:
     )
     assert [app.name for app in export.apps] == ["Photos", "Wiki"]
     assert export.apps[1] == published.App("wiki.example.com", 8082, ("a@example.com", "b@example.com"), "Wiki")
+    wiki = PublishedApp.objects.get(name="Wiki")
+    wiki.service_token_names = "worker"
+    wiki.save()
+    PublishedAppPath.objects.create(app=wiki, path="/api/worker", aud=AUD)
+    PublishedAppPath.objects.create(app=wiki, path="/api/admin")
+    out = StringIO()
+    call_command("export_published_apps", stdout=out)
+    paths = published.parse_export(out.getvalue().encode()).apps[1].paths
+    assert paths == (published.TokenPath("/api/admin"), published.TokenPath("/api/worker", AUD))
 
 
 def test_export_without_public_hosts() -> None:
@@ -110,7 +146,10 @@ def test_api(client: Client, settings: Settings) -> None:
     settings.NETRECON_PUBLIC_HOSTS = ["netrecon.example.com"]
     assert client.get(URL).status_code == 401
     make_app("Old", enabled=False)
-    make_app()
+    wiki = make_app()
+    wiki.service_token_names = "worker"
+    wiki.save()
+    PublishedAppPath.objects.create(app=wiki, path="/api/worker")
     client.force_login(User.objects.create_superuser("netadmin", "owner@example.com"))
     response = client.get(URL)
     own = {"hostname": "netrecon.example.com", "port": 8000, "origin": "", "emails": ["owner@example.com"]}
@@ -120,14 +159,12 @@ def test_api(client: Client, settings: Settings) -> None:
         "port": 8082,
         "origin": "",
         "emails": ["a@example.com", "b@example.com"],
-        "service_tokens": [],
+        "service_tokens": ["worker"],
+        "service_token_paths": [{"path": "/api/worker", "aud": ""}],
         "aud": "",
     }
     assert response.json() == {"netrecon": [own], "apps": [app]}
     assert published.parse_export(response.content) == published_apps.export()
-
-
-AUD = "0123456789abcdef" * 4
 
 
 def test_set_aud() -> None:
@@ -161,3 +198,34 @@ def test_set_aud_rejects(pair: str, error: str) -> None:
         call_command("set_published_app_aud", f"Wiki={AUD}", pair)
     # Nothing is saved if any fails.
     assert not PublishedApp.objects.get(name="Wiki").aud
+
+
+def test_set_path_aud() -> None:
+    wiki = make_app("Wiki")
+    PublishedAppPath.objects.create(app=wiki, path="/api/worker")
+    out = StringIO()
+    call_command("set_published_app_aud", "--path-aud", "Wiki", "api/worker/", AUD, stdout=out)
+    assert out.getvalue() == f"Wiki: /api/worker: AUD {AUD}\n"
+    assert PublishedAppPath.objects.get().aud == AUD
+    assert not PublishedApp.objects.get().aud
+    out = StringIO()
+    call_command("set_published_app_aud", "--path-aud", "Wiki", "/api/worker", AUD, stdout=out)
+    assert not out.getvalue()
+
+
+@pytest.mark.parametrize(
+    ("args", "error"),
+    [
+        ((), "nothing to set"),
+        (("--path-aud", "Wiki", "/api/other", AUD), "Wiki: no such service token path: /api/other"),
+        (("--path-aud", "Photos", "/api/worker", AUD), "Photos: no such service token path: /api/worker"),
+        (("--path-aud", "Wiki", "/", AUD), "Wiki: bad path: /"),
+        (("--path-aud", "Wiki", "/api/worker", ""), "Wiki: empty AUD"),
+        (("--path-aud", "Wiki", "/api/set", AUD), "Wiki: /api/set: AUD already set"),
+    ],
+)
+def test_set_path_aud_rejects(args: tuple[str, ...], error: str) -> None:
+    wiki = make_app("Wiki")
+    PublishedAppPath.objects.create(app=wiki, path="/api/set", aud="f" * 64)
+    with pytest.raises(CommandError, match=f"^{error}$"):
+        call_command("set_published_app_aud", *args)

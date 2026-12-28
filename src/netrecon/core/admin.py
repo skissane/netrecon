@@ -16,7 +16,7 @@ from django.utils import timezone
 from django.utils.html import format_html
 
 from netrecon.core import api_tokens, school_import
-from netrecon.core.models import APIToken, Jurisdiction, PublishedApp, School, SchoolTerm
+from netrecon.core.models import APIToken, Jurisdiction, PublishedApp, PublishedAppPath, School, SchoolTerm
 
 admin.site.register(Jurisdiction)
 
@@ -80,8 +80,27 @@ class SchoolAdmin(admin.ModelAdmin[School]):
     search_fields = ("name",)
 
 
+class TokenPathFormSet(forms.BaseInlineFormSet[PublishedAppPath, PublishedApp, forms.ModelForm[PublishedAppPath]]):
+    """Paths need service tokens, which the app's own form has just set."""
+
+    @override
+    def clean(self) -> None:
+        super().clean()
+        app = self.instance
+        paths = [f for f in self.forms if f.cleaned_data.get("path") and not f.cleaned_data.get("DELETE")]
+        if paths and not app.service_tokens:
+            raise ValidationError("Service token paths need service tokens.")
+
+
+class TokenPathInline(admin.TabularInline[PublishedAppPath, PublishedApp]):
+    model = PublishedAppPath
+    formset = TokenPathFormSet
+    extra = 0
+
+
 @admin.register(PublishedApp)
 class PublishedAppAdmin(admin.ModelAdmin[PublishedApp]):
+    inlines = (TokenPathInline,)
     list_display = ("name", "hostname", "port", "origin", "allowed", "enabled")
     list_filter = ("enabled",)
     search_fields = ("name", "hostname")

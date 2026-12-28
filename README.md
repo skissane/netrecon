@@ -340,6 +340,17 @@ The Health page needs the API token's Access: Service Tokens read permission for
 The app itself gets Cloudflare's JWT for the token without an email: its `common_name` claim is the token's client ID.
 An app that checks that JWT itself must accept that.
 
+#### Service token paths
+
+To let an app's service tokens reach only some of its paths, such as `/api/worker`, add them under **Service token paths** in the app's admin page.
+Each path covers everything under it, and all of an app's paths let in its listed tokens.
+`apply` gives each path its own Access application, with only a Service Auth policy for those tokens, as it does for netrecon's deploy path.
+It then removes the Service Auth policy from the hostname's application, so the tokens no longer get past Access anywhere else.
+The tunnel route's Access check accepts each path's AUD too.
+`check` and `apply` print each path's AUD, and `apply` saves a blank one in netrecon, as it does the app's own.
+`check` and the Health page flag a path whose application is missing, has another policy or whose AUD has changed, and a Service Auth policy left on the hostname's application.
+An app without paths works as before.
+
 ## Development
 
 You need [uv](https://docs.astral.sh/uv/) and [just](https://just.systems/), plus Docker for the image recipes.

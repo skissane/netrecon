@@ -17,5 +17,5 @@ def export() -> Export:
     emails = login_emails()
     return Export(
         netrecon=tuple(App(host, settings.NETRECON_WEB_PORT, emails) for host in settings.NETRECON_PUBLIC_HOSTS),
-        apps=tuple(app.as_app() for app in PublishedApp.objects.filter(enabled=True)),
+        apps=tuple(app.as_app() for app in PublishedApp.objects.filter(enabled=True).prefetch_related("token_paths")),
     )

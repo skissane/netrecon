@@ -6,12 +6,11 @@ the UI, whose own application keeps its email policies. Like ``check``, these ar
 pure functions over ``dump.normalize``'s output.
 """
 
-import urllib.parse
 from collections.abc import Collection, Mapping, Sequence
 from datetime import UTC, datetime
 from typing import Any
 
-from netrecon.cloudflare import dump, service_tokens
+from netrecon.cloudflare import service_tokens, token_paths
 from netrecon.cloudflare.service_tokens import Drift, Token
 
 # netrecon's deploy endpoints are under /api/v1/deploy/ (core/deploy_views.py).
@@ -23,46 +22,22 @@ DEPLOY_TOKEN = "Deploy token"
 
 def domain(hostname: str) -> str:
     """The deploy application's domain for netrecon at ``hostname``."""
-    return f"{hostname}/{PATH}"
-
-
-def _covers_path(entry: str, hostname: str) -> bool:
-    try:
-        path = urllib.parse.urlsplit(entry if "://" in entry else f"//{entry}").path
-    except ValueError:
-        return False
-    return dump.host(entry) == hostname and path.strip("/").removesuffix("/*") == PATH
+    return token_paths.domain(hostname, PATH)
 
 
 def find_apps(config: Mapping[str, Any], hostname: str) -> list[Mapping[str, Any]]:
     """The Access applications covering netrecon's deploy path at ``hostname``."""
-    apps = config.get("access_apps") or config.get("apps") or []
-    return [
-        app
-        for app in apps
-        if isinstance(app, Mapping) and any(_covers_path(entry, hostname) for entry in dump.app_domains(app))
-    ]
+    return token_paths.find_apps(config, hostname, PATH)
 
 
 def find_app(config: Mapping[str, Any], hostname: str) -> Mapping[str, Any] | None:
     """The one deploy application at ``hostname``, or None if there's none or more than one."""
-    apps = find_apps(config, hostname)
-    return apps[0] if len(apps) == 1 else None
+    return token_paths.find_app(config, hostname, PATH)
 
 
 def app_aud(config: Mapping[str, Any], hostname: str) -> str | None:
     """The deploy application's AUD, if there's one at ``hostname``."""
-    app = find_app(config, hostname)
-    aud = app.get("aud") if app is not None else None
-    return aud if isinstance(aud, str) and aud.strip() else None
-
-
-def policy_token_ids(app: Mapping[str, Any]) -> tuple[list[str], list[str]]:
-    """The service token ids the application's policies let in, and what's wrong with its policies."""
-    policies = [p for p in app.get("policies") or [] if isinstance(p, Mapping)]
-    if len(policies) != 1:
-        return [], [f"expected one policy, found {len(policies)}"]
-    return service_tokens.policy_token_ids(policies[0])
+    return token_paths.app_aud(config, hostname, PATH)
 
 
 def drift(
@@ -78,19 +53,8 @@ def drift(
     Without the account's service tokens in ``config``, only the policy's shape is checked.
     """
     current = now or datetime.now(UTC)
-    apps = find_apps(config, hostname)
-    if len(apps) != 1:
-        found = "no" if not apps else "multiple"
-        return Drift([f"{found} Access applications cover {domain(hostname)}"], [], [])
-    app = apps[0]
-    problems = []
-    if app.get("type") != "self_hosted":
-        problems.append(f"deploy application type {app.get('type')!r}, expected 'self_hosted'")
-    if aud is not None and app.get("aud") != aud:
-        problems.append("deploy AUD mismatch")
-    ids, policy_problems = policy_token_ids(app)
-    problems += policy_problems
-    if "service_tokens" not in config:
+    ids, problems, one = token_paths.shape(config, hostname, PATH, label="deploy", aud=aud)
+    if not one or "service_tokens" not in config:
         return Drift(problems, [], [])
     allowed, missing = service_tokens.allowed_tokens(config, ids)
     expired, expiring = service_tokens.expiry_problems(allowed, current)
@@ -118,16 +82,16 @@ def install_flags(config: Mapping[str, Any], hostname: str) -> str | None:
     app = find_app(config, hostname)
     assert app is not None
     known = service_tokens.tokens(config)
-    ids = sorted(known[token_id].client_id for token_id in policy_token_ids(app)[0] if token_id in known)
+    ids = sorted(known[token_id].client_id for token_id in token_paths.policy_token_ids(app)[0] if token_id in known)
     flags = f"--cf-deploy-aud={aud}"
     if ids:
         flags += f" --cf-deploy-client-ids={','.join(ids)}"
     return flags
 
 
-def audiences(aud: str, deploy_aud: str | None) -> list[str]:
-    """The AUDs cloudflared should accept for netrecon's hostname: its own application's, and the deploy one's."""
-    return [aud] if deploy_aud is None or deploy_aud == aud else [aud, deploy_aud]
+def audiences(aud: str, *others: str | None) -> list[str]:
+    """The AUDs cloudflared should accept for a hostname: its own application's, then its paths' (deploy's too)."""
+    return list(dict.fromkeys([aud, *(other for other in others if other)]))
 
 
 def same_audiences(aud_tag: object, wanted: Sequence[str]) -> bool:

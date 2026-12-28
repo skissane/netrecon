@@ -227,9 +227,49 @@ class PublishedApp(models.Model):
             name=self.name,
             origin=self.origin,
             service_tokens=tuple(self.service_tokens),
+            paths=tuple(published.TokenPath(p.path, p.aud) for p in self.token_paths.all()),
             aud=self.aud,
         )
 
     @override
     def __str__(self) -> str:
         return self.name
+
+
+class PublishedAppPath(models.Model):
+    """A path of a published app that only its service tokens reach (issue #296).
+
+    It gets its own Access application, which lets in only the app's service
+    tokens, and the hostname's application then lets in only its emails.
+    """
+
+    app = models.ForeignKey(PublishedApp, on_delete=models.CASCADE, related_name="token_paths")
+    path = models.CharField(max_length=published.MAX_PATH + 1, help_text="e.g. /api/worker, and everything under it.")
+    aud = models.CharField(
+        "AUD",
+        max_length=128,
+        blank=True,
+        help_text="The path's Access application's AUD tag. netrecon-cf apply fills it in if blank.",
+    )
+
+    class Meta:
+        ordering = ["path"]
+        verbose_name = "service token path"
+        constraints = [models.UniqueConstraint(fields=["app", "path"], name="unique_published_app_path")]
+
+    @override
+    def clean(self) -> None:
+        super().clean()
+        errors = {}
+        for field, cleaner in (("path", published.clean_path), ("aud", published.clean_aud)):
+            if value := getattr(self, field):
+                try:
+                    setattr(self, field, cleaner(value))
+                except published.AppError as e:
+                    errors[field] = str(e)
+        if errors:
+            raise ValidationError(errors)
+
+    @override
+    def __str__(self) -> str:
+        return self.path

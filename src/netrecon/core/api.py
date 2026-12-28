@@ -18,11 +18,21 @@ class PublicHostnameOut(Schema):
     emails: list[str] = Field(description="Who Access lets in.")
 
 
+class TokenPathOut(Schema):
+    """A path of a published app that only its service tokens reach."""
+
+    path: str
+    aud: str = Field(description="The path's Access application's AUD tag, or blank.")
+
+
 class PublishedAppOut(PublicHostnameOut):
     """An app to put behind Cloudflare Access."""
 
     name: str
     service_tokens: list[str] = Field(description="The names of the Access service tokens let in without a login.")
+    service_token_paths: list[TokenPathOut] = Field(
+        description="The paths the service tokens are limited to; with none, they reach the whole hostname."
+    )
     aud: str = Field(description="The Access application's AUD tag the app trusts, or blank.")
 
 
