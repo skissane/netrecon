@@ -64,13 +64,6 @@ class TokensAPI(AppsAPI):
         return found
 
 
-@pytest.fixture
-def secrets(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
-    directory = tmp_path / "secrets"
-    monkeypatch.setattr(app_tokens, "SECRETS_DIR", directory)
-    return directory
-
-
 def apps_file(tmp_path: Path, *apps: App) -> str:
     path = tmp_path / "apps.yaml"
     path.write_text(published.to_yaml(Export((), apps)))

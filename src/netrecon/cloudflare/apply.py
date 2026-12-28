@@ -17,7 +17,9 @@ netrecon's users.
 A published app's service tokens (#285) are let in by a Service Auth policy on
 its own Access application. Tokens are found by name, and any that don't exist
 are created first. Their secrets, and rotated ones, are written to files under
-``local/`` as Cloudflare shows them only once.
+``local/`` as Cloudflare shows them only once. An app with service token paths
+(#296) lets them in only there: each path gets an Access application of its
+own with that policy, as the deploy path does, and the hostname's has none.
 
 With ``--health-token``, it also creates the read-only API token for netrecon's
 Health page (``health_token``), and passes it to the host with the same command.
@@ -35,10 +37,10 @@ from pathlib import Path
 from typing import Any
 from urllib.parse import urlsplit
 
-from netrecon.cloudflare import app_auds, app_tokens, check, deploy, dump, health_token, service_tokens
+from netrecon.cloudflare import app_auds, app_tokens, check, deploy, dump, health_token, service_tokens, token_paths
 from netrecon.cloudflare.api import Client, CloudflareError, JSONObject
 from netrecon.cloudflare.app_tokens import TokenChange
-from netrecon.cloudflare.published import ORIGIN, App
+from netrecon.cloudflare.published import ORIGIN, App, TokenPath
 
 APP_ID = "{app_id}"
 # src/netrecon/cloudflare/apply.py -> the checkout's root, whose GitHub repository gh sets secrets in.
@@ -74,8 +76,8 @@ class TunnelChange:
     routes: list[str] = field(default_factory=list)
     # Rules' originRequest.access by hostname, whose audTag waits for a new Access application's AUD.
     pending: dict[str, JSONObject] = field(default_factory=dict)
-    # And those whose audTag waits for a new deploy application's AUD.
-    deploy_pending: dict[str, JSONObject] = field(default_factory=dict)
+    # And those whose audTag waits for a new path's application's AUD, with that application's domain.
+    path_pending: list[tuple[JSONObject, str]] = field(default_factory=list)
 
 
 @dataclass
@@ -221,10 +223,33 @@ def _access(raw: JSONObject, base: str, target: App, tokens: TokenChange) -> lis
             _require_own_app(app, host)
         changes += _allow_policy(raw, target, path, policies, app)
     taken = [*policies, *(change.payload for change in changes)]
-    auth = _service_auth(raw, target, path, policies, app, taken, tokens)
+    # The paths' applications come first, so their tokens never lose access.
+    paths = [change for token_path in target.paths for change in _token_path(raw, base, target, token_path, tokens)]
+    auth = _service_auth(raw, target.service_tokens, host, path, policies, app, taken, tokens)
     if auth and app is not None:
         _require_own_app(app, host)
-    return changes + auth
+    return changes + paths + auth
+
+
+def _token_path(raw: JSONObject, base: str, target: App, token_path: TokenPath, tokens: TokenChange) -> list[Change]:
+    """The changes to the application for one of the app's service token paths, which lets in only its tokens."""
+    path, names = token_path.path, token_path.tokens
+    domain = token_paths.domain(target.hostname, path)
+    apps = token_paths.find_apps(raw, target.hostname, path)
+    if len(apps) > 1:
+        raise CloudflareError(f"multiple Access applications cover {domain}; edit by hand")
+    if not apps:
+        payload = {"type": "self_hosted", "domain": domain, "name": f"{target.name} {path}"}
+        create = Change(f"create Access application {domain}", "POST", f"{base}/access/apps", payload, domain)
+        policies_path = f"{base}/access/apps/{APP_ID}/policies"
+        return [create, *_service_auth(raw, names, domain, policies_path, [], None, [], tokens)]
+    app = apps[0]
+    policies: list[JSONObject] = app["policies"]
+    if app.get("type") != "self_hosted" or not all(service_tokens.is_service_auth(p) for p in policies):
+        raise CloudflareError(f"Access application {check.label(app)} isn't service auth only; edit by hand")
+    return _service_auth(
+        raw, names, domain, f"{base}/access/apps/{app['id']}/policies", policies, app, policies, tokens
+    )
 
 
 def _allow_policy(
@@ -256,15 +281,18 @@ def _allow_policy(
 
 def _service_auth(
     raw: JSONObject,
-    target: App,
+    names: Sequence[str],
+    host: str,
     path: str,
     policies: list[JSONObject],
     app: Mapping[str, Any] | None,
     taken: list[JSONObject],
     tokens: TokenChange,
 ) -> list[Change]:
-    """The change to the Service Auth policy letting in the app's service tokens, noting them in ``tokens``."""
-    names = target.service_tokens
+    """The change to the Service Auth policy letting in ``names``, noting them in ``tokens``.
+
+    ``host`` is the domain of the application the policies are on, whose id ``path`` may wait for.
+    """
     for name in names:
         tokens.add(raw, name)
     olds = [p for p in policies if service_tokens.is_service_auth(p)]
@@ -294,12 +322,12 @@ def _service_auth(
     }
     allow = f"service auth for {', '.join(names)}"
     if not old:
-        return [Change(f'create Access policy "{label}": {allow}', "POST", path, policy, target.hostname, names)]
+        return [Change(f'create Access policy "{label}": {allow}', "POST", path, policy, host, tuple(names))]
     known = service_tokens.tokens(raw)
     removed = sorted(known[i].label if i in known else i for i in set(ids) - wanted)
     removes = f"; removes {', '.join(removed)}" if removed else ""
     description = f'replace Access policy "{label}": {allow}{removes}'
-    return [Change(description, "PUT", f"{path}/{old['id']}", policy, target.hostname, names)]
+    return [Change(description, "PUT", f"{path}/{old['id']}", policy, host, tuple(names))]
 
 
 def _serves(tunnel: Mapping[str, Any], hosts: Collection[str]) -> bool:
@@ -349,7 +377,7 @@ def _set_service(rule: JSONObject, target: App) -> None:
 
 
 def _set_access(
-    rule: JSONObject, raw: JSONObject, report: check.CheckReport, new_app: bool, deploy_aud: str | None
+    rule: JSONObject, raw: JSONObject, report: check.CheckReport, new_app: bool, others: Sequence[str]
 ) -> JSONObject:
     auth_domain = (raw.get("organization") or {}).get("auth_domain") or ""
     team = dump.host(auth_domain).removesuffix(check.CF_ACCESS_SUFFIX)
@@ -357,7 +385,7 @@ def _set_access(
         raise CloudflareError("no Zero Trust team domain")
     if not report.aud and not new_app:
         raise CloudflareError("Access application has no AUD")
-    access: JSONObject = {"required": True, "teamName": team, "audTag": deploy.audiences(report.aud or "", deploy_aud)}
+    access: JSONObject = {"required": True, "teamName": team, "audTag": deploy.audiences(report.aud or "", *others)}
     rule.setdefault("originRequest", {})["access"] = access
     return access
 
@@ -389,7 +417,8 @@ def _ingress(
     route = f"{host} -> {rule.get('service')}"
     # A published app's new route gets the Access check too.
     if check.TUNNEL_ACCESS in failed or (target.name and not check.access_enabled(rule)):
-        access = _set_access(rule, raw, report, check.ACCESS_APP in failed, deploy.app_aud(raw, host))
+        others = check.path_audiences(raw, host, [path.path for path in target.paths])
+        access = _set_access(rule, raw, report, check.ACCESS_APP in failed, others)
         if not report.aud:
             change.pending[host] = access
         route += f", Access check for team {access['teamName']}"
@@ -424,8 +453,8 @@ def _created(created: Mapping[str, JSONObject], host: str, key: str) -> str:
 def _update_tunnel(client: Client, change: TunnelChange, created: Mapping[str, JSONObject]) -> None:
     for host, access in change.pending.items():
         access["audTag"][0] = _created(created, host, "aud")
-    for host, access in change.deploy_pending.items():
-        access["audTag"].append(_created(created, deploy.domain(host), "aud"))
+    for access, domain in change.path_pending:
+        access["audTag"].append(_created(created, domain, "aud"))
     current = client.get(change.path)
     if not current or current.get("config") != change.old:
         raise CloudflareError("tunnel configuration changed; run apply again")
@@ -586,12 +615,7 @@ def _plan_deploy(plan: Plan, raw: JSONObject, target: App, base: str, *, rotate:
     alert_emails = [] if policies is None or service_tokens.has_expiry_alert(policies) else list(target.emails)
     if not apps:
         plan.deploy = DeployChange(host, create=True, alert_emails=alert_emails)
-        _, tunnel, rule = check.check_tunnel_ingress(raw, host, target.port, target.origin)
-        access = (rule.get("originRequest") or {}).get("access") if isinstance(rule, Mapping) else None
-        if isinstance(tunnel, dict) and isinstance(access, dict) and isinstance(access.get("audTag"), list):
-            tunnel_change = _tunnel_change(plan, tunnel, base)
-            tunnel_change.deploy_pending[host] = access
-            tunnel_change.routes.append(f"{host}: Access check for the deploy application too")
+        _accept_new_path(plan, raw, target, base, deploy.PATH, "the deploy application")
         return
     now = datetime.now(UTC)
     found = deploy.drift(raw, host, now=now)
@@ -606,6 +630,17 @@ def _plan_deploy(plan: Plan, raw: JSONObject, target: App, base: str, *, rotate:
         plan.deploy = change
 
 
+def _accept_new_path(plan: Plan, raw: JSONObject, target: App, base: str, path: str, what: str) -> None:
+    """Have the tunnel's Access check for ``target`` accept the AUD of the application about to be made for ``path``."""
+    host = target.hostname
+    _, tunnel, rule = check.check_tunnel_ingress(raw, host, target.port, target.origin)
+    access = (rule.get("originRequest") or {}).get("access") if isinstance(rule, Mapping) else None
+    if isinstance(tunnel, dict) and isinstance(access, dict) and isinstance(access.get("audTag"), list):
+        tunnel_change = _tunnel_change(plan, tunnel, base)
+        tunnel_change.path_pending.append((access, token_paths.domain(host, path)))
+        tunnel_change.routes.append(f"{host}: Access check for {what} too")
+
+
 def _plan_target(
     plan: Plan, raw: JSONObject, target: App, wanted_tunnel: str | None, own_hosts: Collection[str]
 ) -> None:
@@ -615,13 +650,20 @@ def _plan_target(
         return
     base = f"/accounts/{raw['account']['id']}"
     before = len(plan.descriptions())
+    new_paths = [p.path for p in target.paths if not token_paths.find_apps(raw, target.hostname, p.path)]
     plan.access += _access(raw, base, target, plan.tokens)
     tunnel = _tunnel(raw, target, wanted_tunnel, own_hosts)
     _ingress(plan, tunnel, base, target, raw, report)
+    for path in new_paths:
+        _accept_new_path(plan, raw, target, base, path, path)
     plan.dns += _dns(raw, target.hostname, tunnel)
     # A token another app shares may already be refreshed, apply can't change an AUD,
     # and the final check shows any problem left.
-    unfixable = {r.name for r in report.results if r.status == check.FAILED} <= {check.SERVICE_TOKENS, check.ACCESS_AUD}
+    unfixable = {r.name for r in report.results if r.status == check.FAILED} <= {
+        check.SERVICE_TOKENS,
+        check.TOKEN_PATHS,
+        check.ACCESS_AUD,
+    }
     if len(plan.descriptions()) == before and not unfixable:
         raise CloudflareError("no fix for:\n" + check.format_report(report).rstrip("\n"))
 
@@ -651,7 +693,7 @@ def make_plan(
             raise CloudflareError(f"{target.hostname}: {e}") from e
     if deploy_to is not None:
         _plan_deploy(plan, working, deploy_to, f"/accounts/{raw['account']['id']}", rotate=rotate)
-    listed = {name for target in targets for name in target.service_tokens}
+    listed = {name for target in targets for name in target.all_tokens}
     for name in dict.fromkeys(rotate_tokens):
         token = app_tokens.named_token(working, name) if name in listed else None
         if token is None:
@@ -665,6 +707,7 @@ def _describe(target: App) -> str:
     where = f"{target.origin}:{target.port}" if target.origin else f"port {target.port}"
     name = f" ({target.name})" if target.name else ""
     tokens = f", service tokens {', '.join(target.service_tokens)}" if target.service_tokens else ""
+    tokens += "".join(f", {path.path} for {', '.join(path.tokens)}" for path in target.paths)
     return f"{target.hostname}{name}: {where}, allow {', '.join(target.emails)}{tokens}"
 
 

@@ -25,14 +25,30 @@ TOKEN_NAME = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]*")
 MAX_HOSTNAME = 253
 MAX_TOKEN_NAME = 100
 AUD = re.compile(r"[0-9a-f]{16,128}")
-KEYS = frozenset({"name", "hostname", "port", "origin", "emails", "service_tokens", "aud"})
+# A URL path of plain segments, without its leading and trailing slashes.
+PATH = re.compile(r"[A-Za-z0-9._~-]+(?:/[A-Za-z0-9._~-]+)*")
+MAX_PATH = 200
+KEYS = frozenset({"name", "hostname", "port", "origin", "emails", "service_tokens", "service_token_paths", "aud"})
 # Keys only other apps have: netrecon's own application lets in only its users, and its AUD is a setting.
-NAMED_KEYS = frozenset({"name", "service_tokens", "aud"})
+NAMED_KEYS = frozenset({"name", "service_tokens", "service_token_paths", "aud"})
+PATH_KEYS = frozenset({"path", "aud", "tokens"})
 EXPORT_KEYS = ("netrecon", "apps")
 
 
 class AppError(ValueError):
     pass
+
+
+@dataclass(frozen=True)
+class TokenPath:
+    """A path of a published app that some service tokens reach, with its own Access application (#296)."""
+
+    # Like /api/worker, without a trailing slash.
+    path: str
+    # That application's AUD, if it's been set.
+    aud: str = ""
+    # The names of the service tokens that reach it.
+    tokens: tuple[str, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -44,10 +60,17 @@ class App:
     name: str = ""
     # The host cloudflared connects to; blank accepts whichever the tunnel has, and localhost for a new route.
     origin: str = ""
-    # The names of the Access service tokens let in without a login (#285).
+    # The names of the Access service tokens let in without a login to the whole hostname (#285).
     service_tokens: tuple[str, ...] = ()
+    # The paths other service tokens are limited to (#296).
+    paths: tuple[TokenPath, ...] = ()
     # The Access application's AUD the app trusts, if it's been set; blank for netrecon itself.
     aud: str = ""
+
+    @property
+    def all_tokens(self) -> tuple[str, ...]:
+        """Every service token the app lets in, to the whole hostname or some paths."""
+        return tuple(sorted({*self.service_tokens, *(name for path in self.paths for name in path.tokens)}))
 
 
 def _show(value: object) -> str:
@@ -116,6 +139,55 @@ def clean_aud(value: object) -> str:
     return aud
 
 
+def clean_path(value: object) -> str:
+    """A URL path such as /api/worker, with one leading slash and no trailing one; ``/`` is the whole hostname."""
+    path = value.strip().strip("/") if isinstance(value, str) else ""
+    if not PATH.fullmatch(path) or len(path) > MAX_PATH or any(part in (".", "..") for part in path.split("/")):
+        raise AppError(f"bad path: {_show(value)}")
+    return f"/{path}"
+
+
+def clean_path_list(values: Iterable[object]) -> tuple[str, ...]:
+    """URL paths, sorted, each once."""
+    found: set[str] = set()
+    for value in values:
+        path = clean_path(value)
+        if path in found:
+            raise AppError(f"duplicate path: {path}")
+        found.add(path)
+    return tuple(sorted(found))
+
+
+def clean_paths(paths: Iterable[TokenPath]) -> tuple[TokenPath, ...]:
+    """Service token paths, sorted, each once with the tokens that reach it."""
+    entries = list(paths)
+    # Fails on a repeated path.
+    clean_path_list(entry.path for entry in entries)
+    by_path = {clean_path(entry.path): entry for entry in entries}
+    cleaned = []
+    for path, entry in sorted(by_path.items()):
+        tokens = clean_token_names(entry.tokens)
+        if not tokens:
+            raise AppError(f"{path}: no service tokens")
+        cleaned.append(TokenPath(path, clean_aud(entry.aud), tokens))
+    return tuple(cleaned)
+
+
+def _parse_path(entry: object) -> TokenPath:
+    if not isinstance(entry, Mapping):
+        raise AppError("service_token_paths: expected mappings")
+    if unknown := sorted(_show(key) for key in entry if key not in PATH_KEYS):
+        raise AppError(f"unknown keys: {', '.join(unknown)}")
+    path = entry.get("path")
+    aud = entry.get("aud", "")
+    tokens = entry.get("tokens", [])
+    if not isinstance(path, str) or not isinstance(aud, str):
+        raise AppError(f"bad path: {_show(path)}")
+    if not isinstance(tokens, list):
+        raise AppError(f"{_show(path)}: tokens: expected a list")
+    return TokenPath(path, aud, clean_token_names(tokens))
+
+
 def _parse_app(entry: object, *, named: bool) -> App:
     if not isinstance(entry, Mapping):
         raise AppError("not a mapping")
@@ -127,13 +199,18 @@ def _parse_app(entry: object, *, named: bool) -> App:
     tokens = entry.get("service_tokens", [])
     if not isinstance(tokens, list):
         raise AppError("service_tokens: expected a list")
+    paths = entry.get("service_token_paths", [])
+    if not isinstance(paths, list):
+        raise AppError("service_token_paths: expected a list")
+    names = clean_token_names(tokens)
     return App(
         hostname=clean_hostname(entry.get("hostname")),
         port=clean_port(entry.get("port")),
         emails=clean_emails(emails),
         name=clean_name(entry.get("name")) if named else "",
         origin=clean_origin(entry.get("origin", "")),
-        service_tokens=clean_token_names(tokens),
+        service_tokens=names,
+        paths=clean_paths([_parse_path(path) for path in paths]),
         aud=clean_aud(entry.get("aud", "")),
     )
 
@@ -208,7 +285,14 @@ def _as_dict(app: App) -> dict[str, Any]:
     entry = {"hostname": app.hostname, "port": app.port, "origin": app.origin, "emails": list(app.emails)}
     if not app.name:
         return entry
-    return {"name": app.name, **entry, "service_tokens": list(app.service_tokens), "aud": app.aud}
+    paths = [{"path": path.path, "aud": path.aud, "tokens": list(path.tokens)} for path in app.paths]
+    return {
+        "name": app.name,
+        **entry,
+        "service_tokens": list(app.service_tokens),
+        "service_token_paths": paths,
+        "aud": app.aud,
+    }
 
 
 def as_dict(export: Export) -> dict[str, Any]:

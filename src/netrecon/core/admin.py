@@ -1,11 +1,12 @@
 from datetime import timedelta
-from typing import override
+from typing import Any, override
 from zoneinfo import available_timezones
 
 from django import forms
 from django.contrib import admin
 from django.contrib.auth.models import User
 from django.core.exceptions import PermissionDenied, ValidationError
+from django.db import models
 from django.db.models import QuerySet
 from django.http import HttpRequest, HttpResponse
 from django.shortcuts import redirect
@@ -16,7 +17,7 @@ from django.utils import timezone
 from django.utils.html import format_html
 
 from netrecon.core import api_tokens, school_import
-from netrecon.core.models import APIToken, Jurisdiction, PublishedApp, School, SchoolTerm
+from netrecon.core.models import APIToken, Jurisdiction, PublishedApp, PublishedAppToken, School, SchoolTerm
 
 admin.site.register(Jurisdiction)
 
@@ -80,25 +81,24 @@ class SchoolAdmin(admin.ModelAdmin[School]):
     search_fields = ("name",)
 
 
+class PublishedAppTokenInline(admin.TabularInline[PublishedAppToken, PublishedApp]):
+    model = PublishedAppToken
+    extra = 0
+    formfield_overrides = {models.TextField: {"widget": forms.Textarea(attrs={"rows": 2, "cols": 40})}}
+
+
 @admin.register(PublishedApp)
 class PublishedAppAdmin(admin.ModelAdmin[PublishedApp]):
+    inlines = (PublishedAppTokenInline,)
     list_display = ("name", "hostname", "port", "origin", "allowed", "enabled")
     list_filter = ("enabled",)
     search_fields = ("name", "hostname")
+    readonly_fields = ("path_auds",)
     fieldsets = (
         (
             None,
             {
-                "fields": (
-                    "name",
-                    "hostname",
-                    "port",
-                    "origin",
-                    "allowed_emails",
-                    "service_token_names",
-                    "aud",
-                    "enabled",
-                ),
+                "fields": ("name", "hostname", "port", "origin", "allowed_emails", "aud", "path_auds", "enabled"),
                 "description": format_html(
                     "Puts another web app on netrecon's host behind a Cloudflare login."
                     " Saving doesn't change Cloudflare: to publish, run <code>{}</code>"
@@ -108,6 +108,16 @@ class PublishedAppAdmin(admin.ModelAdmin[PublishedApp]):
             },
         ),
     )
+
+    @override
+    def save_related(self, request: HttpRequest, form: Any, formsets: Any, change: bool) -> None:
+        super().save_related(request, form, formsets, change)
+        form.instance.sync_paths()
+
+    @admin.display(description="Path AUDs")
+    def path_auds(self, app: PublishedApp) -> str:
+        """The AUD of the Access application for each path a service token reaches, which netrecon-cf apply fills in."""
+        return "\n".join(f"{p.path} {p.aud or '-'}" for p in app.token_paths.all()) or "-"
 
     @admin.display(description="Allowed emails")
     def allowed(self, app: PublishedApp) -> str:

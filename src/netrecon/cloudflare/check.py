@@ -11,9 +11,9 @@ from dataclasses import dataclass
 from datetime import datetime
 from typing import Any, Literal
 
-from netrecon.cloudflare import deploy, dump, service_tokens
+from netrecon.cloudflare import deploy, dump, service_tokens, token_paths
 from netrecon.cloudflare.api import JSONObject
-from netrecon.cloudflare.published import App
+from netrecon.cloudflare.published import App, TokenPath
 
 OK: Literal["ok"] = "ok"
 FAILED: Literal["failed"] = "failed"
@@ -33,6 +33,7 @@ TUNNEL_ACCESS = "Tunnel Access"
 DNS = "DNS"
 DEPLOY = "Deploy app"
 SERVICE_TOKENS = "Service tokens"
+TOKEN_PATHS = "Service token paths"
 
 # A rule's verdict for one email: True or False, or None when the rule isn't
 # an email or everyone rule, so the check can't tell.
@@ -55,6 +56,8 @@ class CheckReport:
     aud: str | None
     # install.py's flags for the deploy application, if there's one.
     deploy_flags: str | None = None
+    # The AUDs of the app's service token paths' applications, by path, for those that exist.
+    path_auds: tuple[tuple[str, str], ...] = ()
 
     @property
     def ok(self) -> bool:
@@ -360,7 +363,7 @@ def _check_tunnel_access(
     rule: Mapping[str, Any],
     app_aud: str | None,
     team_domain: str | None,
-    deploy_aud: str | None = None,
+    others: Sequence[str] = (),
     *,
     required_on: bool = False,
 ) -> CheckResult:
@@ -381,7 +384,7 @@ def _check_tunnel_access(
         problems.append("originRequest.access.audTag is missing or invalid")
     elif app_aud is None:
         problems.append("cannot verify originRequest.access.audTag without a matched Access application")
-    elif not deploy.same_audiences(aud_tag, expected := deploy.audiences(app_aud, deploy_aud)):
+    elif not deploy.same_audiences(aud_tag, expected := deploy.audiences(app_aud, *others)):
         problems.append(f"stale originRequest.access.audTag {aud_tag!r} != {expected!r}")
 
     if not team_name:
@@ -437,12 +440,14 @@ def access_drift(
     aud: str | None = None,
     origin: str = "",
     tunnel_access: bool = False,
+    paths: Sequence[str] = (),
 ) -> tuple[list[str], bool]:
     """Problems with one app's route and its users' access, and whether its policies could be evaluated.
 
     Other allowed emails aren't a problem. ``aud`` is the audience the app itself
     expects; without one, the Access application's own is what the tunnel should check.
     ``tunnel_access`` requires the tunnel's own Access check, as published apps do.
+    The tunnel must accept the AUDs of the applications for ``paths`` too.
     """
     hostname = dump.norm_host(hostname)
     problems = []
@@ -461,7 +466,7 @@ def access_drift(
     if ingress.status == FAILED:
         where = f"{origin}:{port}" if origin else f"HTTP port {port}"
         problems.append(f"expected one tunnel routing to {where}")
-    if rule is not None and aud and (stale := _stale_aud_tag(rule, aud, deploy.app_aud(config, hostname))):
+    if rule is not None and aud and (stale := _stale_aud_tag(rule, aud, path_audiences(config, hostname, paths))):
         problems.append(stale)
     elif rule is not None and tunnel_access and not access_enabled(rule):
         problems.append("tunnel Access check off")
@@ -491,15 +496,21 @@ def access_enabled(rule: Mapping[str, Any]) -> bool:
     return isinstance(access, Mapping) and bool(access.get("required") or access.get("audTag"))
 
 
-def _stale_aud_tag(rule: Mapping[str, Any], aud: str, deploy_aud: str | None) -> str | None:
+def path_audiences(config: Mapping[str, Any], hostname: str, paths: Iterable[str] = ()) -> list[str]:
+    """The AUDs of the applications for paths of ``hostname`` that exist: the deploy path's, then ``paths``'."""
+    found = [deploy.app_aud(config, hostname), *(token_paths.app_aud(config, hostname, path) for path in paths)]
+    return [aud for aud in found if aud]
+
+
+def _stale_aud_tag(rule: Mapping[str, Any], aud: str, others: Sequence[str]) -> str | None:
     """A problem with the ingress rule's cloudflared Access check, if it's on and doesn't expect ``aud``.
 
-    It must expect the deploy application's AUD too, if there's one.
+    It must expect the AUDs of the applications for the hostname's paths too.
     """
     if not access_enabled(rule):
         return None
     access = rule["originRequest"]["access"]
-    if not deploy.same_audiences(access.get("audTag"), deploy.audiences(aud, deploy_aud)):
+    if not deploy.same_audiences(access.get("audTag"), deploy.audiences(aud, *others)):
         return "tunnel audTag mismatch"
     return None
 
@@ -512,6 +523,7 @@ def check_config(
     port: int = DEFAULT_WEB_PORT,
     origin: str = "",
     tokens: Sequence[str] = (),
+    paths: Sequence[TokenPath] = (),
     expected_aud: str = "",
     tunnel_access: bool = False,
     now: datetime | None = None,
@@ -521,6 +533,7 @@ def check_config(
     A check that depends on an earlier one that found nothing to check is left out.
     The deploy application is checked only if there's one at ``hostname``, and
     service tokens only if the app lists some or its application lets some in.
+    Each of ``paths`` has an application of its own for its tokens.
     ``expected_aud`` is the AUD the app itself trusts, if known, and
     ``tunnel_access`` requires cloudflared's own Access check, as published apps do.
     """
@@ -544,22 +557,26 @@ def check_config(
         results.append(check_policies(app, expected_emails))
         if tokens or service_tokens.service_auth_policies(app):
             results.append(check_service_tokens(config, app, tokens, now))
+    if paths:
+        results.append(check_token_paths(config, norm_hostname, paths, now))
 
     ingress_result, tunnel, rule = check_tunnel_ingress(config, norm_hostname, port, origin)
     results.append(ingress_result)
-    deploy_aud = deploy.app_aud(config, norm_hostname)
+    others = path_audiences(config, norm_hostname, [path.path for path in paths])
     if rule is not None:
-        results.append(_check_tunnel_access(rule, aud, team_domain, deploy_aud, required_on=tunnel_access))
+        results.append(_check_tunnel_access(rule, aud, team_domain, others, required_on=tunnel_access))
     if tunnel is not None and _str(tunnel.get("id")).strip():
         results.append(check_dns(config, norm_hostname, tunnel))
     if deploy.find_apps(config, norm_hostname):
         results.append(check_deploy(config, norm_hostname, now))
 
+    path_auds = {path.path: token_paths.app_aud(config, norm_hostname, path.path) for path in paths}
     return CheckReport(
         results=tuple(results),
         team_domain=team_domain if app is not None else None,
         aud=aud,
         deploy_flags=deploy.install_flags(config, norm_hostname),
+        path_auds=tuple((path, found) for path, found in path_auds.items() if found),
     )
 
 
@@ -575,6 +592,27 @@ def check_deploy(config: Mapping[str, Any], hostname: str, now: datetime | None 
         return CheckResult(DEPLOY, FAILED, "; ".join(problems))
     names = ", ".join(token.name or token.id for token in found.allowed) or "service tokens"
     return CheckResult(DEPLOY, OK, f"{deploy.domain(hostname)} lets in only {names}")
+
+
+def check_token_paths(
+    config: Mapping[str, Any],
+    hostname: str,
+    paths: Sequence[TokenPath],
+    now: datetime | None = None,
+) -> CheckResult:
+    """Each path's application: Service Auth for only its tokens, with the AUD the app trusts, if set."""
+    current = now or datetime.now().astimezone()
+    problems = []
+    for path in paths:
+        found = token_paths.drift(config, hostname, path.path, path.tokens, aud=path.aud or None, now=current)
+        problems += [f"{path.path}: {problem}" for problem in found.problems]
+        problems += [f"{path.path}: {service_tokens.expiry_note(token, current)}" for token in found.expiring]
+    if note := service_tokens.cleanup_note(config):
+        problems.append(note)
+    if problems:
+        return CheckResult(TOKEN_PATHS, FAILED, "; ".join(problems))
+    allowed = "; ".join(f"{path.path}: {', '.join(path.tokens)}" for path in paths)
+    return CheckResult(TOKEN_PATHS, OK, f"service auth for {allowed}")
 
 
 def _check_aud(aud: str | None, expected: str) -> CheckResult:
@@ -615,6 +653,7 @@ def format_report(report: CheckReport, *, install_flags: bool = True) -> str:
         lines += _install_flags(report)
     elif report.team_domain and report.aud:
         lines.append(f"team={report.team_domain} aud={report.aud}")
+        lines += [f"path={path} aud={aud}" for path, aud in report.path_auds]
     failed = sum(1 for result in report.results if result.status != OK)
     if failed:
         lines.append(f"{failed} of {len(report.results)} checks failed")
@@ -632,6 +671,7 @@ def check_target(raw: JSONObject, target: App) -> CheckReport:
         port=target.port,
         origin=target.origin,
         tokens=target.service_tokens,
+        paths=target.paths,
         expected_aud=target.aud,
         tunnel_access=bool(target.name),
     )
