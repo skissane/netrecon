@@ -1009,7 +1009,9 @@ def upgrade_env(where: install.Paths) -> str:
     return install.render_env_file(values)
 
 
-def test_upgrade(tmp_path: Path) -> None:
+def test_upgrade(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    # As the upgrade service runs it, so it marks each phase.
+    monkeypatch.setenv(install.PHASES_ENV, "1")
     where = paths(tmp_path)
     where.config_dir.mkdir()
     where.env_file.write_text(upgrade_env(where))
@@ -1037,6 +1039,8 @@ def test_upgrade(tmp_path: Path) -> None:
     assert f"docker pull {image}" not in system.commands
     assert "systemctl restart netrecon" in system.commands
     assert "http://127.0.0.1:8001/" in stdout
+    phases = [line.removeprefix(install.PHASE_MARKER) for line in stdout.splitlines() if install.PHASE_MARKER in line]
+    assert phases == ["image", "setup", "restart", "prune"]
 
     # Running it again changes nothing; even rewriting the upgrade wrapper or upgrade units doesn't restart netrecon.
     where.upgrade_script.write_text("#!/bin/sh\n# outdated\n")
@@ -1048,6 +1052,7 @@ def test_upgrade(tmp_path: Path) -> None:
     assert where.upgrade_script.read_text() == install.render_upgrade_script(install.REPO_DIR)
     assert mode(where.upgrade_script) == 0o755
     assert "netrecon is already running and up to date" in stdout
+    assert f"{install.PHASE_MARKER}restart" not in stdout
     assert "systemctl restart netrecon-upgrade.path" in system.commands
     assert "systemctl restart netrecon" not in system.commands
     assert "systemctl start netrecon" not in system.commands

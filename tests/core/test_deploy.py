@@ -108,6 +108,7 @@ def test_deploy_requests_upgrade(client: Client, deploy_on: Path, token: str, ch
         "summary": "requested (0s)",
         "target_sha": SHA_NEW,
         "running_sha": SHA_OLD,
+        "phases": [],
     }
     assert "no-cache" in response["Cache-Control"]
 

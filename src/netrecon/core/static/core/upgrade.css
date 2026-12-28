@@ -75,8 +75,18 @@
   margin: 0;
 }
 
+.upgrade-phases-section,
 .upgrade-log-section {
   padding: 12px 14px;
+}
+
+.upgrade-phases-section {
+  border-bottom: 1px solid var(--hairline-color);
+}
+
+.upgrade-phases-section h3 {
+  margin: 0 0 8px;
+  font-size: 0.95em;
 }
 
 .upgrade-log-section h3 {

@@ -22,7 +22,7 @@ import pwd
 import re
 import subprocess
 import sys
-from collections.abc import Iterator, Sequence
+from collections.abc import Callable, Iterator, Mapping, Sequence
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
@@ -37,6 +37,25 @@ LOCK_FILE = ".lock"
 REQUEST_FILE = "request"
 FULL_SHA = re.compile(r"[0-9a-f]{40}")
 NON_RUNNING_STATES = ("idle", "ok", "failed")
+# The service sets this for the commands it runs, which then print a phase
+# marker (PHASE_MARKER and a name) as each phase of the upgrade starts.
+PHASES_ENV = "NETRECON_UPGRADE_PHASES"
+PHASE_MARKER = "::netrecon-phase::"
+PHASE_NAME = re.compile(r"[a-z][a-z0-9-]{0,31}")
+
+
+def mark_phase(name: str) -> None:
+    """Print the marker for phase ``name``, if run by the upgrade service."""
+    if os.environ.get(PHASES_ENV):
+        print(f"{PHASE_MARKER}{name}", flush=True)
+
+
+def parse_phase(line: str) -> str | None:
+    """The phase a marker line starts, or None if ``line`` isn't one."""
+    if not line.startswith(PHASE_MARKER):
+        return None
+    name = line[len(PHASE_MARKER) :].strip()
+    return name if PHASE_NAME.fullmatch(name) else None
 
 
 class UpgradeError(Exception):
@@ -182,27 +201,48 @@ class System:
             finally:
                 os.close(fd)
 
-    def run_logged(self, command: Sequence[str], log_path: Path, *, append: bool = False) -> int:
-        """Run ``command`` with combined stdout/stderr streamed to ``log_path`` and return its exit status."""
+    def run_logged(
+        self,
+        command: Sequence[str],
+        log_path: Path,
+        *,
+        append: bool = False,
+        on_phase: Callable[[str], None] | None = None,
+    ) -> int:
+        """Run ``command``, writing its combined stdout and stderr to ``log_path`` a line at a time, each
+        line prefixed with the UTC time, and return its exit status. Phase markers go to ``on_phase``."""
         log_path.parent.mkdir(parents=True, exist_ok=True)
         flags = os.O_CREAT | os.O_WRONLY | (os.O_APPEND if append else os.O_TRUNC)
         fd = os.open(log_path, flags, 0o644)
         os.fchmod(fd, 0o644)
-        env = {**os.environ, "PYTHONUNBUFFERED": "1"}
+        env = {**os.environ, "PYTHONUNBUFFERED": "1", PHASES_ENV: "1"}
         with os.fdopen(fd, "w") as log_file:
             try:
-                result = subprocess.run(
+                process = subprocess.Popen(
                     list(command),
                     stdin=subprocess.DEVNULL,
-                    stdout=log_file,
+                    stdout=subprocess.PIPE,
                     stderr=subprocess.STDOUT,
                     env=env,
+                    text=True,
+                    errors="replace",
                 )
             except OSError as error:
-                log_file.write(f"netrecon-upgrade: error: {error}\n")
+                log_file.write(f"{self.now():%H:%M:%S} netrecon-upgrade: error: {error}\n")
                 log_file.flush()
                 return 1
-            return result.returncode
+            with process:
+                assert process.stdout is not None
+                for line in process.stdout:
+                    phase = parse_phase(line)
+                    if phase is not None:
+                        if on_phase is not None:
+                            on_phase(phase)
+                        line = f"phase {phase}"
+                    line = line.removesuffix("\n")
+                    log_file.write(f"{self.now():%H:%M:%S} {line}\n")
+                    log_file.flush()
+            return process.returncode
 
     def say(self, message: str) -> None:
         print(message, flush=True)
@@ -263,6 +303,7 @@ def render_status(
     finished_at: str | None,
     exit_code: int | None,
     preflight: Preflight,
+    phases: Sequence[Mapping[str, object]] = (),
 ) -> str:
     """Render ``status.json`` as formatted JSON."""
     payload = {
@@ -273,6 +314,7 @@ def render_status(
         "finished_at": finished_at,
         "exit_code": exit_code,
         "preflight": preflight.to_dict(),
+        "phases": list(phases),
     }
     return json.dumps(payload, indent=2) + "\n"
 
@@ -308,6 +350,7 @@ def _write_init_status(system: System, repo_dir: Path, upgrade_dir: Path) -> Non
             finished_at=existing.get("finished_at"),
             exit_code=existing.get("exit_code"),
             preflight=preflight,
+            phases=phases if isinstance(phases := existing.get("phases"), list) else (),
         )
     else:
         text = render_status(
@@ -333,8 +376,29 @@ def request_target(system: System, upgrade_dir: Path) -> str | None:
     return target if isinstance(target, str) and FULL_SHA.fullmatch(target) else None
 
 
+class Phases:
+    """The upgrade's phases so far, each with its start and, once the next starts, its length in seconds."""
+
+    def __init__(self) -> None:
+        self.items: list[dict[str, object]] = []
+        self._started: datetime | None = None
+
+    def start(self, name: str, now: datetime) -> None:
+        self.finish(now)
+        self.items.append({"name": name, "started_at": now.isoformat(), "seconds": None})
+        self._started = now
+
+    def finish(self, now: datetime) -> None:
+        if self.items and self._started is not None:
+            self.items[-1]["seconds"] = round((now - self._started).total_seconds(), 1)
+        self._started = None
+
+
 def run_service(system: System, repo_dir: Path, upgrade_dir: Path, upgrade_script: Path) -> int:
-    """Run ``netrecon-upgrade`` then ``install.py --check``, recording ``status.json`` and ``upgrade.log``."""
+    """Run ``netrecon-upgrade`` then ``install.py --check``, recording ``status.json`` and ``upgrade.log``.
+
+    ``status.json`` is rewritten as each phase starts, so the web UI and CI can see where the time goes.
+    """
     if not system.is_root():
         raise UpgradeError("must be run as root (use sudo)")
     lock_path = upgrade_dir / LOCK_FILE
@@ -347,9 +411,10 @@ def run_service(system: System, repo_dir: Path, upgrade_dir: Path, upgrade_scrip
         pre = check_preflight(system, repo_dir)
         from_sha = pre.head
         started_at = system.now().isoformat()
-        system.write_file(
-            status_path,
-            render_status(
+        phases = Phases()
+
+        def write_running() -> None:
+            text = render_status(
                 state="running",
                 from_sha=from_sha,
                 to_sha=None,
@@ -357,25 +422,34 @@ def run_service(system: System, repo_dir: Path, upgrade_dir: Path, upgrade_scrip
                 finished_at=None,
                 exit_code=None,
                 preflight=pre,
-            ),
-            0o644,
-        )
+                phases=phases.items,
+            )
+            system.write_file(status_path, text, 0o644)
+
+        def on_phase(name: str) -> None:
+            phases.start(name, system.now())
+            write_running()
+
+        write_running()
         exit_code = 1
         target = request_target(system, upgrade_dir)
         try:
             command = [str(upgrade_script), *(["--target", target] if target else [])]
-            step1 = system.run_logged(command, log_path, append=False)
+            step1 = system.run_logged(command, log_path, append=False, on_phase=on_phase)
             if step1 != 0:
                 exit_code = step1
             else:
+                on_phase("check")
                 exit_code = system.run_logged(
                     [sys.executable, str(repo_dir / "install" / "install.py"), "--check"],
                     log_path,
                     append=True,
+                    on_phase=on_phase,
                 )
         finally:
             post = check_preflight(system, repo_dir)
-            finished_at = system.now().isoformat()
+            finished = system.now()
+            phases.finish(finished)
             system.write_file(
                 status_path,
                 render_status(
@@ -383,9 +457,10 @@ def run_service(system: System, repo_dir: Path, upgrade_dir: Path, upgrade_scrip
                     from_sha=from_sha,
                     to_sha=post.head,
                     started_at=started_at,
-                    finished_at=finished_at,
+                    finished_at=finished.isoformat(),
                     exit_code=exit_code,
                     preflight=post,
+                    phases=phases.items,
                 ),
                 0o644,
             )
@@ -450,6 +525,7 @@ def upgrade(args: argparse.Namespace, rest: Sequence[str], system: System, repo_
     """Validate git state, fast-forward master as the checkout's owner, and run ``install.py``."""
     if not args.dry_run and not system.is_root():
         raise UpgradeError("must be run as root (use sudo)")
+    mark_phase("git")
     preflight, owner = _run_preflight(system, repo_dir)
     if not preflight.ok:
         raise UpgradeError(preflight.reason or "preflight failed")

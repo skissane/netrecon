@@ -42,6 +42,7 @@ class FakeSystem(upgrade.System):
         installer_rc: int = 0,
         locked: bool = False,
         logged_handler: Callable[[list[str], Path, bool], int] | None = None,
+        phase_markers: Sequence[str] = (),
     ) -> None:
         self.root = root
         self.owner = owner
@@ -55,6 +56,8 @@ class FakeSystem(upgrade.System):
         self.installer_rc = installer_rc
         self.locked = locked
         self.logged_handler = logged_handler
+        # The phases the first logged command marks.
+        self.phase_markers = list(phase_markers)
         self._now = datetime(2026, 12, 11, 6, 0, 0, tzinfo=UTC)
         self.git_calls: list[tuple[list[str], upgrade.Owner]] = []
         self.installer_calls: list[tuple[Path, list[str]]] = []
@@ -122,9 +125,20 @@ class FakeSystem(upgrade.System):
             self.written_statuses.append(json.loads(text))
 
     @override
-    def run_logged(self, command: Sequence[str], log_path: Path, *, append: bool = False) -> int:
+    def run_logged(
+        self,
+        command: Sequence[str],
+        log_path: Path,
+        *,
+        append: bool = False,
+        on_phase: Callable[[str], None] | None = None,
+    ) -> int:
         cmd = list(command)
         self.logged_calls.append((cmd, log_path, append))
+        if on_phase is not None:
+            for name in self.phase_markers:
+                on_phase(name)
+            self.phase_markers = []
         if self.logged_handler is not None:
             return self.logged_handler(cmd, log_path, append)
         return 0
@@ -539,6 +553,7 @@ def test_init_status_creates_refreshes_and_preserves_running(tmp_path: Path) -> 
             "reason": None,
             "checked_at": "2026-12-11T06:00:00+00:00",
         },
+        "phases": [],
     }
 
     # Existing ok status -> preserves run fields and refreshes preflight.
@@ -550,6 +565,7 @@ def test_init_status_creates_refreshes_and_preserves_running(tmp_path: Path) -> 
         "finished_at": "2026-12-10T01:02:00+00:00",
         "exit_code": 0,
         "preflight": {"ok": True},
+        "phases": [{"name": "git", "started_at": "2026-12-10T01:00:01+00:00", "seconds": 2.0}],
     }
     status_path.write_text(json.dumps(previous))
     status, _, stderr = run_main(
@@ -563,6 +579,7 @@ def test_init_status_creates_refreshes_and_preserves_running(tmp_path: Path) -> 
     assert refreshed["started_at"] == "2026-12-10T01:00:00+00:00"
     assert refreshed["finished_at"] == "2026-12-10T01:02:00+00:00"
     assert refreshed["exit_code"] == 0
+    assert refreshed["phases"] == previous["phases"]
     assert refreshed["preflight"]["ok"] is False
     assert refreshed["preflight"]["dirty"] is True
 
@@ -595,7 +612,7 @@ def test_init_status_creates_refreshes_and_preserves_running(tmp_path: Path) -> 
 def test_service_happy_path(tmp_path: Path) -> None:
     upgrade_dir = tmp_path / "upgrade"
     upgrade_script = tmp_path / "netrecon-upgrade"
-    system = FakeSystem(before=OLD_COMMIT, after=NEW_COMMIT)
+    system = FakeSystem(before=OLD_COMMIT, after=NEW_COMMIT, phase_markers=["git", "image"])
     status, stdout, stderr = run_main(
         system,
         tmp_path,
@@ -611,22 +628,32 @@ def test_service_happy_path(tmp_path: Path) -> None:
         ([str(upgrade_script)], log_path, False),
         ([sys.executable, str(tmp_path / "install" / "install.py"), "--check"], log_path, True),
     ]
-    assert len(system.written_statuses) == 2
-    assert system.written_statuses[0]["state"] == "running"
+    # Running, then once as each phase starts, then finished.
+    assert [status["state"] for status in system.written_statuses] == ["running"] * 4 + ["ok"]
     assert system.written_statuses[0]["from_sha"] == OLD_COMMIT
     assert system.written_statuses[0]["to_sha"] is None
     assert system.written_statuses[0]["finished_at"] is None
     assert system.written_statuses[0]["exit_code"] is None
+    assert system.written_statuses[0]["phases"] == []
+    assert system.written_statuses[2]["phases"] == [
+        {"name": "git", "started_at": "2026-12-11T06:00:20+00:00", "seconds": 10.0},
+        {"name": "image", "started_at": "2026-12-11T06:00:30+00:00", "seconds": None},
+    ]
 
     final = json.loads((upgrade_dir / "status.json").read_text())
     assert final["state"] == "ok"
     assert final["from_sha"] == OLD_COMMIT
     assert final["to_sha"] == NEW_COMMIT
     assert final["started_at"] == "2026-12-11T06:00:10+00:00"
-    assert final["finished_at"] == "2026-12-11T06:00:30+00:00"
+    assert final["finished_at"] == "2026-12-11T06:01:00+00:00"
     assert final["exit_code"] == 0
     assert final["preflight"]["ok"] is True
     assert final["preflight"]["head"] == NEW_COMMIT
+    assert final["phases"] == [
+        {"name": "git", "started_at": "2026-12-11T06:00:20+00:00", "seconds": 10.0},
+        {"name": "image", "started_at": "2026-12-11T06:00:30+00:00", "seconds": 10.0},
+        {"name": "check", "started_at": "2026-12-11T06:00:40+00:00", "seconds": 20.0},
+    ]
 
 
 def test_service_upgrade_failure_skips_check(tmp_path: Path) -> None:
@@ -769,6 +796,14 @@ def test_system_lock_write_and_run_logged(tmp_path: Path) -> None:
     assert "out1\n" in content
     assert "err1\n" in content
     assert "out2\n" in content
+    assert all(re.fullmatch(r"\d\d:\d\d:\d\d \S.*", line) for line in content.splitlines())
+
+    # Phase markers go to on_phase, and the log shows them as "phase <name>".
+    phases: list[str] = []
+    script = "import os; print(os.environ['NETRECON_UPGRADE_PHASES']); print('::netrecon-phase::image'); print('done')"
+    rc_phases = system.run_logged([sys.executable, "-c", script], log_path, on_phase=phases.append)
+    assert (rc_phases, phases) == (0, ["image"])
+    assert [line[9:] for line in log_path.read_text().splitlines()] == ["1", "phase image", "done"]
 
     rc3 = system.run_logged(["no-such-upgrade-command"], log_path, append=False)
     assert rc3 == 1
@@ -899,3 +934,15 @@ def test_target_not_with_service_or_init_status(tmp_path: Path) -> None:
         status, _, stderr = run_main(FakeSystem(), tmp_path, mode, "--target", NEW_COMMIT)
         assert status == 1
         assert "takes only" in stderr
+
+
+def test_mark_and_parse_phase(monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]) -> None:
+    monkeypatch.delenv(upgrade.PHASES_ENV, raising=False)
+    upgrade.mark_phase("git")
+    assert capsys.readouterr().out == ""
+    monkeypatch.setenv(upgrade.PHASES_ENV, "1")
+    upgrade.mark_phase("git")
+    line = capsys.readouterr().out
+    assert upgrade.parse_phase(line) == "git"
+    assert upgrade.parse_phase("git\n") is None
+    assert upgrade.parse_phase("::netrecon-phase::Bad Name\n") is None

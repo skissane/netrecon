@@ -69,6 +69,15 @@ class PreflightStatus:
 
 
 @dataclass(frozen=True)
+class UpgradePhase:
+    """One phase of an upgrade from ``status.json``: ``seconds`` is None while it runs."""
+
+    name: str
+    started_at: datetime
+    seconds: float | None
+
+
+@dataclass(frozen=True)
 class HostUpgradeStatus:
     """Parsed contents of ``status.json`` written by ``install/upgrade.py``."""
 
@@ -79,6 +88,19 @@ class HostUpgradeStatus:
     finished_at: datetime | None
     exit_code: int | None
     preflight: PreflightStatus | None
+    phases: tuple[UpgradePhase, ...] = ()
+
+
+@dataclass(frozen=True)
+class PhaseRow:
+    """A phase as the Upgrade page and the deploy status show it."""
+
+    name: str
+    started_at: datetime
+    started_at_iso: str
+    seconds: float | None
+    label: str
+    running: bool
 
 
 @dataclass(frozen=True)
@@ -114,6 +136,7 @@ class UpgradeSnapshot:
     log_tail: str
     log_truncated: bool
     is_active: bool
+    phases: tuple[PhaseRow, ...] = ()
 
 
 def format_utc_iso(value: datetime | None) -> str:
@@ -177,6 +200,62 @@ def _parse_preflight(raw: object) -> PreflightStatus | None:
     )
 
 
+def _opt_seconds(value: object) -> float | None:
+    if isinstance(value, bool) or not isinstance(value, int | float) or value < 0:
+        return None
+    return float(value)
+
+
+def _parse_phases(raw: object) -> tuple[UpgradePhase, ...]:
+    """The well-formed entries of ``status.json``'s ``phases`` list."""
+    if not isinstance(raw, list):
+        return ()
+    phases = []
+    for item in raw:
+        if not isinstance(item, dict):
+            continue
+        name, started_at = _opt_str(item.get("name")), _parse_iso_datetime(item.get("started_at"))
+        if name is not None and started_at is not None:
+            phases.append(UpgradePhase(name, started_at, _opt_seconds(item.get("seconds"))))
+    return tuple(phases)
+
+
+def phase_rows(phases: Sequence[UpgradePhase], running_until: datetime | None) -> tuple[PhaseRow, ...]:
+    """The phases with their lengths, counting an unfinished phase up to ``running_until``, if given (the run
+    is still going), else leaving its length unknown (the run was interrupted)."""
+    rows = []
+    for phase in phases:
+        seconds = phase.seconds
+        running = seconds is None and running_until is not None
+        if seconds is None and running_until is not None:
+            seconds = max((running_until - phase.started_at).total_seconds(), 0.0)
+        rows.append(
+            PhaseRow(
+                name=phase.name,
+                started_at=phase.started_at,
+                started_at_iso=format_utc_iso(phase.started_at),
+                seconds=seconds,
+                label="" if seconds is None else format_duration(timedelta(seconds=seconds), whole_seconds=True),
+                running=running,
+            )
+        )
+    return tuple(rows)
+
+
+def phase_summary(phases: object) -> str:
+    """``UpgradeRun.phases`` in a line, such as "git 2s, image 15s, restart 48s, check 1m 2s"."""
+    if not isinstance(phases, list):
+        return ""
+    parts = []
+    for item in phases:
+        if not isinstance(item, dict) or not isinstance(name := item.get("name"), str):
+            continue
+        seconds = _opt_seconds(item.get("seconds"))
+        length = "?" if seconds is None else format_duration(timedelta(seconds=seconds), whole_seconds=True)
+        parts.append(f"{name} {length}")
+    return ", ".join(parts)
+
+
 def parse_status_json(text: str) -> HostUpgradeStatus | None:
     """Parse ``status.json`` text into a ``HostUpgradeStatus``, or ``None`` if invalid."""
     try:
@@ -196,6 +275,7 @@ def parse_status_json(text: str) -> HostUpgradeStatus | None:
         finished_at=_parse_iso_datetime(data.get("finished_at")),
         exit_code=_opt_int(data.get("exit_code")),
         preflight=_parse_preflight(data.get("preflight")),
+        phases=_parse_phases(data.get("phases")),
     )
 
 
@@ -332,6 +412,7 @@ def record_completed_run(status: HostUpgradeStatus | None) -> UpgradeRun | None:
             "from_sha": (status.from_sha or "")[:40],
             "to_sha": (status.to_sha or "")[:40],
             "exit_code": status.exit_code,
+            "phases": [{"name": phase.name, "seconds": phase.seconds} for phase in status.phases],
         },
     )
     return run
@@ -470,12 +551,15 @@ def build_snapshot(
     request_is_newer = request_info is not None and (
         host_status is None or host_status.started_at is None or request_info.requested_at > host_status.started_at
     )
+    phases: tuple[PhaseRow, ...] = ()
     if host_status is not None and host_state == "running":
         run = _ongoing_run(host_status, own_request, now)
+        phases = phase_rows(host_status.phases, now)
     elif request_info is not None and request_is_newer:
         run = _requested_run(request_info, now)
     elif host_status is not None and host_state in ("ok", "failed"):
         run = _finished_run(host_status, own_request, running=running, now=now)
+        phases = phase_rows(host_status.phases, None)
     else:
         run = _Run(UpgradeState.IDLE, status_error or "idle", from_sha=running)
 
@@ -499,6 +583,7 @@ def build_snapshot(
         log_tail=log_tail,
         log_truncated=log_truncated,
         is_active=run.state in (UpgradeState.REQUESTED, UpgradeState.RUNNING),
+        phases=phases,
     )
 
 
