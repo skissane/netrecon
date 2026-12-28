@@ -7,7 +7,7 @@ from typing import override
 import pytest
 
 from netrecon.collector import scheduler
-from netrecon.collector.scheduler import Job, JobSnapshot, Scheduler
+from netrecon.collector.scheduler import Job, JobSnapshot, Scheduler, first_run_window
 
 
 class FakeClock(scheduler.Clock):
@@ -109,6 +109,22 @@ def test_jitter_delays_runs() -> None:
     ).run(threading.Event())
     # 5s for the first run, then 100s plus 5s.
     assert job.times == [5, 110]
+
+
+def test_first_runs_come_within_the_first_run_spread() -> None:
+    clock = FakeClock()
+    job = Recorder(clock)
+    clock.until = clock.time + 2000
+    Scheduler(
+        [Job("j", interval=1800, timeout=10, run=job, jitter=0.1)],
+        clock=clock,
+        spawn=spawn_inline,
+        random_fraction=lambda: 0.5,
+    ).run(threading.Event())
+    # Half of the 30s spread for the first run, not half of 180s; later runs keep the full jitter.
+    assert job.times == [15, 15 + 1800 + 90]
+    assert first_run_window(300) == 30
+    assert first_run_window(100) == 10
 
 
 def test_heartbeat_ticks_at_least_every_max_sleep() -> None:

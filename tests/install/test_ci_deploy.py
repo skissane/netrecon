@@ -51,8 +51,11 @@ class FakeNetrecon:
         return self.slept
 
 
-def status(state: str, target: str = SHA, running: str = OLD, summary: str = "") -> tuple[int, object]:
-    return 200, {"state": state, "summary": summary or state, "target_sha": target, "running_sha": running}
+def status(
+    state: str, target: str = SHA, running: str = OLD, summary: str = "", phases: object = None
+) -> tuple[int, object]:
+    body = {"state": state, "summary": summary or state, "target_sha": target, "running_sha": running}
+    return 200, body if phases is None else {**body, "phases": phases}
 
 
 def run(fake: FakeNetrecon, env: Mapping[str, str] = ENV) -> tuple[int, str]:
@@ -93,6 +96,45 @@ def test_deploys_and_waits_through_the_restart() -> None:
     assert headers["CF-Access-Client-Id"] == "id.access"
     assert headers["CF-Access-Client-Secret"] == "not-a-real-secret"
     assert "not-a-real-secret" not in out
+
+
+def test_reports_the_phases(tmp_path: Path) -> None:
+    git = {"name": "git", "seconds": 2.04, "running": False}
+    fake = FakeNetrecon(
+        [(202, {"result": "requested", "detail": "upgrade to 2222222 requested"})],
+        [
+            status("running", summary="running (5s)", phases=[{**git, "seconds": None, "running": True}]),
+            status("running", summary="running (5s)", phases=[git, {"name": "image", "running": True}]),
+            status(
+                "ok",
+                running=SHA,
+                summary="ok (2222222)",
+                phases=[git, {"name": "check", "seconds": 81.4}, "junk", {"seconds": 1}],
+            ),
+        ],
+    )
+    summary = tmp_path / "summary.md"
+    code, out = run(fake, {**ENV, "GITHUB_STEP_SUMMARY": str(summary)})
+    assert code == 0, out
+    assert out.splitlines() == [
+        "deploy: requested: upgrade to 2222222 requested",
+        "status: running (5s); git",
+        "status: running (5s); image",
+        "status: ok (2222222)",
+        "phases: git 2.0s, check 1m 21s",
+        "2222222 deployed",
+    ]
+    assert summary.read_text() == (
+        "### Deploy 2222222\n\n| Phase | Time |\n| --- | --: |\n| git | 2.0s |\n| check | 1m 21s |\n"
+        "| total | 1m 23s |\n"
+    )
+
+
+def test_reports_the_phases_of_a_failed_deploy() -> None:
+    failed = status("failed", summary="failed (exit 1)", phases=[{"name": "check", "seconds": None}])
+    code, out = run(FakeNetrecon([(202, {"result": "requested", "detail": ""})], [failed]))
+    assert code == 1
+    assert out.splitlines()[-2:] == ["phases: check ?", "::error::deploy failed: failed (exit 1)"]
 
 
 def test_retries_until_the_image_is_published() -> None:

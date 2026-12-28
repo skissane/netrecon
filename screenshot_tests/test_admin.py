@@ -209,6 +209,18 @@ def _create_published_apps() -> None:
         )
 
 
+def _upgrade_phases(started: datetime) -> list[dict[str, object]]:
+    """The phases of an upgrade that started at ``started`` and took 3m 41s."""
+    phases = []
+    offset = 0.0
+    for name, seconds in (("git", 2.1), ("image", 18.4), ("setup", 1.2), ("restart", 47.9), ("prune", 0.6)):
+        start = started + timedelta(seconds=offset)
+        phases.append({"name": name, "started_at": start.isoformat(), "seconds": seconds})
+        offset += seconds
+    check = {"name": "check", "started_at": (started + timedelta(seconds=offset)).isoformat(), "seconds": 221 - offset}
+    return [*phases, check]
+
+
 def _create_upgrade_state(upgrade_dir: Path, commit: str, now: datetime) -> None:
     """The last web upgrade (two days ago) worked, and master has moved on three commits since."""
     started = now - timedelta(days=2, minutes=3, seconds=41)
@@ -229,31 +241,35 @@ def _create_upgrade_state(upgrade_dir: Path, commit: str, now: datetime) -> None
         "finished_at": finished.isoformat(),
         "exit_code": 0,
         "preflight": preflight,
+        "phases": _upgrade_phases(started),
     }
     (upgrade_dir / upgrade.STATUS_FILE).write_text(json.dumps(status))
     (upgrade_dir / upgrade.REQUEST_FILE).write_text("")
     image = f"ghcr.io/skissane/netrecon:sha-{commit}"
     checks = [f"OK       {name}" for name in ("Database", "Database files", "Admin user", "OUI database", "Collector")]
-    (upgrade_dir / upgrade.LOG_FILE).write_text(
-        "\n".join(
-            [
-                f"Updating {PREVIOUS_SHA[:7]}..{commit[:7]}",
-                "Fast-forward",
-                " src/netrecon/inventory/views.py | 14 +++++++++-----",
-                " 1 file changed, 9 insertions(+), 5 deletions(-)",
-                f"Pulling {image}",
-                f"Removed old image ghcr.io/skissane/netrecon:sha-{PREVIOUS_SHA}",
-                f"Restarting netrecon ({image})",
-                "Web UI: http://127.0.0.1:8080/ (on this host)",
-                f"Web UI: https://{PUBLIC_HOST}/",
-                "Health check: sudo ./install/install.py --check",
-                "Waiting: web",
-                *checks,
-                "All 24 checks passed",
-                "",
-            ]
-        )
-    )
+    lines = [
+        (0.0, "phase git"),
+        (1.8, f"Updating {PREVIOUS_SHA[:7]}..{commit[:7]}"),
+        (1.8, "Fast-forward"),
+        (1.8, " src/netrecon/inventory/views.py | 14 +++++++++-----"),
+        (1.8, " 1 file changed, 9 insertions(+), 5 deletions(-)"),
+        (2.1, "phase image"),
+        (2.1, f"Pulling {image}"),
+        (20.5, "phase setup"),
+        (21.7, f"Restarting netrecon ({image})"),
+        (21.7, "phase restart"),
+        (69.6, "phase prune"),
+        (70.0, f"Removed old image ghcr.io/skissane/netrecon:sha-{PREVIOUS_SHA}"),
+        (70.2, "Web UI: http://127.0.0.1:8080/ (on this host)"),
+        (70.2, f"Web UI: https://{PUBLIC_HOST}/"),
+        (70.2, "Health check: sudo ./install/install.py --check"),
+        (70.2, "phase check"),
+        (71.0, "Waiting: web"),
+        *((221.0, check) for check in checks),
+        (221.0, "All 24 checks passed"),
+    ]
+    log = "".join(f"{started + timedelta(seconds=offset):%H:%M:%S} {line}\n" for offset, line in lines)
+    (upgrade_dir / upgrade.LOG_FILE).write_text(log)
     for days, minutes in ((9, 4), (6, 3)):
         run_finished = now - timedelta(days=days)
         UpgradeRun.objects.create(

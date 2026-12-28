@@ -1,9 +1,11 @@
+import dataclasses
 import json
 import os
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
 import pytest
+from django.test import Client
 
 from netrecon.core import upgrade
 from netrecon.core.upgrade import (
@@ -333,3 +335,84 @@ def test_build_snapshot_finished_without_times_or_target() -> None:
     snap = upgrade.build_snapshot(status, None, running_sha=SHA_OLD, now=T0)
     assert (snap.state, snap.summary) == (UpgradeState.FAILED, "failed (exit 2)")
     assert (snap.target_sha, snap.duration_label) == ("", "")
+
+
+def test_phases_from_status_json() -> None:
+    payload = json.loads(_status_payload(state="running", started_at=T0))
+    payload["phases"] = [
+        {"name": "git", "started_at": T0.isoformat(), "seconds": 2},
+        {"name": "image", "started_at": (T0 + timedelta(seconds=2)).isoformat(), "seconds": None},
+        {"name": "bad", "started_at": "not a time"},
+        {"started_at": T0.isoformat()},
+        "junk",
+        {"name": "negative", "started_at": T0.isoformat(), "seconds": -1},
+    ]
+    status = upgrade.parse_status_json(json.dumps(payload))
+    assert status is not None
+    assert [(phase.name, phase.seconds) for phase in status.phases] == [
+        ("git", 2.0),
+        ("image", None),
+        ("negative", None),
+    ]
+    idle = upgrade.parse_status_json(_status_payload())
+    assert idle is not None
+    assert idle.phases == ()
+
+    # Running: the unfinished phase counts up to now.
+    snapshot = upgrade.build_snapshot(status, None, running_sha=SHA_OLD, now=T0 + timedelta(seconds=32))
+    assert [(row.name, row.label, row.running) for row in snapshot.phases] == [
+        ("git", "2s", False),
+        ("image", "30s", True),
+        ("negative", "32s", True),
+    ]
+
+    # Interrupted: an unfinished phase's length is unknown.
+    failed = dataclasses.replace(status, state="failed")
+    rows = upgrade.build_snapshot(failed, None, running_sha=SHA_OLD, now=T0 + timedelta(minutes=5)).phases
+    assert [(row.name, row.seconds, row.label, row.running) for row in rows][1] == ("image", None, "", False)
+
+    # A newer request describes another run, so it has no phases yet.
+    request = UpgradeRequestInfo(
+        requested_at=T0 + timedelta(minutes=1), from_sha=SHA_OLD, target_sha=SHA_NEW, requested_by="netadmin"
+    )
+    requested = upgrade.build_snapshot(failed, request, running_sha=SHA_OLD, now=T0 + timedelta(minutes=1))
+    assert (requested.state, requested.phases) == (UpgradeState.REQUESTED, ())
+
+
+def test_phase_summary() -> None:
+    phases = [{"name": "git", "seconds": 2.4}, {"name": "check", "seconds": 81}, {"name": "cut", "seconds": None}]
+    assert upgrade.phase_summary(phases) == "git 2s, check 1m 21s, cut ?"
+    assert upgrade.phase_summary([{"seconds": 1}, "junk"]) == ""
+    assert upgrade.phase_summary(None) == ""
+
+
+@pytest.mark.django_db
+def test_record_completed_run_keeps_phases() -> None:
+    status = HostUpgradeStatus(
+        state="ok",
+        from_sha=SHA_OLD,
+        to_sha=SHA_NEW,
+        started_at=T0,
+        finished_at=T0 + timedelta(seconds=90),
+        exit_code=0,
+        preflight=None,
+        phases=(upgrade.UpgradePhase("git", T0, 1.5), upgrade.UpgradePhase("check", T0 + timedelta(seconds=2), 88.0)),
+    )
+    run = upgrade.record_completed_run(status)
+    assert run is not None
+    run.refresh_from_db()
+    assert run.phases == [{"name": "git", "seconds": 1.5}, {"name": "check", "seconds": 88.0}]
+
+
+@pytest.mark.django_db
+def test_upgrade_run_admin_shows_phases(admin_client: Client) -> None:
+    UpgradeRun.objects.create(
+        started_at=T0,
+        finished_at=T0 + timedelta(seconds=90),
+        duration_seconds=90.0,
+        status=UpgradeRun.Status.OK,
+        phases=[{"name": "restart", "seconds": 48.2}, {"name": "check", "seconds": 40.0}],
+    )
+    response = admin_client.get("/admin/inventory/upgraderun/")
+    assert response.status_code == 200
+    assert "restart 48s, check 40s" in response.content.decode()

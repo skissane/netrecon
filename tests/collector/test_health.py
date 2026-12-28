@@ -176,6 +176,15 @@ def test_source_after_a_restart() -> None:
 
 
 @pytest.mark.django_db
+def test_source_with_a_long_interval_after_a_restart() -> None:
+    # A tenth of 30 minutes would be 3 minutes; the first run comes within 30 seconds instead.
+    source = Source("ssdp", timedelta(minutes=30), timedelta(minutes=1))
+    beat = heartbeat(started=timedelta(0))
+    assert health.check_source(source, beat, T0 + timedelta(minutes=2, seconds=29)).status == Status.PENDING
+    assert health.check_source(source, beat, T0 + timedelta(minutes=2, seconds=31)).status == Status.FAILED
+
+
+@pytest.mark.django_db
 def test_source_before_the_collector_starts() -> None:
     assert health.check_source(SOURCE, None, T0).status == Status.PENDING
 

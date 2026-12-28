@@ -49,6 +49,9 @@ APP_UID = 10001
 APP_GID = 10001
 # How many of netrecon's images to keep when pruning older ones.
 IMAGES_KEPT = 3
+# As in upgrade.py, which reads the markers to time each phase of an upgrade.
+PHASES_ENV = "NETRECON_UPGRADE_PHASES"
+PHASE_MARKER = "::netrecon-phase::"
 DATABASE_NAME = "netrecon.sqlite3"
 
 
@@ -691,6 +694,11 @@ class System:
     def say(self, message: str) -> None:
         print(message, flush=True)
 
+    def phase(self, name: str) -> None:
+        """Mark the start of a phase, for the upgrade service's timings (``upgrade.py``'s ``mark_phase``)."""
+        if os.environ.get(PHASES_ENV):
+            print(f"{PHASE_MARKER}{name}", flush=True)
+
     # Files and directories. Tests use these as they are, on a temporary directory, except for chown.
 
     def read_text(self, path: Path) -> str | None:
@@ -1186,8 +1194,10 @@ def install(args: argparse.Namespace, system: System, paths: Paths, env_file: Pa
     docker = find_docker(system)
     image = values["NETRECON_IMAGE"]
     # First, so a failed pull leaves the host as it was.
+    system.phase("image")
     get_image(system, docker, image, build=args.build, commit=settings.commit)
 
+    system.phase("setup")
     system.make_dir(paths.compose_dir, 0o755)
     changed = system.write_file(paths.compose_file, compose, 0o644)
     system.make_dir(env_file.parent, 0o755)
@@ -1229,10 +1239,12 @@ def install(args: argparse.Namespace, system: System, paths: Paths, env_file: Pa
     else:
         action = "restart" if running else "start"
         system.say(f"{'Restarting' if running else 'Starting'} {SERVICE} ({image})")
+        system.phase("restart")
         try:
             system.run(["systemctl", action, SERVICE], timeout=1800)
         except InstallError as error:
             raise InstallError(f"{error}\nSee: journalctl -u {SERVICE}") from None
+    system.phase("prune")
     prune_images(system, docker, image)
 
     system.say(f"Web UI: http://127.0.0.1:{values['NETRECON_WEB_PORT']}/ (on this host)")

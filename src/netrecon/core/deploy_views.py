@@ -24,7 +24,7 @@ MAX_BODY_BYTES = 1024
 type View = Callable[[HttpRequest], HttpResponse]
 
 
-def _reply(payload: dict[str, str], status: int = 200) -> JsonResponse:
+def _reply(payload: dict[str, object], status: int = 200) -> JsonResponse:
     response = JsonResponse(payload, status=status)
     add_never_cache_headers(response)
     return response

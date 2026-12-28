@@ -764,6 +764,8 @@ class UpgradeRun(models.Model):
     from_sha = models.CharField(max_length=40, blank=True, default="")
     to_sha = models.CharField(max_length=40, blank=True, default="")
     exit_code = models.IntegerField(null=True, blank=True)
+    # The run's phases in order, as [{"name": ..., "seconds": ...}], seconds null if the run was cut short.
+    phases = models.JSONField(default=list, blank=True)
 
     class Meta:
         ordering = ["-started_at"]
