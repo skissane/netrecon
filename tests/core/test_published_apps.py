@@ -91,6 +91,7 @@ def test_admin_service_token_paths(admin_client: Client) -> None:
     # A kept path keeps its AUD.
     assert admin_client.post(change, FORM | {"token_paths": "/api/worker\r\n/api/new"}).status_code == 302
     assert app.as_app().paths == (published.TokenPath("/api/new"), published.TokenPath("/api/worker", AUD))
+    assert [str(path) for path in app.token_paths.all()] == ["/api/new", "/api/worker"]
 
 
 @pytest.mark.parametrize(

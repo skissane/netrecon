@@ -258,18 +258,5 @@ class PublishedAppPath(models.Model):
         constraints = [models.UniqueConstraint(fields=["app", "path"], name="unique_published_app_path")]
 
     @override
-    def clean(self) -> None:
-        super().clean()
-        errors = {}
-        for field, cleaner in (("path", published.clean_path), ("aud", published.clean_aud)):
-            if value := getattr(self, field):
-                try:
-                    setattr(self, field, cleaner(value))
-                except published.AppError as e:
-                    errors[field] = str(e)
-        if errors:
-            raise ValidationError(errors)
-
-    @override
     def __str__(self) -> str:
         return self.path
