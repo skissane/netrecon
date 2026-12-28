@@ -125,3 +125,39 @@ def test_api(client: Client, settings: Settings) -> None:
     }
     assert response.json() == {"netrecon": [own], "apps": [app]}
     assert published.parse_export(response.content) == published_apps.export()
+
+
+AUD = "0123456789abcdef" * 4
+
+
+def test_set_aud() -> None:
+    make_app("Wiki")
+    out = StringIO()
+    call_command("set_published_app_aud", f"Wiki={AUD.upper()}", stdout=out)
+    assert out.getvalue() == f"Wiki: AUD {AUD}\n"
+    assert PublishedApp.objects.get().aud == AUD
+    out = StringIO()
+    call_command("set_published_app_aud", f"Wiki={AUD}", stdout=out)
+    assert not out.getvalue()
+
+
+@pytest.mark.parametrize(
+    ("pair", "error"),
+    [
+        ("Wiki", "bad argument: Wiki"),
+        (f"={AUD}", f"bad argument: ={AUD}"),
+        ("Wiki=not-hex", "bad AUD: not-hex"),
+        ("Wiki=", "Wiki: empty AUD"),
+        (f"Photos={AUD}", "Photos: no such published app"),
+        (f"Old={AUD}", "Old: AUD already set"),
+    ],
+)
+def test_set_aud_rejects(pair: str, error: str) -> None:
+    make_app("Wiki")
+    old = make_app("Old")
+    old.aud = "f" * 64
+    old.save()
+    with pytest.raises(CommandError, match=f"^{error}$"):
+        call_command("set_published_app_aud", f"Wiki={AUD}", pair)
+    # Nothing is saved if any fails.
+    assert not PublishedApp.objects.get(name="Wiki").aud

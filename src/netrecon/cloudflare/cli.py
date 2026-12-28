@@ -1,12 +1,11 @@
 """``netrecon-cf``: the Cloudflare configuration netrecon runs behind (#192)."""
 
 import argparse
-import subprocess
 import sys
 from collections.abc import Sequence
 from pathlib import Path
 
-from netrecon.cloudflare import apply, check, credentials, dump, health_token, published
+from netrecon.cloudflare import apply, check, credentials, dump, health_token, host, published
 from netrecon.cloudflare.api import Client, CloudflareError, Fetch, Log, Send, urllib_fetch, urllib_send
 from netrecon.cloudflare.dump import write_private
 
@@ -14,9 +13,7 @@ PROG = "netrecon-cf"
 # src/netrecon/cloudflare/cli.py -> the checkout's root.
 REPO_ROOT = Path(__file__).resolve().parents[3]
 DEFAULT_OUTPUT = REPO_ROOT / "local" / "cloudflare" / "dump.yaml"
-# netrecon's host answers in seconds; this stops an SSH connection that hangs.
-EXPORT_TIMEOUT = 60
-EXPORT_COMMAND = ("docker", "exec", "netrecon-web-1", "python", "manage.py", "export_published_apps")
+EXPORT_COMMAND = (*host.MANAGE, "export_published_apps")
 
 
 def parse_args(argv: Sequence[str] | None) -> argparse.Namespace:
@@ -143,21 +140,9 @@ def _own_app(args: argparse.Namespace) -> published.App | None:
     )
 
 
-def _run_export(host: str | None) -> bytes:
-    """The export from netrecon's host, or this machine; ssh and docker print their own errors to the terminal."""
-    command = EXPORT_COMMAND if host is None else ("ssh", "--", host, " ".join(EXPORT_COMMAND))
-    hint = "; use --ssh HOST if netrecon runs elsewhere" if host is None else ""
-    try:
-        result = subprocess.run(
-            command, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, timeout=EXPORT_TIMEOUT, check=False
-        )
-    except FileNotFoundError:
-        raise published.AppError(f"{command[0]}: command not found{hint}") from None
-    except subprocess.TimeoutExpired:
-        raise published.AppError(f"{host or 'netrecon'}: export timed out after {EXPORT_TIMEOUT}s") from None
-    if result.returncode:
-        raise published.AppError(f"{host or 'netrecon'}: export failed (exit {result.returncode}){hint}")
-    return result.stdout
+def _run_export(ssh_host: str | None) -> bytes:
+    """The export from netrecon's host, or this machine."""
+    return host.manage(ssh_host, ["export_published_apps"], "export")
 
 
 def _targets(args: argparse.Namespace) -> list[published.App]:

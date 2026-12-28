@@ -18,6 +18,7 @@ WIKI = App("wiki.example.com", 8082, ("a@example.com", "b@example.com"), "Wiki")
 PHOTOS = App("photos.example.com", 8081, ("a@example.com",), "Photos", "photos-host")
 TUNNEL = "home (11111111-2222-3333-4444-555555555555)"
 TARGET = "11111111-2222-3333-4444-555555555555.cfargotunnel.com"
+SAVE_AUDS = "docker exec netrecon-web-1 python manage.py set_published_app_aud"
 
 
 class AppsAPI(WritableAPI):
@@ -76,6 +77,7 @@ plan for 3 apps in account 0123456789abcdef0123456789abcdef:
 """
     )
     assert api.run("--apps", str(apps_file), "--yes") == 0
+    save = f"on netrecon's host, run: {SAVE_AUDS} Wiki=aud-wiki.example.com Photos=aud-photos.example.com\n"
     assert api.writes == [
         ("POST", api.apps),
         ("POST", api.apps + "/new-wiki.example.com/policies"),
@@ -101,11 +103,12 @@ plan for 3 apps in account 0123456789abcdef0123456789abcdef:
     assert out.count("All 5 checks passed") == 3
     # install.py's flags are only for netrecon's application.
     assert out.count("install.py") == 1
+    assert save in out
 
     api.writes.clear()
     assert api.run("--apps", str(apps_file)) == 0
     assert not api.writes
-    assert capsys.readouterr().out.startswith("nothing to do\nnetrecon.example.com:\nOK ")
+    assert capsys.readouterr().out.startswith(f"nothing to do\n{save}netrecon.example.com:\nOK ")
 
 
 def test_one_bad_app_stops_all(apps_file: Path, capsys: pytest.CaptureFixture[str]) -> None:
@@ -180,12 +183,16 @@ class FakeCommand:
 
     def __init__(self, directory: Path, name: str) -> None:
         self.args = directory / "args"
+        # Every call's arguments, one per line, each call ending with a blank line.
+        self.log = directory / "log"
         self.output = directory / "output"
         self.status = directory / "status"
         self.reply(b"")
         script = directory / name
         script.write_text(
-            f"#!/bin/sh\nprintf '%s\\n' \"$@\" >'{self.args}'\ncat '{self.output}'\nexit $(cat '{self.status}')\n"
+            f"#!/bin/sh\nprintf '%s\\n' \"$@\" >'{self.args}'\n"
+            f"printf '%s\\n' \"$@\" '' >>'{self.log}'\n"
+            f"cat '{self.output}'\nexit $(cat '{self.status}')\n"
         )
         script.chmod(0o755)
 
@@ -215,10 +222,15 @@ def test_ssh_needs_no_other_flags(
     ssh.reply(published.to_yaml(Export((NETRECON,), (WIKI,))).encode())
     monkeypatch.setattr("builtins.input", lambda prompt: "y")
     assert cli.main(["apply", "--ssh", "host"], system(), api, send=api.send) == 0
-    assert ssh.args.read_text().splitlines() == ["--", "host", " ".join(cli.EXPORT_COMMAND)]
+    assert ssh.log.read_text().split("\n\n")[:2] == [
+        "\n".join(["--", "host", " ".join(cli.EXPORT_COMMAND)]),
+        "\n".join(["--", "host", f"{SAVE_AUDS} Wiki=aud-wiki.example.com"]),
+    ]
     out = capsys.readouterr().out
     assert "  netrecon.example.com: port 8000, allow owner@example.com\n" in out
-    assert out.count("All 5 checks passed") == 2
+    assert "  save AUD of Wiki on host\n" in out
+    # Wiki's saved AUD adds a check.
+    assert out.count("All 5 checks passed") == out.count("All 6 checks passed") == 1
     assert out.count("install.py") == 1
     assert cli.main(["check", "--ssh", "host"], system(), api) == 0
 
@@ -322,3 +334,22 @@ def test_bad_aud_in_export() -> None:
     entry = {**published.as_dict(Export((), (WIKI,)))["apps"][0], "aud": "not hex"}
     with pytest.raises(published.AppError, match="app 1: bad AUD: not hex"):
         published.parse_export(json.dumps({"netrecon": [], "apps": [entry]}).encode())
+
+
+class NoAudAPI(AppsAPI):
+    """Creates Access applications without an AUD."""
+
+    @override
+    def send(self, url: str, token: str, method: str, payload: dict[str, object]) -> tuple[int, bytes]:
+        status, body = super().send(url, token, method, payload)
+        if url.endswith("/access/apps"):
+            payload.pop("aud")
+        return status, body
+
+
+def test_no_aud_to_save(ssh: FakeCommand, capsys: pytest.CaptureFixture[str]) -> None:
+    api = NoAudAPI()
+    ssh.reply(published.to_yaml(Export((NETRECON,), (WIKI,))).encode())
+    assert cli.main(["apply", "--ssh", "host", "--yes"], system(), api, send=api.send) == 1
+    assert ssh.log.read_text() == "\n".join(["--", "host", " ".join(cli.EXPORT_COMMAND), "", ""])
+    assert "netrecon-cf: Wiki: no Access application AUD\n" in capsys.readouterr().err
