@@ -5,6 +5,7 @@ from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
 import pytest
+from django.test import Client
 
 from netrecon.core import upgrade
 from netrecon.core.upgrade import (
@@ -364,7 +365,6 @@ def test_phases_from_status_json() -> None:
         ("image", "30s", True),
         ("negative", "32s", True),
     ]
-    assert snapshot.phases[0].started_at_iso == "2026-05-01T12:00:00Z"
 
     # Interrupted: an unfinished phase's length is unknown.
     failed = dataclasses.replace(status, state="failed")
@@ -402,3 +402,17 @@ def test_record_completed_run_keeps_phases() -> None:
     assert run is not None
     run.refresh_from_db()
     assert run.phases == [{"name": "git", "seconds": 1.5}, {"name": "check", "seconds": 88.0}]
+
+
+@pytest.mark.django_db
+def test_upgrade_run_admin_shows_phases(admin_client: Client) -> None:
+    UpgradeRun.objects.create(
+        started_at=T0,
+        finished_at=T0 + timedelta(seconds=90),
+        duration_seconds=90.0,
+        status=UpgradeRun.Status.OK,
+        phases=[{"name": "restart", "seconds": 48.2}, {"name": "check", "seconds": 40.0}],
+    )
+    response = admin_client.get("/admin/inventory/upgraderun/")
+    assert response.status_code == 200
+    assert "restart 48s, check 40s" in response.content.decode()

@@ -96,8 +96,6 @@ class PhaseRow:
     """A phase as the Upgrade page and the deploy status show it."""
 
     name: str
-    started_at: datetime
-    started_at_iso: str
     seconds: float | None
     label: str
     running: bool
@@ -232,8 +230,6 @@ def phase_rows(phases: Sequence[UpgradePhase], running_until: datetime | None) -
         rows.append(
             PhaseRow(
                 name=phase.name,
-                started_at=phase.started_at,
-                started_at_iso=format_utc_iso(phase.started_at),
                 seconds=seconds,
                 label="" if seconds is None else format_duration(timedelta(seconds=seconds), whole_seconds=True),
                 running=running,

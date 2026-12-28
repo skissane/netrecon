@@ -64,7 +64,6 @@
         <thead>
           <tr>
             <th scope="col">Phase</th>
-            <th scope="col">Started</th>
             <th scope="col">Duration</th>
           </tr>
         </thead>
@@ -72,10 +71,6 @@
           {% for phase in snapshot.phases %}
             <tr>
               <td>{{ phase.name }}</td>
-              <td>
-                <time data-lt-local
-                      datetime="{{ phase.started_at_iso }}">{{ phase.started_at|utc|date:"H:i:s" }} UTC</time>
-              </td>
               <td>
                 {{ phase.label|default:"—" }}
                 {% if phase.running %}(running){% endif %}

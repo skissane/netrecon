@@ -790,12 +790,15 @@ def test_system_lock_write_and_run_logged(tmp_path: Path) -> None:
     )
     assert rc1 == 0
     assert (log_path.stat().st_mode & 0o7777) == 0o644
-    rc2 = system.run_logged([sys.executable, "-c", "print('out2')"], log_path, append=True)
+    # A phase marker with no on_phase is still logged as the phase.
+    out2 = "print('out2'); print('::netrecon-phase::git')"
+    rc2 = system.run_logged([sys.executable, "-c", out2], log_path, append=True)
     assert rc2 == 0
     content = log_path.read_text()
     assert "out1\n" in content
     assert "err1\n" in content
     assert "out2\n" in content
+    assert content.endswith(" phase git\n")
     assert all(re.fullmatch(r"\d\d:\d\d:\d\d \S.*", line) for line in content.splitlines())
 
     # Phase markers go to on_phase, and the log shows them as "phase <name>".
