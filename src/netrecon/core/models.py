@@ -172,7 +172,7 @@ class PublishedApp(models.Model):
         max_length=128,
         blank=True,
         help_text="The Access application's AUD tag, which the app checks Cloudflare's JWT against."
-        " netrecon-cf check prints it. Health flags a mismatch.",
+        " netrecon-cf apply fills it in if blank. Health flags a mismatch.",
     )
     service_token_names = models.TextField(
         "service tokens",

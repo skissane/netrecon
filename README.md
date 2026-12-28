@@ -318,7 +318,9 @@ netrecon itself never writes to Cloudflare, and an app you disable or delete sta
 Each app's tunnel route checks Cloudflare's JWT itself (`originRequest.access`), so the app gets only requests that passed Access.
 `apply` turns that on for new and existing routes, and `check` fails without it.
 `check` and `apply` print each app's team domain and AUD, for an app that checks the JWT too.
-Copy the AUD to the app's **AUD** field, and `check` and the Health page flag it if the Access application's changes.
+`apply` saves the AUD in the app's **AUD** field if it's blank, with `manage.py set_published_app_aud` on netrecon's host.
+With `--apps`, it prints that command instead.
+`check` and the Health page then flag it if the Access application's AUD changes.
 
 With `--cf-api-token` set, the Health page checks each enabled app: Access lets in the listed emails, the tunnel routes to its port with the Access check on, and the AUD tag matches the app's AUD, or the Access application's without one.
 

@@ -35,7 +35,7 @@ from pathlib import Path
 from typing import Any
 from urllib.parse import urlsplit
 
-from netrecon.cloudflare import app_tokens, check, deploy, dump, health_token, service_tokens
+from netrecon.cloudflare import app_auds, app_tokens, check, deploy, dump, health_token, service_tokens
 from netrecon.cloudflare.api import Client, CloudflareError, JSONObject
 from netrecon.cloudflare.app_tokens import TokenChange
 from netrecon.cloudflare.published import ORIGIN, App
@@ -128,6 +128,8 @@ class Plan:
     health: health_token.HealthTokenChange | None = None
     # netrecon's host, to pass new tokens' install flags to over SSH.
     ssh_host: str | None = None
+    # Published apps whose AUD to save in netrecon once their Access applications exist.
+    auds: list[str] = field(default_factory=list)
 
     def host_flags(self) -> list[str]:
         """The install flags netrecon's host needs, without their values."""
@@ -150,7 +152,8 @@ class Plan:
             + tunnels
             + [c.description for c in self.dns]
         )
-        return changes + host + deletes + last + self.tokens.last()
+        auds = [f"save AUD of {name} {f'on {self.ssh_host}' if self.ssh_host else 'in netrecon'}" for name in self.auds]
+        return changes + host + deletes + last + self.tokens.last() + auds
 
 
 def _covers(app: Mapping[str, Any], host: str) -> bool:
@@ -716,12 +719,17 @@ def run(client: Client, args: argparse.Namespace, targets: Sequence[App]) -> int
         rotate_tokens=args.rotate_token,
     )
     plan.ssh_host = args.ssh
+    # With --apps, the command that saves them is printed instead.
+    from_file = args.apps is not None
+    plan.auds = [] if from_file else app_auds.missing(targets)
     if wants_health:
         account_id = str(raw["account"]["id"])
         found = health_token.current(client, account_id, args.ssh)
         plan.health = health_token.plan(client, raw, own[0], targets, found, rotate=args.rotate_health_token)
     if not plan.descriptions():
         print("nothing to do")
+        # Only with --apps, as other apps without an AUD are in the plan.
+        app_auds.save(raw, targets, args.ssh, from_file=from_file)
         return check.print_reports(raw, targets)
     account = raw["account"]["id"]
     _print_plan(plan, targets, account)
@@ -731,4 +739,6 @@ def run(client: Client, args: argparse.Namespace, targets: Sequence[App]) -> int
         print("cancelled")
         return 1
     _execute(client, plan, f"/accounts/{account}")
-    return check.print_reports(dump.fetch(client, account), targets)
+    raw = dump.fetch(client, account)
+    targets = app_auds.save(raw, targets, args.ssh, from_file=from_file)
+    return check.print_reports(raw, targets)
