@@ -309,7 +309,9 @@ def page(network: fake_network.FakeNetwork, admin: User, live_server: LiveServer
 def _screenshot(page: Page, name: str) -> None:
     for color_scheme in ("light", "dark"):
         page.emulate_media(color_scheme=color_scheme)
-        page.screenshot(path=SCREENSHOT_DIR / f"{name}-{color_scheme}.png", full_page=True)
+        # Finishes the admin's colour transitions on links, which would
+        # otherwise still show the previous scheme's colours.
+        page.screenshot(path=SCREENSHOT_DIR / f"{name}-{color_scheme}.png", full_page=True, animations="disabled")
 
 
 @pytest.mark.parametrize(
@@ -347,6 +349,13 @@ def test_page(page: Page, path: str, name: str) -> None:
     assert page.url.endswith(path)
     page.wait_for_load_state("networkidle")
     _screenshot(page, name)
+
+
+def test_pages_menu(page: Page) -> None:
+    """The top bar's Pages menu, open on the "Now" page."""
+    page.goto("/admin/now/")
+    page.locator("details.pages-menu > summary").click()
+    _screenshot(page, "pages-menu")
 
 
 def test_cloudflare(page: Page, settings: Settings, monkeypatch: pytest.MonkeyPatch) -> None:

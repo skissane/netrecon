@@ -1,0 +1,15 @@
+<details class="pages-menu" data-pages-menu>
+  <summary>Pages</summary>
+  <div class="pages-menu-panel">
+    {% for group in groups %}
+      <div class="pages-menu-group">
+        <div class="pages-menu-heading">{{ group.heading }}</div>
+        <ul>
+          {% for link in group.links %}
+            <li><a href="{{ link.url }}"{% if link.current %} aria-current="page"{% endif %}>{{ link.label }}</a></li>
+          {% endfor %}
+        </ul>
+      </div>
+    {% endfor %}
+  </div>
+</details>
