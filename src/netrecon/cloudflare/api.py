@@ -10,7 +10,11 @@ from typing import Any
 
 BASE_URL = "https://api.cloudflare.com/client/v4"
 PER_PAGE = 50
-TIMEOUT = 30
+TIMEOUT = 10
+# What Cloudflare answers once an OAuth access token, such as cf's, has expired.
+EXPIRED_TOKEN = 9109
+# More pages than any list netrecon reads, so a server that ignores paging can't loop forever.
+MAX_PAGES = 100
 
 type JSONObject = dict[str, Any]
 type Fetch = Callable[[str, str], tuple[int, bytes]]
@@ -18,6 +22,7 @@ type Fetch = Callable[[str, str], tuple[int, bytes]]
 
 
 type Send = Callable[[str, str, str, JSONObject], tuple[int, bytes]]
+type Log = Callable[[str], None]
 
 
 class CloudflareError(Exception):
@@ -75,27 +80,75 @@ def _error_message(status: int, body: bytes) -> str:
     return f"HTTP {status}"
 
 
+def _error_code(body: bytes) -> object:
+    try:
+        envelope = json.loads(body)
+    except ValueError:
+        return None
+    errors = envelope.get("errors") if isinstance(envelope, dict) else None
+    first = errors[0] if isinstance(errors, list) and errors else None
+    return first.get("code") if isinstance(first, dict) else None
+
+
 class Client:
     def __init__(
-        self, token: str, fetch: Fetch = urllib_fetch, base_url: str = BASE_URL, *, send: Send = urllib_send
+        self,
+        token: str,
+        fetch: Fetch = urllib_fetch,
+        base_url: str = BASE_URL,
+        *,
+        send: Send = urllib_send,
+        log: Log | None = None,
+        refresh: Callable[[], str] | None = None,
     ) -> None:
+        """``refresh`` gets a new token when an OAuth access token expires during a run."""
         self._token = token
         self._send = send
         self._fetch = fetch
         self._base_url = base_url
+        self._log = log
+        self._refresh = refresh
 
     def with_token(self, token: str) -> Client:
         """The same client with another token."""
-        return Client(token, self._fetch, self._base_url, send=self._send)
+        return Client(token, self._fetch, self._base_url, send=self._send, log=self._log)
+
+    def note(self, message: str) -> None:
+        """Logs ``message``, with ``--verbose``."""
+        if self._log is not None:
+            self._log(message)
+
+    def _logged(self, what: str, call: Callable[[], tuple[int, bytes]]) -> tuple[int, bytes]:
+        """``call``'s response, retried once with a refreshed token if the access token expired."""
+        response = self._timed(what, call)
+        if self._refresh is not None and _error_code(response[1]) == EXPIRED_TOKEN:
+            self.note("access token expired; refreshing")
+            self._token = self._refresh()
+            response = self._timed(what, call)
+        return response
+
+    def _timed(self, what: str, call: Callable[[], tuple[int, bytes]]) -> tuple[int, bytes]:
+        """``call``'s response, logging the request before and its status and time after."""
+        if self._log is None:
+            return call()
+        self.note(what)
+        start = monotonic()
+        response = call()
+        self.note(f"{what}: {response[0]} ({monotonic() - start:.1f}s)")
+        return response
 
     def _request(self, path: str, params: Mapping[str, str | int]) -> JSONObject:
         query = urllib.parse.urlencode(params)
         url = f"{self._base_url}{path}" + (f"?{query}" if query else "")
-        status, body = self._fetch(url, self._token)
+        status, body = self._logged(
+            f"GET {path}" + (f"?{query}" if query else ""), lambda: self._fetch(url, self._token)
+        )
         return self._decode("GET", path, status, body)
 
     def write(self, method: str, path: str, payload: JSONObject) -> JSONObject:
-        response = self._send(self._base_url + path, self._token, method, payload)
+        response = self._logged(
+            f"{method} {path}", lambda: self._send(self._base_url + path, self._token, method, payload)
+        )
         result = self._decode(method, path, *response).get("result")
         if not isinstance(result, dict):
             raise CloudflareError(f"{method} {path}: expected an object")
@@ -118,18 +171,24 @@ class Client:
         return self._request(path, params or {}).get("result")
 
     def get_all(self, path: str, params: Mapping[str, str | int] | None = None) -> list[JSONObject]:
-        """Every item of a list endpoint, following ``result_info`` pages."""
+        """Every item of a list endpoint, following ``result_info`` pages.
+
+        A page that repeats the one before ends the list, as an endpoint that ignores paging returns it all each time.
+        """
         items: list[JSONObject] = []
-        page = 1
-        while True:
+        previous: list[Any] | None = None
+        for page in range(1, MAX_PAGES + 1):
             envelope = self._request(path, {**(params or {}), "page": page, "per_page": PER_PAGE})
             result = envelope.get("result") or []
             if not isinstance(result, list):
                 raise CloudflareError(f"GET {path}: expected a list")
+            if result == previous:
+                return items
             items.extend(item for item in result if isinstance(item, dict))
             if not result or page >= _total_pages(envelope.get("result_info"), len(result), page):
                 return items
-            page += 1
+            previous = result
+        raise CloudflareError(f"GET {path}: more than {MAX_PAGES} pages")
 
 
 def _total_pages(info: object, count: int, page: int) -> int:

@@ -1,17 +1,20 @@
 {% extends "admin/base_site.html" %}
 
+{% load static netrecon_menu %}
+
 {% comment %}
   Extends the admin's own base_site.html (Django skips this file when resolving
-  the same name). The place for top bar links to pages that belong to no model,
-  such as the Health page.
+  the same name). The top bar's Pages menu links to netrecon's own pages, the
+  ones that belong to no model (core/templatetags/netrecon_menu.py lists them).
+  Its stylesheet and script go in dark-mode-vars, the one head block no page
+  overrides.
 {% endcomment %}
+{% block dark-mode-vars %}
+  {{ block.super }}
+  <link rel="stylesheet" href="{% static 'core/pages_menu.css' %}">
+  <script src="{% static 'core/pages_menu.js' %}" defer></script>
+{% endblock dark-mode-vars %}
 {% block userlinks %}
-  <a href="{% url 'now' %}">Now</a> /
-  <a href="{% url 'cast' %}">Cast</a> /
-  <a href="{% url 'ai_usage' %}">AI usage</a> /
-  <a href="{% url 'adb' %}">Android</a> /
-  <a href="{% url 'events' %}">Events</a> /
-  <a href="{% url 'health' %}">Health</a> /
-  <a href="{% url 'settings' %}">Settings</a> /
+  {% pages_menu %} /
   {{ block.super }}
 {% endblock userlinks %}

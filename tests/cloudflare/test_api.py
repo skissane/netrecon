@@ -48,9 +48,9 @@ def test_get_all_uses_total_count() -> None:
 
 
 def test_get_all_uses_capped_per_page() -> None:
-    page = [{"id": i} for i in range(20)]
+    pages = [[{"id": i} for i in range(n, n + 20)] for n in (0, 20, 40)]
     info = {"total_count": 45, "per_page": 20}
-    fetch = Pages([envelope(page, result_info=info), envelope(page, result_info=info), envelope(page[:5])])
+    fetch = Pages([envelope(pages[0], result_info=info), envelope(pages[1], result_info=info), envelope(pages[2][:5])])
     assert len(Client("t", fetch).get_all("/x")) == 45
 
 
@@ -66,10 +66,41 @@ def test_get_all_ignores_bogus_per_page() -> None:
 
 
 def test_get_all_without_result_info_fetches_while_pages_are_full() -> None:
-    full = [{"id": i} for i in range(PER_PAGE)]
-    fetch = Pages([envelope(full), envelope(full), envelope([])])
+    fetch = Pages([envelope([{"id": i} for i in range(n, n + PER_PAGE)]) for n in (0, PER_PAGE)] + [envelope([])])
     assert len(Client("t", fetch).get_all("/x")) == 2 * PER_PAGE
     assert len(fetch.urls) == 3
+
+
+def test_get_all_stops_when_paging_is_ignored() -> None:
+    # Like tokens/permission_groups: the whole list, with no result_info, whatever page is asked for.
+    full = [{"id": i} for i in range(PER_PAGE + 10)]
+    fetch = Pages([envelope(full)] * 3)
+    assert Client("t", fetch).get_all("/x") == full
+    assert len(fetch.urls) == 2
+
+
+def test_get_all_gives_up_after_max_pages() -> None:
+    def fetch(url: str, token: str) -> tuple[int, bytes]:
+        page = int(url.split("page=")[1].split("&")[0])
+        return envelope([{"id": page * PER_PAGE + i} for i in range(PER_PAGE)])
+
+    with pytest.raises(CloudflareError, match=f"^GET /x: more than {api.MAX_PAGES} pages$"):
+        Client("t", fetch).get_all("/x")
+
+
+def test_log() -> None:
+    lines: list[str] = []
+    fetch = Pages([envelope({"a": 1})])
+    client = Client("t", fetch, base_url="https://api", send=lambda *args: envelope({"id": "x"}), log=lines.append)
+    client.with_token("other").get("/x", {"q": "1"})
+    client.write("POST", "/y", {})
+    assert [line.rpartition(" (")[0] or line for line in lines] == [
+        "GET /x?q=1",
+        "GET /x?q=1: 200",
+        "POST /y",
+        "POST /y: 200",
+    ]
+    Client("t", fetch).note("silent")
 
 
 def test_get_all_stops_on_short_page() -> None:
@@ -189,3 +220,32 @@ def test_budgeted_fetch_shares_its_budget(monkeypatch: pytest.MonkeyPatch) -> No
     with pytest.raises(CloudflareError, match="^/client/v4/zones: timed out$"):
         budgeted(f"{api.BASE_URL}/zones?page=1", "t")
     assert timeouts == [8.0]
+
+
+EXPIRED = (400, json.dumps({"success": False, "errors": [{"code": 9109, "message": "Invalid access token"}]}).encode())
+
+
+def test_expired_token_refreshed_once() -> None:
+    tokens: list[str] = []
+    responses = iter([EXPIRED, envelope({"a": 1}), EXPIRED, EXPIRED])
+
+    def fetch(url: str, token: str) -> tuple[int, bytes]:
+        tokens.append(token)
+        return next(responses)
+
+    fresh = iter(["t2", "t3"])
+    lines: list[str] = []
+    client = Client("t1", fetch, refresh=lambda: next(fresh), log=lines.append)
+    assert client.get("/x") == {"a": 1}
+    with pytest.raises(CloudflareError, match="^GET /x: 9109 Invalid access token$"):
+        client.get("/x")
+    assert tokens == ["t1", "t2", "t2", "t3"]
+    assert lines.count("access token expired; refreshing") == 2
+
+
+def test_expired_token_without_refresh() -> None:
+    fetch = Pages([EXPIRED])
+    with pytest.raises(CloudflareError, match="9109 Invalid access token"):
+        Client("t", fetch).get("/x")
+    assert len(fetch.urls) == 1
+    assert api._error_code(b"not json") is None

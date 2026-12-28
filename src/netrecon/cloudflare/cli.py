@@ -7,20 +7,24 @@ from collections.abc import Sequence
 from pathlib import Path
 
 from netrecon.cloudflare import apply, check, credentials, dump, health_token, published
-from netrecon.cloudflare.api import Client, CloudflareError, Fetch, Send, urllib_fetch, urllib_send
+from netrecon.cloudflare.api import Client, CloudflareError, Fetch, Log, Send, urllib_fetch, urllib_send
 from netrecon.cloudflare.dump import write_private
 
 PROG = "netrecon-cf"
 # src/netrecon/cloudflare/cli.py -> the checkout's root.
 REPO_ROOT = Path(__file__).resolve().parents[3]
 DEFAULT_OUTPUT = REPO_ROOT / "local" / "cloudflare" / "dump.yaml"
+# netrecon's host answers in seconds; this stops an SSH connection that hangs.
+EXPORT_TIMEOUT = 60
 EXPORT_COMMAND = ("docker", "exec", "netrecon-web-1", "python", "manage.py", "export_published_apps")
 
 
 def parse_args(argv: Sequence[str] | None) -> argparse.Namespace:
     parser = argparse.ArgumentParser(prog=PROG, description="Cloudflare configuration for netrecon.")
     commands = parser.add_subparsers(dest="command", required=True)
-    dump_parser = commands.add_parser("dump", help="write the current configuration as YAML")
+    verbose = argparse.ArgumentParser(add_help=False)
+    verbose.add_argument("-v", "--verbose", action="store_true", help="log each request and command to stderr")
+    dump_parser = commands.add_parser("dump", parents=[verbose], help="write the current configuration as YAML")
     dump_parser.add_argument("--account", help="account id or name (default: the only account)")
     dump_parser.add_argument(
         "-o",
@@ -29,7 +33,7 @@ def parse_args(argv: Sequence[str] | None) -> argparse.Namespace:
         default=DEFAULT_OUTPUT,
         help=f"output file, - for stdout (default: {DEFAULT_OUTPUT})",
     )
-    common = argparse.ArgumentParser(add_help=False)
+    common = argparse.ArgumentParser(add_help=False, parents=[verbose])
     common.add_argument("--account", help="account id or name (default: the only account)")
     common.add_argument("--hostname", help="public hostname serving netrecon (default: ask netrecon)")
     common.add_argument(
@@ -102,8 +106,23 @@ def _own_flags_problem(args: argparse.Namespace) -> str | None:
     return None
 
 
+def _log(args: argparse.Namespace) -> Log | None:
+    """With ``--verbose``, what logs each step to stderr."""
+    if not args.verbose:
+        return None
+    return lambda message: print(f"{PROG}: {message}", file=sys.stderr, flush=True)
+
+
+def _note(args: argparse.Namespace, message: str) -> None:
+    if (log := _log(args)) is not None:
+        log(message)
+
+
 def run_dump(args: argparse.Namespace, system: credentials.System, fetch: Fetch) -> None:
-    client = Client(credentials.find_token(system), fetch)
+    _note(args, "finding the API token")
+    client = Client(
+        credentials.find_token(system), fetch, log=_log(args), refresh=lambda: credentials.find_token(system)
+    )
     text = dump.to_yaml(dump.normalize(dump.fetch(client, args.account)))
     if str(args.output) == "-":
         sys.stdout.write(text)
@@ -129,9 +148,13 @@ def _run_export(host: str | None) -> bytes:
     command = EXPORT_COMMAND if host is None else ("ssh", "--", host, " ".join(EXPORT_COMMAND))
     hint = "; use --ssh HOST if netrecon runs elsewhere" if host is None else ""
     try:
-        result = subprocess.run(command, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, check=False)
+        result = subprocess.run(
+            command, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, timeout=EXPORT_TIMEOUT, check=False
+        )
     except FileNotFoundError:
         raise published.AppError(f"{command[0]}: command not found{hint}") from None
+    except subprocess.TimeoutExpired:
+        raise published.AppError(f"{host or 'netrecon'}: export timed out after {EXPORT_TIMEOUT}s") from None
     if result.returncode:
         raise published.AppError(f"{host or 'netrecon'}: export failed (exit {result.returncode}){hint}")
     return result.stdout
@@ -142,6 +165,8 @@ def _targets(args: argparse.Namespace) -> list[published.App]:
     if own is not None and args.ssh is None and args.apps is None:
         return [own]
     source = args.apps or args.ssh or "netrecon"
+    if not args.apps:
+        _note(args, f"{source}: export_published_apps")
     data = args.apps.read_bytes() if args.apps else _run_export(args.ssh)
     try:
         targets = published.parse_export(data).targets(own)
@@ -159,7 +184,15 @@ def _run(args: argparse.Namespace, system: credentials.System, fetch: Fetch, sen
     targets = _targets(args)
     creates_token = args.command == "apply" and (args.health_token or args.rotate_health_token)
     scopes = [health_token.CREATE_SCOPE] if creates_token else []
-    client = Client(credentials.find_token(system, scopes=scopes), fetch, send=send)
+    _note(args, "finding the API token")
+    client = Client(
+        credentials.find_token(system, scopes=scopes),
+        fetch,
+        send=send,
+        log=_log(args),
+        # sudo and an upgrade on netrecon's host can outlast cf's access token.
+        refresh=lambda: credentials.find_token(system, scopes=scopes),
+    )
     if args.command == "check":
         return check.print_reports(dump.fetch(client, args.account), targets)
     return apply.run(client, args, targets)
