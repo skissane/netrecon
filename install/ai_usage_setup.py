@@ -1,13 +1,14 @@
 #!/usr/bin/env python3
 """Set a machine up for netrecon's ``ai_usage`` source (``sources/ai_usage.py``).
 
-Run it, not as root, as the user who is signed in to Claude Code, Codex or Antigravity,
-from a checkout of netrecon:
+Run it, not as root, as the user who is signed in to Claude Code, Codex or Antigravity:
 
-- on netrecon's own host: ``python3 install/ai_usage_setup.py`` (reads the key,
+- on netrecon's own host, from its release:
+  ``python3 /opt/netrecon/current/install/ai_usage_setup.py`` (reads the key,
   collector addresses and default bridge network from the running web container;
   needs the ``docker`` group);
-- on other machines: ``python3 install/ai_usage_setup.py --key KEY --from ADDRS``,
+- on other machines, from a checkout of netrecon:
+  ``python3 install/ai_usage_setup.py --key KEY --from ADDRS``,
   with the key and addresses from netrecon's Settings page.
 
 It:

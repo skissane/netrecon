@@ -39,8 +39,6 @@ def _write_upgrade_dir(
         "exit_code": exit_code,
         "preflight": {
             "ok": preflight_ok,
-            "branch": "master",
-            "dirty": not preflight_ok,
             "head": SHA_OLD,
             "reason": preflight_reason,
             "checked_at": timezone.now().isoformat(),
@@ -124,10 +122,10 @@ def test_start_upgrade_preconditions_and_happy_path(client: Client, settings: Se
 
     # Preflight failed.
     _make_update_available(settings)
-    _write_upgrade_dir(tmp_path, preflight_ok=False, preflight_reason="checkout has uncommitted changes")
+    _write_upgrade_dir(tmp_path, preflight_ok=False, preflight_reason="/opt/netrecon/current: no release installed")
     resp = client.post("/admin/upgrade/start/", follow=True)
     assert resp.redirect_chain[-1][0] == "/admin/health/"
-    assert "checkout has uncommitted changes" in resp.content.decode()
+    assert "/opt/netrecon/current: no release installed" in resp.content.decode()
     assert (tmp_path / upgrade.REQUEST_FILE).read_text(encoding="utf-8") == ""
 
     # Missing request file -> OSError handled cleanly.

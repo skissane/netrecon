@@ -1,14 +1,17 @@
 #!/usr/bin/env python3
 """Install netrecon on this host (PLAN.md section 9).
 
-Run it as ``sudo ./install/install.py`` from a checkout of the repository.
-It detects the network, writes the env file, the Compose file, the systemd
-unit and ``/usr/local/sbin/netrecon-upgrade``, creates the data directories,
-gets the image and starts the service.
-Running ``sudo netrecon-upgrade`` (or ``git pull`` and this script) is the
-upgrade; ``--dry-run`` prints the env file it would write and changes nothing,
-``--check`` checks the installed stack's health, and ``--uninstall`` (with
-``--purge``) removes it again.
+Run it once as ``sudo ./install/install.py`` from a checkout of the repository.
+It gets the image, copies this script and the rest of the commit's host files
+out of it into ``/opt/netrecon/releases/<commit>``, and runs that copy, which
+points ``/opt/netrecon/current`` at its release and does the rest: it detects
+the network, writes the env file, the Compose file, the systemd units and
+``/usr/local/sbin/netrecon-upgrade``, creates the data directories and starts
+the service. The checkout isn't used after that.
+Running ``sudo netrecon-upgrade`` is the upgrade; ``--image`` installs another
+commit's release, ``--dry-run`` prints the env file it would write and changes
+nothing, ``--check`` checks the installed stack's health, and ``--uninstall``
+(with ``--purge``) removes it again.
 
 It uses only the standard library and runs on the host's own Python, so it must
 keep working on Python 3.12 (Ubuntu 24.04's): ruff checks it against 3.12.
@@ -47,8 +50,12 @@ UPGRADE_PATH = f"{SERVICE}-upgrade.path"
 # The netrecon user and group inside the image (see the Dockerfile).
 APP_UID = 10001
 APP_GID = 10001
-# How many of netrecon's images to keep when pruning older ones.
+# How many of netrecon's images to keep when pruning older ones; each kept image's release is kept too.
 IMAGES_KEPT = 3
+# Where the image keeps the host files (install/ and compose/compose.yaml); see the Dockerfile.
+IMAGE_HOST_DIR = "/app/host"
+# The commit in an image tag install.py pulls or builds.
+IMAGE_TAG = re.compile(r"(?:sha|local)-([0-9a-f]{40})")
 # As in upgrade.py, which reads the markers to time each phase of an upgrade.
 PHASES_ENV = "NETRECON_UPGRADE_PHASES"
 PHASE_MARKER = "::netrecon-phase::"
@@ -68,6 +75,15 @@ class Paths:
     @property
     def compose_file(self) -> Path:
         return self.compose_dir / "compose.yaml"
+
+    @property
+    def releases_dir(self) -> Path:
+        return self.compose_dir / "releases"
+
+    @property
+    def current(self) -> Path:
+        """The link to the release that's installed."""
+        return self.compose_dir / "current"
 
     @property
     def env_file(self) -> Path:
@@ -513,9 +529,9 @@ WantedBy=multi-user.target
 """
 
 
-def render_upgrade_script(repo_dir: Path) -> str:
-    """The wrapper installed at /usr/local/sbin/netrecon-upgrade, pointing at this checkout."""
-    script = shlex.quote(str(repo_dir / "install" / "upgrade.py"))
+def render_upgrade_script(release: Path) -> str:
+    """The wrapper installed at /usr/local/sbin/netrecon-upgrade, running ``release``'s upgrade.py."""
+    script = shlex.quote(str(release / "install" / "upgrade.py"))
     return (
         "#!/bin/sh\n"
         "# Written by netrecon's install.py; it's replaced on every run.\n"
@@ -538,9 +554,9 @@ WantedBy=multi-user.target
 """
 
 
-def render_upgrade_service(upgrade_dir: Path, upgrade_script: Path, repo_dir: Path) -> str:
+def render_upgrade_service(upgrade_dir: Path, upgrade_script: Path, release: Path) -> str:
     """The systemd oneshot service that runs netrecon-upgrade and records its status."""
-    runner = shlex.quote(str(repo_dir / "install" / "upgrade.py"))
+    runner = shlex.quote(str(release / "install" / "upgrade.py"))
     dir_arg = shlex.quote(str(upgrade_dir))
     script_arg = shlex.quote(str(upgrade_script))
     return f"""# Written by netrecon's install.py; it's replaced on every run.
@@ -587,6 +603,12 @@ def is_netrecon_image(reference: str) -> bool:
     return (repository == IMAGE_REPOSITORY and tag.startswith("sha-")) or (
         repository == LOCAL_IMAGE_REPOSITORY and tag.startswith("local-")
     )
+
+
+def image_commit(reference: str) -> str | None:
+    """The commit in a ``sha-`` or ``local-`` tag, or None for any other tag."""
+    match = IMAGE_TAG.fullmatch(reference.rpartition(":")[2])
+    return match.group(1) if match else None
 
 
 def images_to_prune(images: Iterable[Image], current: str, keep: int = IMAGES_KEPT) -> list[str]:
@@ -759,6 +781,42 @@ class System:
 
     def exists(self, path: Path) -> bool:
         return path.exists()
+
+    def list_dir(self, path: Path) -> list[Path]:
+        """The entries in ``path``, or none if it's missing."""
+        try:
+            return sorted(path.iterdir())
+        except FileNotFoundError:
+            return []
+
+    def link(self, path: Path, target: Path) -> bool:
+        """Point the symbolic link ``path`` at ``target`` (atomically, by renaming), returning whether it changed."""
+        if path.is_symlink() and Path(os.readlink(path)) == target:
+            return False
+        temporary = path.with_name(f".{path.name}.tmp")
+        temporary.unlink(missing_ok=True)
+        temporary.symlink_to(target)
+        os.replace(temporary, path)
+        return True
+
+    def own_tree(self, path: Path) -> None:
+        """Make everything under ``path`` root's, with directories 0755 and files 0644, so only root can change it."""
+        for directory, subdirectories, files in os.walk(path):
+            links = [name for name in (*subdirectories, *files) if Path(directory, name).is_symlink()]
+            if links:
+                raise InstallError(f"{Path(directory, links[0])}: unexpected symbolic link")
+            self.chown(Path(directory), 0, 0)
+            os.chmod(directory, 0o755)
+            for name in files:
+                self.chown(Path(directory, name), 0, 0)
+                os.chmod(Path(directory, name), 0o644)
+
+    def run_installer(self, script: Path, args: Sequence[str]) -> int:
+        """Run another ``install.py`` in a fresh Python process, sharing the terminal, and return its exit status."""
+        return subprocess.run([sys.executable, str(script), *args]).returncode
+
+    def rename(self, source: Path, destination: Path) -> None:
+        os.replace(source, destination)
 
     def remove(self, path: Path) -> bool:
         """Remove a file or a whole directory, returning whether there was one."""
@@ -990,6 +1048,8 @@ def parse_args(argv: Sequence[str]) -> argparse.Namespace:
     parser = argparse.ArgumentParser(
         prog="install.py",
         description="Install or upgrade netrecon on this host, or with --uninstall remove it.",
+        # A release's install.py gets the same arguments, less --image and --build (without_image_flags).
+        allow_abbrev=False,
     )
     parser.add_argument("--dry-run", action="store_true", help="print the env file it would write, and change nothing")
     parser.add_argument("--yes", action="store_true", help="don't ask for confirmation")
@@ -1037,13 +1097,18 @@ def parse_args(argv: Sequence[str]) -> argparse.Namespace:
     image = parser.add_mutually_exclusive_group()
     image.add_argument(
         "--image",
-        help=f"the image to run (default: {IMAGE_REPOSITORY}:sha-<the checkout's commit>), such as an earlier one",
+        help=(
+            f"the image to run, tagged sha-<commit> or local-<commit>, with its release's scripts "
+            f"(default: {IMAGE_REPOSITORY}:sha-<this release's or checkout's commit>)"
+        ),
     )
     image.add_argument(
         "--build",
         action="store_true",
         help=f"build the image from the checkout, as {LOCAL_IMAGE_REPOSITORY}:local-<commit>, instead of pulling it",
     )
+    # Passed on with --image by a checkout that built the image, since a rebuilt image keeps its tag.
+    parser.add_argument("--restart", action="store_true", help=argparse.SUPPRESS)
     parser.add_argument(
         "--check",
         action="store_true",
@@ -1059,7 +1124,7 @@ def parse_args(argv: Sequence[str]) -> argparse.Namespace:
     parser.add_argument(
         "--uninstall",
         action="store_true",
-        help="stop and remove the service, /opt/netrecon and /usr/local/sbin/netrecon-upgrade",
+        help="stop and remove the service, /opt/netrecon (with its releases) and /usr/local/sbin/netrecon-upgrade",
     )
     parser.add_argument(
         "--purge",
@@ -1079,7 +1144,39 @@ class Settings:
     commit: str
 
 
-def settle(args: argparse.Namespace, system: System, paths: Paths, env_file: Path) -> Settings:
+@dataclasses.dataclass(frozen=True)
+class ImageChoice:
+    """The image a run installs, and the commit its tag names."""
+
+    image: str
+    commit: str
+
+
+def release_commit(paths: Paths, source: Path) -> str | None:
+    """The commit of the release ``source`` is, or None if it's not under ``paths``' releases (such as a checkout)."""
+    if source.parent == paths.releases_dir.resolve() and IMAGE_TAG.fullmatch(f"sha-{source.name}"):
+        return source.name
+    return None
+
+
+def choose_image(args: argparse.Namespace, system: System, paths: Paths) -> ImageChoice:
+    """The image ``--image`` names, else the one ``--build`` builds, else this release's or checkout's."""
+    if args.image:
+        commit = image_commit(args.image)
+        if commit is None:
+            raise InstallError(f"--image: {args.image}: tag must be sha-<commit> or local-<commit>")
+        return ImageChoice(args.image, commit)
+    own = release_commit(paths, REPO_DIR)
+    if args.build:
+        if own is not None:
+            raise InstallError("--build needs a checkout")
+        commit = head_commit(system, REPO_DIR)
+        return ImageChoice(f"{LOCAL_IMAGE_REPOSITORY}:local-{commit}", commit)
+    commit = own or head_commit(system, REPO_DIR)
+    return ImageChoice(f"{IMAGE_REPOSITORY}:sha-{commit}", commit)
+
+
+def settle(args: argparse.Namespace, system: System, paths: Paths, env_file: Path, choice: ImageChoice) -> Settings:
     """Check the arguments and the host, and work out the env file's values."""
     existing = system.read_env_file(env_file)
     overridden = [flag for flag in ("interface", "gateway", "ipv6_prefix") if getattr(args, flag)]
@@ -1099,13 +1196,6 @@ def settle(args: argparse.Namespace, system: System, paths: Paths, env_file: Pat
     )
     preflight(system)
     network = find_network(system, overrides)
-    commit = head_commit(system, REPO_DIR)
-    if args.image:
-        image = args.image
-    elif args.build:
-        image = f"{LOCAL_IMAGE_REPOSITORY}:local-{commit}"
-    else:
-        image = f"{IMAGE_REPOSITORY}:sha-{commit}"
     values = build_env(
         system,
         network,
@@ -1122,11 +1212,11 @@ def settle(args: argparse.Namespace, system: System, paths: Paths, env_file: Pat
         },
         yes=args.yes,
         dry_run=args.dry_run,
-        image=image,
+        image=choice.image,
         data_dir=paths.data_dir,
         upgrade_dir=paths.upgrade_dir,
     )
-    return Settings(values=values, first_install=existing is None, commit=commit)
+    return Settings(values=values, first_install=existing is None, commit=choice.commit)
 
 
 def find_docker(system: System) -> str:
@@ -1170,16 +1260,109 @@ def get_image(system: System, docker: str, image: str, *, build: bool, commit: s
         raise InstallError(f"{error}\nIf CI hasn't published this commit's image yet, use --build") from None
 
 
-def prune_images(system: System, docker: str, current: str) -> None:
-    """Remove netrecon's images other than the newest few, never the one in use."""
-    listing = system.run([docker, "image", "ls", "--format", "{{json .}}"])
-    for reference in images_to_prune(parse_images(listing), current):
+def prune_images(system: System, docker: str, current: str) -> set[str]:
+    """Remove netrecon's images other than the newest few, never the one in use; returns the kept ones' commits."""
+    images = parse_images(system.run([docker, "image", "ls", "--format", "{{json .}}"]))
+    removed = set()
+    for reference in images_to_prune(images, current):
         try:
             system.run([docker, "image", "rm", reference])
         except InstallError as error:
             system.warn(f"can't remove old image {reference}: {error}")
         else:
             system.say(f"Removed old image {reference}")
+            removed.add(reference)
+    references = [image.reference for image in images if is_netrecon_image(image.reference)]
+    kept = {image_commit(reference) for reference in [*references, current] if reference not in removed}
+    return {commit for commit in kept if commit is not None}
+
+
+def extract_release(system: System, docker: str, choice: ImageChoice, paths: Paths) -> Path:
+    """Copy the image's host files into a root-owned ``releases/<commit>``, replacing any copy there; returns it."""
+    release = paths.releases_dir / choice.commit
+    temporary = paths.releases_dir / f".{choice.commit}.tmp"
+    no_installer = f"{choice.image.rpartition(':')[2]}: image has no installer; install it from a checkout"
+    system.make_dir(paths.compose_dir, 0o755)
+    system.make_dir(paths.releases_dir, 0o755)
+    system.remove(temporary)
+    system.make_dir(temporary, 0o755)
+    container = system.run([docker, "create", choice.image]).strip()
+    try:
+        system.run([docker, "cp", f"{container}:{IMAGE_HOST_DIR}/.", str(temporary)])
+    except InstallError:
+        raise InstallError(no_installer) from None
+    finally:
+        try:
+            system.run([docker, "rm", "--volumes", container])
+        except InstallError as error:
+            system.warn(f"can't remove container {container}: {error}")
+    if not all(system.exists(temporary / name) for name in ("install/install.py", "compose/compose.yaml")):
+        raise InstallError(no_installer)
+    system.own_tree(temporary)
+    system.remove(release)
+    system.rename(temporary, release)
+    return release
+
+
+def without_image_flags(argv: Sequence[str]) -> list[str]:
+    """``argv`` less ``--image``, ``--build`` and ``--restart``, which a release's install.py gets in another form."""
+    kept: list[str] = []
+    skip = False
+    for arg in argv:
+        if skip:
+            skip = False
+        elif arg == "--image":
+            skip = True
+        elif arg not in ("--build", "--restart") and not arg.startswith("--image="):
+            kept.append(arg)
+    return kept
+
+
+def hand_off(args: argparse.Namespace, argv: Sequence[str], system: System, paths: Paths, choice: ImageChoice) -> int:
+    """Get the image, copy its release out, and run the release's install.py with the same arguments."""
+    preflight(system)
+    docker = find_docker(system)
+    system.phase("release")
+    get_image(system, docker, choice.image, build=args.build, commit=choice.commit)
+    release = extract_release(system, docker, choice, paths)
+    script = release / "install" / "install.py"
+    system.say(f"Running {script}")
+    forwarded = [*without_image_flags(argv), f"--image={choice.image}", *(["--restart"] if args.build else [])]
+    return system.run_installer(script, forwarded)
+
+
+def prune_releases(system: System, paths: Paths, keep: set[str]) -> None:
+    """Remove the releases whose images were pruned, and any left half-copied."""
+    for entry in system.list_dir(paths.releases_dir):
+        if entry.name not in keep and system.remove(entry):
+            system.say(f"Removed old release {entry.name}")
+
+
+def set_up_upgrades(system: System, paths: Paths, upgrade_dir: Path) -> bool:
+    """Point ``current`` at this release and write netrecon-upgrade and its units to run it.
+
+    Returns whether the path unit changed.
+    """
+    system.make_dir(upgrade_dir, 0o755)
+    request_file = upgrade_dir / "request"
+    system.ensure_file(request_file, 0o660, owner=(APP_UID, APP_GID))
+    system.link(paths.current, REPO_DIR)
+    system.run(
+        [
+            sys.executable,
+            str(paths.current / "install" / "upgrade.py"),
+            "--init-status",
+            "--upgrade-dir",
+            str(upgrade_dir),
+        ]
+    )
+    system.write_file(paths.upgrade_script, render_upgrade_script(paths.current), 0o755)
+    system.write_file(
+        paths.upgrade_unit_file,
+        render_upgrade_service(upgrade_dir, paths.upgrade_script, paths.current),
+        0o644,
+    )
+    return system.write_file(paths.upgrade_path_file, render_upgrade_path(request_file), 0o644)
 
 
 def install(args: argparse.Namespace, system: System, paths: Paths, env_file: Path, settings: Settings) -> None:
@@ -1195,7 +1378,7 @@ def install(args: argparse.Namespace, system: System, paths: Paths, env_file: Pa
     image = values["NETRECON_IMAGE"]
     # First, so a failed pull leaves the host as it was.
     system.phase("image")
-    get_image(system, docker, image, build=args.build, commit=settings.commit)
+    get_image(system, docker, image, build=False, commit=settings.commit)
 
     system.phase("setup")
     system.make_dir(paths.compose_dir, 0o755)
@@ -1211,22 +1394,8 @@ def install(args: argparse.Namespace, system: System, paths: Paths, env_file: Pa
         database_file = data_dir / f"{DATABASE_NAME}{suffix}"
         if system.chmod_if_exists(database_file, 0o660):
             system.say(f"Set mode 0660 on {database_file}")
-    upgrade_dir = Path(values["NETRECON_UPGRADE_DIR"])
-    system.make_dir(upgrade_dir, 0o755)
-    request_file = upgrade_dir / "request"
-    system.ensure_file(request_file, 0o660, owner=(APP_UID, APP_GID))
-    system.run(
-        [sys.executable, str(REPO_DIR / "install" / "upgrade.py"), "--init-status", "--upgrade-dir", str(upgrade_dir)]
-    )
     changed |= system.write_file(paths.unit_file, render_unit(docker, paths, env_file), 0o644)
-    system.write_file(paths.upgrade_script, render_upgrade_script(REPO_DIR), 0o755)
-    system.write_file(
-        paths.upgrade_unit_file,
-        render_upgrade_service(upgrade_dir, paths.upgrade_script, REPO_DIR),
-        0o644,
-    )
-    upgrade_path_changed = system.write_file(paths.upgrade_path_file, render_upgrade_path(request_file), 0o644)
-
+    upgrade_path_changed = set_up_upgrades(system, paths, Path(values["NETRECON_UPGRADE_DIR"]))
     system.run(["systemctl", "daemon-reload"])
     system.run(["systemctl", "enable", "--quiet", SERVICE])
     upgrade_path_active = system.succeeds(["systemctl", "is-active", "--quiet", UPGRADE_PATH])
@@ -1234,7 +1403,7 @@ def install(args: argparse.Namespace, system: System, paths: Paths, env_file: Pa
     if upgrade_path_changed and upgrade_path_active:
         system.run(["systemctl", "restart", UPGRADE_PATH])
     running = system.succeeds(["systemctl", "is-active", "--quiet", SERVICE])
-    if running and not (changed or args.build):
+    if running and not (changed or args.restart):
         system.say(f"{SERVICE} is already running and up to date")
     else:
         action = "restart" if running else "start"
@@ -1245,12 +1414,13 @@ def install(args: argparse.Namespace, system: System, paths: Paths, env_file: Pa
         except InstallError as error:
             raise InstallError(f"{error}\nSee: journalctl -u {SERVICE}") from None
     system.phase("prune")
-    prune_images(system, docker, image)
+    kept = prune_images(system, docker, image)
+    prune_releases(system, paths, kept | {settings.commit})
 
     system.say(f"Web UI: http://127.0.0.1:{values['NETRECON_WEB_PORT']}/ (on this host)")
     for host in filter(None, values.get(PUBLIC_HOSTS_KEY, "").split(",")):
         system.say(f"Web UI: https://{host}/")
-    system.say("Health check: sudo ./install/install.py --check")
+    system.say(f"Health check: sudo {paths.current / 'install' / 'install.py'} --check")
     if settings.first_install and PASSWORD_KEY in values:
         system.say(f"Admin user: netadmin\nInitial password: {values[PASSWORD_KEY]}\nChange it after logging in.")
 
@@ -1547,14 +1717,15 @@ def check(args: argparse.Namespace, system: System, paths: Paths, env_file: Path
 def head_commit(system: System, repo_dir: Path) -> str:
     """Return the checkout's HEAD commit.
 
-    As root without sudo (the upgrade service), git's ownership check rejects a checkout owned by another user,
-    so trust this one for this command only rather than changing anyone's git config.
+    As root without sudo (an upgrade service from before releases, running this from its checkout), git's
+    ownership check rejects a checkout owned by another user, so trust this one for this command only rather
+    than changing anyone's git config.
     """
     return system.run(["git", "-c", f"safe.directory={repo_dir}", "-C", str(repo_dir), "rev-parse", "HEAD"]).strip()
 
 
-def run(args: argparse.Namespace, system: System, paths: Paths) -> None:
-    """Do what the arguments ask."""
+def run(args: argparse.Namespace, argv: Sequence[str], system: System, paths: Paths) -> int:
+    """Do what the arguments ask, returning the exit status."""
     env_file = args.env_file or paths.env_file
     if args.purge and not args.uninstall:
         raise InstallError("--purge requires --uninstall")
@@ -1566,29 +1737,34 @@ def run(args: argparse.Namespace, system: System, paths: Paths) -> None:
         raise InstallError("must be run as root (use sudo)")
     if args.uninstall:
         uninstall(args, system, paths, env_file)
-        return
+        return 0
     if args.check:
         check(args, system, paths, env_file)
-        return
-    settings = settle(args, system, paths, env_file)
+        return 0
+    choice = choose_image(args, system, paths)
+    if not args.dry_run and release_commit(paths, REPO_DIR) != choice.commit:
+        # Only a release installs, so that what's installed never depends on a checkout.
+        return hand_off(args, argv, system, paths, choice)
+    settings = settle(args, system, paths, env_file, choice)
     if args.dry_run:
         system.say(f"# Would write {env_file}:")
         values = dict(settings.values)
         if CF_TOKEN_KEY in values:
             values[CF_TOKEN_KEY] = "<redacted>"
         system.say(render_env_file(values).removesuffix("\n"))
-        return
+        return 0
     install(args, system, paths, env_file, settings)
+    return 0
 
 
 def main(argv: Sequence[str] | None = None, system: System | None = None, paths: Paths | None = None) -> int:
-    args = parse_args(sys.argv[1:] if argv is None else argv)
+    arguments = sys.argv[1:] if argv is None else list(argv)
+    args = parse_args(arguments)
     try:
-        run(args, system or System(), paths or Paths())
+        return run(args, arguments, system or System(), paths or Paths())
     except InstallError as error:
         print(f"install.py: error: {error}", file=sys.stderr)
         return 1
-    return 0
 
 
 if __name__ == "__main__":

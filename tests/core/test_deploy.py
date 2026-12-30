@@ -152,9 +152,9 @@ def test_deploy_current_and_preflight(
     client: Client, deploy_on: Path, token: str, checks: list[CheckResult], settings: Settings
 ) -> None:
     assert post(client, token, {"sha": SHA_OLD}) == (200, {"result": "current", "detail": "running 1111111"})
-    _write_upgrade_dir(deploy_on, preflight_ok=False, preflight_reason="checkout has uncommitted changes")
+    _write_upgrade_dir(deploy_on, preflight_ok=False, preflight_reason="/opt/netrecon/current: no release installed")
     status, body = post(client, token, {"sha": SHA_NEW})
-    assert (status, body["detail"]) == (409, "preflight failed: checkout has uncommitted changes")
+    assert (status, body["detail"]) == (409, "preflight failed: /opt/netrecon/current: no release installed")
     settings.NETRECON_UPGRADE_DIR = None
     assert post(client, token, {"sha": SHA_NEW})[1]["detail"] == "upgrade dir not configured"
     assert checks == []

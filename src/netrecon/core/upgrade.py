@@ -58,11 +58,9 @@ class UpgradeState(StrEnum):
 
 @dataclass(frozen=True)
 class PreflightStatus:
-    """Checkout preflight state from ``status.json``."""
+    """Whether the host can upgrade, and the release it runs, from ``status.json``."""
 
     ok: bool
-    branch: str | None
-    dirty: bool | None
     head: str | None
     reason: str | None
     checked_at: datetime | None
@@ -190,8 +188,6 @@ def _parse_preflight(raw: object) -> PreflightStatus | None:
         return None
     return PreflightStatus(
         ok=ok,
-        branch=_opt_str(raw.get("branch")),
-        dirty=_opt_bool(raw.get("dirty")),
         head=_opt_str(raw.get("head")),
         reason=_opt_str(raw.get("reason")),
         checked_at=_parse_iso_datetime(raw.get("checked_at")),
@@ -446,9 +442,9 @@ def _request_matches_run(request_info: UpgradeRequestInfo | None, host_status: H
 
 
 def _finished_target(host_status: HostUpgradeStatus, request: UpgradeRequestInfo | None) -> str:
-    """The commit a finished run went to: the host's checkout HEAD, else its request's target.
+    """The commit a finished run went to: the host's release after it, else its request's target.
 
-    The request's target is the version check's latest master, which may be older than what the host pulled.
+    The request's target is the version check's latest master, which may be older than what the host installed.
     """
     if host_status.to_sha:
         return host_status.to_sha.lower()

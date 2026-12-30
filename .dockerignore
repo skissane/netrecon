@@ -15,7 +15,7 @@ secret_key
 .env
 .env.*
 local
-compose
+compose/*
+!compose/compose.yaml
 tests
 scripts
-install

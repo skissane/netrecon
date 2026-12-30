@@ -126,7 +126,7 @@ def aw_setup_command(public_key: str) -> str:
 def ai_usage_setup_command(public_key: str) -> str:
     """The command that sets another machine up for AI usage polling (``install/ai_usage_setup.py``), run as the user.
 
-    On netrecon's own host, ``python3 install/ai_usage_setup.py`` needs no arguments."""
+    On netrecon's own host, ``python3 /opt/netrecon/current/install/ai_usage_setup.py`` needs no arguments."""
     args = ["python3", "install/ai_usage_setup.py", "--key", public_key]
     sources = sshkey.collector_sources()
     if sources:
