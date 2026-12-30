@@ -94,6 +94,7 @@ APP_GID = 10001
 CLOUDFLARE = "Cloudflare Access"
 CLOUDFLARE_UNVERIFIED = "skipped: could not verify Cloudflare configuration"
 CLOUDFLARE_DEPLOY = "Cloudflare deploy"
+CLOUDFLARE_DNS_UNREAD = "can't read DNS or Access organization"
 
 
 class Status(StrEnum):
@@ -229,9 +230,11 @@ def cloudflare_checks() -> list[Check]:
     # Fetched at most once, and only if a check needs it.
     routes = functools.cache(_cloudflare_routes)
     tokens = functools.cache(_service_tokens)
+    details = functools.cache(_route_details)
     apps = PublishedApp.objects.filter(enabled=True)
     deploys = [check_cloudflare_deploy(routes, tokens)] if cf_access.deploy_is_enabled() else []
-    return [check_cloudflare(routes), *deploys, *(check_published_app(app, routes, tokens) for app in apps)]
+    published_apps = (check_published_app(app, routes, tokens, details) for app in apps)
+    return [check_cloudflare(routes, details), *deploys, *published_apps]
 
 
 def _cloudflare_client() -> api.Client:
@@ -263,7 +266,37 @@ def _service_tokens(account_id: str) -> api.JSONObject | None:
         return None
 
 
-def check_cloudflare(fetch_routes: Callable[[], api.JSONObject | None]) -> Check:
+def _route_details(account_id: str) -> api.JSONObject | None:
+    """The DNS records and Access organization, or None if they can't be fetched."""
+    client = _cloudflare_client()
+    try:
+        zones = dump.fetch_zones(client, account_id)
+        return {
+            "organization": client.get(f"/accounts/{account_id}/access/organizations"),
+            "dns_records": [record for zone in zones for record in zone["dns_records"]],
+        }
+    except api.CloudflareError, OSError:
+        return None
+
+
+def _route_drift(
+    routes: api.JSONObject,
+    fetch_details: Callable[[str], api.JSONObject | None],
+    hostname: str,
+    port: int,
+    origin: str = "",
+) -> list[str] | None:
+    """Problems with the hostname's DNS record and the tunnel's Access team name, or None if they can't be read."""
+    details = fetch_details(str(routes["account"]["id"]))
+    if details is None:
+        return None
+    return cf_check.route_drift({**routes, **details}, hostname, port, origin)
+
+
+def check_cloudflare(
+    fetch_routes: Callable[[], api.JSONObject | None],
+    fetch_details: Callable[[str], api.JSONObject | None],
+) -> Check:
     hosts = settings.NETRECON_PUBLIC_HOSTS
     aud = settings.NETRECON_CF_ACCESS_AUD
     user = get_user_model().objects.filter(username=DEFAULT_USERNAME).first()
@@ -274,16 +307,22 @@ def check_cloudflare(fetch_routes: Callable[[], api.JSONObject | None]) -> Check
         return Check(CLOUDFLARE, Status.OK, CLOUDFLARE_UNVERIFIED)
     problems: list[str] = []
     unknown = []
+    unread = False
+    port = settings.NETRECON_WEB_PORT
     for host in hosts:
-        drift, known = cf_check.access_drift(routes, host, [user.email], settings.NETRECON_WEB_PORT, aud=aud)
-        problems.extend(f"{host}: {problem}" for problem in drift)
+        drift, known = cf_check.access_drift(routes, host, [user.email], port, aud=aud)
+        route = _route_drift(routes, fetch_details, host, port)
+        unread = unread or route is None
+        problems.extend(f"{host}: {problem}" for problem in [*drift, *(route or [])])
         if not known:
             unknown.append(host)
     if problems:
         return Check(CLOUDFLARE, Status.FAILED, "; ".join(problems))
+    if unread:
+        return Check(CLOUDFLARE, Status.WARNING, CLOUDFLARE_DNS_UNREAD)
     if unknown:
         return Check(CLOUDFLARE, Status.OK, f"skipped policy evaluation for {', '.join(unknown)}: unsupported rules")
-    return Check(CLOUDFLARE, Status.OK, "Access AUD, netadmin policy and tunnel routes match")
+    return Check(CLOUDFLARE, Status.OK, "Access AUD, netadmin policy, tunnel routes and DNS match")
 
 
 def check_cloudflare_deploy(
@@ -323,9 +362,10 @@ def check_published_app(
     app: PublishedApp,
     fetch_routes: Callable[[], api.JSONObject | None],
     fetch_tokens: Callable[[str], api.JSONObject | None],
+    fetch_details: Callable[[str], api.JSONObject | None],
     now: datetime | None = None,
 ) -> Check:
-    """Whether Access lets the app's users and service tokens in and the tunnel routes to it."""
+    """Whether Access lets the app's users and service tokens in, and the tunnel and DNS route to it."""
     name = f"Published app {app.name}"
     if app.hostname in settings.NETRECON_PUBLIC_HOSTS:
         return Check(name, Status.FAILED, f"{app.hostname} is netrecon's own hostname")
@@ -344,20 +384,23 @@ def check_published_app(
         tunnel_access=True,
         paths=paths,
     )
+    route = _route_drift(routes, fetch_details, app.hostname, app.port, app.origin)
+    problems += route or []
     access_app = cf_check.check_access_app(routes, app.hostname)[1]
-    warnings: list[str] = []
+    warnings = [] if route is not None else [CLOUDFLARE_DNS_UNREAD]
     if access_app is not None and (target.all_tokens or cf_tokens.service_auth_policies(access_app)):
-        token_problems, warnings = _published_app_tokens(
+        token_problems, token_warnings = _published_app_tokens(
             target, routes, access_app, fetch_tokens, now or timezone.now()
         )
         problems += token_problems
+        warnings += token_warnings
     if problems:
         return Check(name, Status.FAILED, f"{app.hostname}: {'; '.join(problems)}")
     if warnings:
         return Check(name, Status.WARNING, f"{app.hostname}: {'; '.join(warnings)}")
     if not known:
         return Check(name, Status.OK, f"skipped policy evaluation for {app.hostname}: unsupported rules")
-    return Check(name, Status.OK, f"{app.hostname}: Access policies and tunnel route match")
+    return Check(name, Status.OK, f"{app.hostname}: Access policies, tunnel route and DNS match")
 
 
 def _published_app_tokens(

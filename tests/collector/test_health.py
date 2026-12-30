@@ -1002,8 +1002,20 @@ def test_cloudflare_health(settings: Settings, monkeypatch: pytest.MonkeyPatch) 
     policies[0]["include"].append({"email": {"email": "partner@example.com"}})
     result = own_cloudflare_check()
     assert result.status == Status.OK
-    assert "match" in result.detail
-    assert not any("/zones" in path or "/organizations" in path for path in fake.requests)
+    assert result.detail == "Access AUD, netadmin policy, tunnel routes and DNS match"
+    assert not any("/service_tokens" in path for path in fake.requests)
+    assert len(fake.requests) == len(set(fake.requests))
+
+    records = next(v for k, v in fake.responses.items() if k.endswith("/dns_records"))
+    records[1]["proxied"] = False
+    result = own_cloudflare_check()
+    assert result == Check("Cloudflare Access", Status.FAILED, "netrecon.example.com: record is not proxied")
+    records[1]["proxied"] = True
+    zones = next(k for k in fake.responses if k.startswith("/zones?"))
+    zone_list = fake.responses.pop(zones)
+    result = own_cloudflare_check()
+    assert result == Check("Cloudflare Access", Status.WARNING, "can't read DNS or Access organization")
+    fake.responses[zones] = zone_list
 
     settings.NETRECON_CF_ACCESS_AUD = "changed"
     settings.NETRECON_WEB_PORT = 8080
@@ -1022,6 +1034,11 @@ def test_cloudflare_health(settings: Settings, monkeypatch: pytest.MonkeyPatch) 
     user.email = "owner@example.com"
     user.save()
     assert own_cloudflare_check().status == Status.OK
+    rule["originRequest"]["access"]["teamName"] = "other"
+    result = own_cloudflare_check()
+    detail = "netrecon.example.com: originRequest.access.teamName 'other' does not match example.cloudflareaccess.com"
+    assert result == Check("Cloudflare Access", Status.FAILED, detail)
+    rule["originRequest"]["access"]["teamName"] = "example"
     rule["originRequest"]["access"]["audTag"] = ["stale"]
     result = own_cloudflare_check()
     assert result.status == Status.FAILED
@@ -1063,7 +1080,7 @@ def test_published_app_health(settings: Settings, monkeypatch: pytest.MonkeyPatc
     rule = next(v for k, v in fake.responses.items() if k.endswith("/configurations"))["config"]["ingress"][0]
     access = {"required": True, "audTag": ["aaaa"], "teamName": "example"}
     rule["originRequest"] = {"access": access}
-    assert app_check() == Check(name, Status.OK, "netrecon.example.com: Access policies and tunnel route match")
+    assert app_check() == Check(name, Status.OK, "netrecon.example.com: Access policies, tunnel route and DNS match")
     # The own check is skipped, so this is one fetch for both.
     assert len(fake.requests) == len(set(fake.requests))
 

@@ -301,11 +301,13 @@ Creating it needs Account API Tokens write.
 With `cf`'s login, that's the `account_api_tokens:create` scope: run `npx -y cf@latest auth login --force` and enable account API tokens on the consent page.
 To make the token by hand instead, scope it to one account with read permissions for Account Settings, Access Apps and Policies, and Cloudflare Tunnel.
 The Health page checks each public hostname against the configured AUD, the email on `netadmin`, and the web port and AUD tag in remotely managed tunnel ingress.
+It also checks the hostname's DNS record and the ingress rule's Access team name, and warns if it can't read them.
 Other allowed emails are fine.
 Missing setup or an API error skips the check.
 The installer keeps the token on upgrade, hides it in dry runs and clears it with `--cf-api-token=''`.
 
-With the token set, the Cloudflare page, linked from Health and Settings, shows the same dump as `netrecon-cf dump` and downloads it as YAML.
+With the token set, the Cloudflare page, linked from Health and Settings, shows the same reports as `netrecon-cf check --ssh HOST`, one for each public hostname and enabled published app.
+Below them it shows the same dump as `netrecon-cf dump` and downloads it as YAML.
 It fetches live and saves nothing.
 For the full dump, the token also needs read permissions for Access Organizations, Identity Providers and Service Tokens, Zone and DNS.
 If one is missing, the page names the request that failed.

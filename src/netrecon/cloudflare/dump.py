@@ -76,14 +76,20 @@ def fetch_service_tokens(client: Client, account_id: str) -> list[JSONObject]:
     return client.get_all(f"/accounts/{account_id}/access/service_tokens")
 
 
+def fetch_zones(client: Client, account_id: str) -> list[JSONObject]:
+    """The account's zones that the API token can read, each with its ``dns_records``."""
+    zones = client.get_all("/zones", {"account.id": account_id})
+    for zone in zones:
+        zone["dns_records"] = client.get_all(f"/zones/{zone['id']}/dns_records")
+    return zones
+
+
 def fetch(client: Client, account_wanted: str | None = None) -> JSONObject:
     """Everything the dump covers, as the API returns it."""
     routes = fetch_routes(client, account_wanted)
     account = routes["account"]
     base = f"/accounts/{account['id']}"
-    zones = client.get_all("/zones", {"account.id": str(account["id"])})
-    for zone in zones:
-        zone["dns_records"] = client.get_all(f"/zones/{zone['id']}/dns_records")
+    zones = fetch_zones(client, str(account["id"]))
     return {
         "account": account,
         "organization": client.get(f"{base}/access/organizations"),

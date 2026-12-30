@@ -69,7 +69,7 @@ Not failures: clients behind a mesh point are untested ([#41](https://github.com
 - [ ] After adding a **Published app**, `netrecon-cf apply --ssh HOST` shows it in the plan, its hostname asks for a Cloudflare login and then serves the app, and its **Health** check is OK.
 - [ ] After listing a service token on a published app and running `netrecon-cf apply --ssh HOST`, `curl` with the headers from its file under `local/cloudflare/service-tokens/` reaches the app without a login.
 - [ ] After giving that token a path and running `netrecon-cf apply --ssh HOST`, the same `curl` reaches that path but gets a Cloudflare login everywhere else.
-- [ ] After `netrecon-cf apply --ssh HOST --health-token`, the **Cloudflare** page shows the dump and a second run says the token is active.
+- [ ] After `netrecon-cf apply --ssh HOST --health-token`, the **Cloudflare** page shows the dump and the same checks as `netrecon-cf check --ssh HOST`, and a second run says the token is active.
 - [ ] After `netrecon-cf apply --ssh HOST --deploy` and the install flags it prints, the next master commit's `deploy` job passes and the **Upgrade** page shows that commit, requested by `deploy <client ID>`.
   `curl` to `/api/v1/deploy/` without the token gets Cloudflare's login page, and the **Health** page's **Cloudflare deploy** check is OK.
 - [ ] On a host installed from a checkout before releases (#299), the first upgrade to a later commit (CI deploy or the **Upgrade** page) passes and leaves `/opt/netrecon/current` linking to that commit's release, with `/usr/local/sbin/netrecon-upgrade` and `netrecon-upgrade.service` running from it.
