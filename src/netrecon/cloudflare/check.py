@@ -387,18 +387,51 @@ def _check_tunnel_access(
     elif not deploy.same_audiences(aud_tag, expected := deploy.audiences(app_aud, *others)):
         problems.append(f"stale originRequest.access.audTag {aud_tag!r} != {expected!r}")
 
-    if not team_name:
-        problems.append("originRequest.access.teamName is missing")
-    elif team_domain is None:
-        problems.append("cannot verify originRequest.access.teamName without organization auth_domain")
-    else:
-        expected_host = _team_host(team_domain)
-        if _team_host(team_name) not in (expected_host, expected_host.removesuffix(CF_ACCESS_SUFFIX)):
-            problems.append(f"originRequest.access.teamName {team_name!r} does not match {expected_host}")
+    if team_problem := team_name_problem(rule, team_domain):
+        problems.append(team_problem)
 
     if problems:
         return CheckResult(TUNNEL_ACCESS, FAILED, "; ".join(problems))
     return CheckResult(TUNNEL_ACCESS, OK, f"audTag and teamName ({team_name}) match Access application")
+
+
+def team_name_problem(rule: Mapping[str, Any], team_domain: str | None) -> str | None:
+    """A problem with the ingress rule's ``originRequest.access.teamName``, which must name the Access team."""
+    origin_request = rule.get("originRequest")
+    access = origin_request.get("access") if isinstance(origin_request, Mapping) else None
+    team_name = _str(access.get("teamName")).strip() if isinstance(access, Mapping) else ""
+    if not team_name:
+        return "originRequest.access.teamName is missing"
+    if team_domain is None:
+        return "cannot verify originRequest.access.teamName without organization auth_domain"
+    expected_host = _team_host(team_domain)
+    if _team_host(team_name) not in (expected_host, expected_host.removesuffix(CF_ACCESS_SUFFIX)):
+        return f"originRequest.access.teamName {team_name!r} does not match {expected_host}"
+    return None
+
+
+def team_domain(config: Mapping[str, Any]) -> str | None:
+    """The Access team domain, from the organization's ``auth_domain``."""
+    org = config.get("organization")
+    return _normalize_team_domain(org) if isinstance(org, Mapping) else None
+
+
+def route_drift(config: Mapping[str, Any], hostname: str, port: int, origin: str = "") -> list[str]:
+    """Problems with the hostname's DNS record and the tunnel's Access team name.
+
+    ``config`` needs ``dns_records`` and ``organization`` as well as the tunnels.
+    A route that ``access_drift`` finds missing, or without cloudflared's Access check, has no problems here.
+    """
+    hostname = dump.norm_host(hostname)
+    _, tunnel, rule = check_tunnel_ingress(config, hostname, port, origin)
+    problems = []
+    if rule is not None and access_enabled(rule) and (problem := team_name_problem(rule, team_domain(config))):
+        problems.append(problem)
+    if tunnel is not None and _str(tunnel.get("id")).strip():
+        dns = check_dns(config, hostname, tunnel)
+        if dns.status == FAILED:
+            problems.append(dns.detail)
+    return problems
 
 
 def check_dns(config: Mapping[str, Any], hostname: str, tunnel: Mapping[str, Any]) -> CheckResult:
@@ -544,8 +577,7 @@ def check_config(
     if not expected_emails:
         raise ValueError("no email addresses")
 
-    raw_org = config.get("organization")
-    team_domain = _normalize_team_domain(raw_org) if isinstance(raw_org, Mapping) else None
+    team = team_domain(config)
 
     app_result, app = check_access_app(config, norm_hostname)
     results = [app_result]
@@ -564,7 +596,7 @@ def check_config(
     results.append(ingress_result)
     others = path_audiences(config, norm_hostname, [path.path for path in paths])
     if rule is not None:
-        results.append(_check_tunnel_access(rule, aud, team_domain, others, required_on=tunnel_access))
+        results.append(_check_tunnel_access(rule, aud, team, others, required_on=tunnel_access))
     if tunnel is not None and _str(tunnel.get("id")).strip():
         results.append(check_dns(config, norm_hostname, tunnel))
     if deploy.find_apps(config, norm_hostname):
@@ -573,7 +605,7 @@ def check_config(
     path_auds = {path.path: token_paths.app_aud(config, norm_hostname, path.path) for path in paths}
     return CheckReport(
         results=tuple(results),
-        team_domain=team_domain if app is not None else None,
+        team_domain=team if app is not None else None,
         aud=aud,
         deploy_flags=deploy.install_flags(config, norm_hostname),
         path_auds=tuple((path, found) for path, found in path_auds.items() if found),
@@ -646,19 +678,30 @@ def _install_flags(report: CheckReport) -> list[str]:
     return []
 
 
+def report_notes(report: CheckReport, *, install_flags: bool = True) -> list[str]:
+    """install.py's flags if it's netrecon's report, else the AUDs the app should trust."""
+    if install_flags:
+        return _install_flags(report)
+    if report.team_domain and report.aud:
+        return [
+            f"team={report.team_domain} aud={report.aud}",
+            *(f"path={path} aud={aud}" for path, aud in report.path_auds),
+        ]
+    return []
+
+
+def report_summary(report: CheckReport) -> str:
+    failed = sum(1 for result in report.results if result.status != OK)
+    if failed:
+        return f"{failed} of {len(report.results)} checks failed"
+    return f"All {len(report.results)} checks passed"
+
+
 def format_report(report: CheckReport, *, install_flags: bool = True) -> str:
     """Format a ``CheckReport`` in terse ``install.py --check`` style, with install.py's flags if it's netrecon's."""
     lines = [f"{result.status.upper():8} {result.name}: {result.detail}" for result in report.results]
-    if install_flags:
-        lines += _install_flags(report)
-    elif report.team_domain and report.aud:
-        lines.append(f"team={report.team_domain} aud={report.aud}")
-        lines += [f"path={path} aud={aud}" for path, aud in report.path_auds]
-    failed = sum(1 for result in report.results if result.status != OK)
-    if failed:
-        lines.append(f"{failed} of {len(report.results)} checks failed")
-    else:
-        lines.append(f"All {len(report.results)} checks passed")
+    lines += report_notes(report, install_flags=install_flags)
+    lines.append(report_summary(report))
     return "\n".join(lines) + "\n"
 
 

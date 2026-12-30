@@ -384,9 +384,14 @@ def test_pages_menu(page: Page) -> None:
 
 
 def test_cloudflare(page: Page, settings: Settings, monkeypatch: pytest.MonkeyPatch) -> None:
-    """The Cloudflare page, showing the made-up account the netrecon-cf tests use."""
+    """The Cloudflare page, showing the made-up account the netrecon-cf tests use.
+
+    Its Access policy lets in netadmin, so netrecon's own check passes and the Photos app's fails.
+    """
     settings.NETRECON_CF_API_TOKEN = TOKEN
     fake = FakeAPI()
+    policies = next(v for k, v in fake.responses.items() if k.endswith("/app-1/policies"))
+    policies[1]["include"] = [{"email": {"email": "alex@example.com"}}]
     monkeypatch.setattr(api, "urllib_fetch", lambda url, token, *, timeout: fake(url, token))
     response = page.goto("/admin/cloudflare/")
     assert response is not None

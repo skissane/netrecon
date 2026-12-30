@@ -717,3 +717,36 @@ def test_expected_aud_and_tunnel_access() -> None:
     # Published apps need cloudflared's own check of the JWT.
     detail = "not enabled on ingress rule"
     assert result_by_name(report, "Tunnel Access") == check.CheckResult("Tunnel Access", check.FAILED, detail)
+
+
+def test_route_drift() -> None:
+    config = base_config()
+    assert check.route_drift(config, HOST, 8000) == []
+    config["dns_records"][0]["proxied"] = False
+    assert check.route_drift(config, HOST, 8000) == ["record is not proxied"]
+    # Without cloudflared's Access check, the team name isn't checked.
+    config["dns_records"] = []
+    assert check.route_drift(config, f"{HOST}.", 8000) == [f"no DNS record for {HOST}"]
+
+    rule = config["tunnels"][0]["configuration"]["config"]["ingress"][0]
+    rule["originRequest"] = {"access": {"required": True, "audTag": [AUD], "teamName": "other"}}
+    config["dns_records"] = base_config()["dns_records"]
+    detail = "originRequest.access.teamName 'other' does not match example.cloudflareaccess.com"
+    assert check.route_drift(config, HOST, 8000) == [detail]
+    rule["originRequest"]["access"]["teamName"] = "example"
+    assert check.route_drift(config, HOST, 8000) == []
+    detail = "cannot verify originRequest.access.teamName without organization auth_domain"
+    assert check.route_drift({**config, "organization": None}, HOST, 8000) == [detail]
+    # No route: access_drift reports it.
+    assert check.route_drift(config, "missing.example.com", 8000) == []
+
+
+def test_report_notes_and_summary() -> None:
+    report = check.check_config(base_config(), hostname=HOST, emails=[OWNER])
+    assert check.report_notes(report) == [f"install.py --cf-access-team={TEAM} --cf-access-aud={AUD}"]
+    assert check.report_notes(report, install_flags=False) == [f"team={TEAM} aud={AUD}"]
+    assert check.report_summary(report) == "All 5 checks passed"
+    report = check.check_config(base_config(dns_records=[]), hostname=HOST, emails=[OWNER])
+    assert check.report_summary(report) == "1 of 5 checks failed"
+    report = check.check_config(base_config(access_apps=[]), hostname=HOST, emails=[OWNER])
+    assert check.report_notes(report, install_flags=False) == []
