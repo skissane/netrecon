@@ -136,7 +136,8 @@ Each source has three separate layers: **run** (subprocess or socket I/O), **par
 
 - **Online** means `last_seen` falls within `ONLINE_WINDOW` (default 10 minutes).
 - **Merge devices** is an admin action. It moves all Interfaces onto the target Device, records an audit note, and deletes the now-empty Device. **Split** moves an Interface back out to a new Device. These handle MAC randomisation and devices with several network interfaces.
-- **IPv6-only alert**: raised when an Interface has had IPv6 sightings and no IPv4 sightings for `IPV6_ONLY_WINDOW` (default 24 hours), and has been seen at least twice. MAC addresses are the link between IPv4 and IPv6 (taken from the ARP and NDP neighbour tables), because IPv6 privacy addresses rotate.
+- **IPv6-only alert**: raised when an Interface has been seen over IPv6 at the start of `IPV6_ONLY_WINDOW` (default 24 hours) and within `ONLINE_WINDOW`, with no IPv4 sightings in `IPV6_ONLY_WINDOW`.
+  A device back from a longer absence is often seen over IPv6 before IPv4, so it raises nothing. MAC addresses are the link between IPv4 and IPv6 (taken from the ARP and NDP neighbour tables), because IPv6 privacy addresses rotate.
 - The collector's own interface and the host's interfaces are marked as `self` and kept out of alerts.
 
 ## 6. Collector

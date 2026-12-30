@@ -153,11 +153,32 @@ def test_check_ipv6_only_deduplication_and_rearise_after_ipv4_return() -> None:
     t2 = t1 + timedelta(hours=3)
     t3 = t2 + timedelta(hours=25)
     make_sighting(iface, "192.0.2.17", first_seen=t2)
-    make_sighting(iface, "2001:db8:0:1::17", first_seen=t3)
+    make_sighting(iface, "2001:db8:0:1::17", first_seen=t2, duration=t3 - t2)
 
     second = events.check_ipv6_only(now=t3)
     assert len(second) == 1
     assert Event.objects.filter(kind=Event.Kind.IPV6_ONLY, interface=iface).count() == 2
+
+
+@pytest.mark.django_db
+def test_check_ipv6_only_ignores_device_back_from_away() -> None:
+    # Away for two days, then back with IPv6 seen before IPv4.
+    back = T0 + timedelta(hours=72)
+    iface = make_interface("02:00:5e:00:00:19", first_seen=T0, last_seen=back)
+    make_sighting(iface, "fe80::19", first_seen=T0, duration=timedelta(hours=24))
+    make_sighting(iface, "192.0.2.19", first_seen=T0, duration=timedelta(hours=24))
+    make_sighting(iface, "fe80::19", first_seen=back)
+
+    assert events.check_ipv6_only(now=back) == []
+
+
+@pytest.mark.django_db
+def test_check_ipv6_only_ignores_device_gone_since_window_start() -> None:
+    now = T0 + timedelta(hours=30)
+    iface = make_interface("02:00:5e:00:00:1a", first_seen=T0, last_seen=T0 + timedelta(hours=7))
+    make_sighting(iface, "2001:db8:0:1::1a", first_seen=T0, duration=timedelta(hours=7))
+
+    assert events.check_ipv6_only(now=now) == []
 
 
 @pytest.mark.django_db
