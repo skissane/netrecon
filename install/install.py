@@ -28,6 +28,7 @@ import select
 import shlex
 import shutil
 import socket
+import stat
 import struct
 import subprocess
 import sys
@@ -800,7 +801,8 @@ class System:
         return True
 
     def own_tree(self, path: Path) -> None:
-        """Make everything under ``path`` root's, with directories 0755 and files 0644, so only root can change it."""
+        """Make everything under ``path`` root's, with directories and executables 0755 and other files 0644, so only
+        root can change it."""
         for directory, subdirectories, files in os.walk(path):
             links = [name for name in (*subdirectories, *files) if Path(directory, name).is_symlink()]
             if links:
@@ -808,8 +810,11 @@ class System:
             self.chown(Path(directory), 0, 0)
             os.chmod(directory, 0o755)
             for name in files:
-                self.chown(Path(directory, name), 0, 0)
-                os.chmod(Path(directory, name), 0o644)
+                file = Path(directory, name)
+                executable = file.stat().st_mode & stat.S_IXUSR
+                self.chown(file, 0, 0)
+                # Scripts stay runnable as ``sudo /opt/netrecon/current/install/install.py``.
+                os.chmod(file, 0o755 if executable else 0o644)
 
     def run_installer(self, script: Path, args: Sequence[str]) -> int:
         """Run another ``install.py`` in a fresh Python process, sharing the terminal, and return its exit status."""
