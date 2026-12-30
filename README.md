@@ -141,6 +141,41 @@ netrecon has a read-only REST API at `/api/v1/`.
 - `GET /api/v1/devices/<id>` returns one device.
 - `GET /api/v1/published-apps` returns netrecon's public hostnames and the enabled [published apps](#published-apps), in the form `netrecon-cf --apps` reads.
 
+For each resource below, use GET under `/api/v1/` and append `/<id>` for one record.
+Lists, including `/devices`, return `count` for all matches and `items` in ascending ID order.
+Use `limit` (default 100, maximum 1,000) and `offset` (default 0) to page through them.
+
+| Resource | Optional filters |
+| --- | --- |
+| `/jurisdictions` | `code` |
+| `/schools` | `jurisdiction_id` |
+| `/school-terms` | `jurisdiction_id`, `year`, `term` |
+| `/facts` | `device_id`, `interface_id`, `source`, `key`, `seen_since` |
+| `/events` | `device_id`, `interface_id`, `kind`, `acknowledged`, `since`, `before` |
+| `/scan-requests` | `device_id`, `interface_id`, `source`, `status`, `since`, `before` |
+| `/scan-runs` | `source`, `status`, `interface_id`, `since`, `before` |
+| `/activities` | `device_id`, `source`, `attributed_to_id`, `since`, `before` |
+| `/activitywatch-targets` | `device_id`, `owner_id`, `enabled` |
+| `/adb-targets` | `device_id`, `transport`, `enabled` |
+| `/cast-statuses` | `device_id`, `interface_id`, `reachable` |
+| `/ai-usage-targets` | `device_id`, `tool`, `enabled` |
+| `/ai-usage-samples` | `target_id`, `device_id`, `tool`, `since`, `before` |
+| `/ai-usage-limits` | `sample_id`, `target_id`, `key` |
+| `/update-check-states` | None |
+| `/upgrade-runs` | `status`, `since`, `before` |
+
+IDs, names of sources, statuses and other categorical filters match exactly.
+Use timestamps with a time zone, such as `2026-01-01T00:00:00Z`.
+The API returns timestamps in UTC and school hours in the school's local time alongside its time zone.
+`seen_since` includes records last seen at or after that instant.
+`since` is inclusive and `before` is exclusive for creation times, run starts and sample times.
+Activities match if they overlap the window, including ongoing activities that started before its end.
+Equal or reversed bounds return HTTP 422.
+
+Scan runs list interface IDs in ascending order.
+The API omits collector credentials, login details, raw scan output, diagnostics, fact values and private activity content.
+School schedules omit attendance links.
+
 Clients authenticate with a token, which you create in the admin under **API tokens** or on the host:
 
 ```bash
@@ -153,6 +188,7 @@ It's read-only unless you give `--scope read-write`, which no endpoint needs yet
 
 ```bash
 curl -H "Authorization: Bearer $TOKEN" "http://localhost:8000/api/v1/devices?online=true"
+curl -H "Authorization: Bearer $TOKEN" "http://localhost:8000/api/v1/events?device_id=1&since=2026-01-01T00:00:00Z"
 ```
 
 Tokens work only while their user is an active superuser.

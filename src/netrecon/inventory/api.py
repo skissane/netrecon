@@ -11,6 +11,7 @@ from ninja import Field, Query, Router, Schema
 from pydantic import AwareDatetime
 
 from netrecon.api.pagination import Page, PageParams
+from netrecon.inventory import api_records
 from netrecon.inventory.addresses import address_sort_key
 from netrecon.inventory.models import (
     AddressSighting,
@@ -172,3 +173,6 @@ def get_device(request: HttpRequest, device_id: int) -> DeviceOut:
     now = timezone.now()
     device = get_object_or_404(_devices(now), pk=device_id)
     return _device_out(device, now, heartbeat_fresh=heartbeat_is_fresh(now))
+
+
+router.add_router("/", api_records.router)

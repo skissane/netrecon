@@ -16,7 +16,8 @@ from collections.abc import Mapping
 
 from ninja import Schema
 
-from netrecon.core.api import PublishedAppOut, TokenPathOut
+from netrecon.core import api as core_api
+from netrecon.inventory import api_records
 from netrecon.inventory.api import AddressOut, DeviceOut, InterfaceOut, OwnerOut
 
 
@@ -34,7 +35,6 @@ class Excluded:
     reason: str
 
 
-_NOT_YET = "Not exposed yet; the API is starting with a narrow slice (issue #186)."
 _DJANGO_INTERNAL = "Django's own bookkeeping, not the app's data."
 _COLLECTOR_STATE = "The collector's own bookkeeping, not data about the network."
 
@@ -46,9 +46,9 @@ MODELS: Mapping[str, Exposed | Excluded] = {
     "contenttypes.ContentType": Excluded(_DJANGO_INTERNAL),
     "sessions.Session": Excluded("Session data is a credential."),
     "core.APIToken": Excluded("Tokens are managed with the api_token command and the admin only."),
-    "core.Jurisdiction": Excluded(_NOT_YET),
+    "core.Jurisdiction": Exposed(core_api.JurisdictionOut),
     "core.PublishedApp": Exposed(
-        PublishedAppOut,
+        core_api.PublishedAppOut,
         excluded_fields={
             "id": "Nothing refers to it.",
             "allowed_emails": "Exposed as a list, emails.",
@@ -57,29 +57,70 @@ MODELS: Mapping[str, Exposed | Excluded] = {
         extra_fields=frozenset({"emails", "service_tokens", "service_token_paths"}),
     ),
     "core.PublishedAppPath": Exposed(
-        TokenPathOut,
+        core_api.TokenPathOut,
         excluded_fields={"id": "Nothing refers to it.", "app": "Nested in its published app."},
         extra_fields=frozenset({"tokens"}),
     ),
     "core.PublishedAppToken": Excluded("Exposed as its app's service_tokens and service_token_paths."),
-    "core.School": Excluded(_NOT_YET),
-    "core.SchoolTerm": Excluded(_NOT_YET),
-    "inventory.Activity": Excluded(_NOT_YET),
-    "inventory.ActivityWatchTarget": Excluded(_NOT_YET),
+    "core.School": Exposed(core_api.SchoolOut),
+    "core.SchoolTerm": Exposed(core_api.SchoolTermOut),
+    "inventory.Activity": Exposed(
+        api_records.ActivityOut,
+        excluded_fields={
+            "subject": "Private viewing or application history.",
+            "data": "May include window titles and URLs.",
+            "source_key": "Private source identifier.",
+            "attribution_note": "Private evidence about people.",
+        },
+    ),
+    "inventory.ActivityWatchTarget": Exposed(
+        api_records.ActivityWatchTargetOut,
+        excluded_fields={
+            "api_key": "Collector credential.",
+            "os_user": "Local account identity.",
+            "ssh_user": "SSH login name.",
+            "last_error": "Diagnostics can contain credentials.",
+        },
+    ),
     "inventory.AdbRequest": Excluded(_COLLECTOR_STATE),
-    "inventory.AdbTarget": Excluded(_NOT_YET),
+    "inventory.AdbTarget": Exposed(
+        api_records.AdbTargetOut,
+        excluded_fields={"serial": "Unique hardware identifier.", "last_error": "Diagnostics can contain credentials."},
+    ),
     "inventory.AddressSighting": Exposed(
         AddressOut, excluded_fields={"id": "Nothing refers to it.", "interface": "Nested in its interface."}
     ),
-    "inventory.AiUsageLimit": Excluded(_NOT_YET),
+    "inventory.AiUsageLimit": Exposed(api_records.AiUsageLimitOut),
     "inventory.AiUsageLimitPreference": Excluded("Only how the AI usage page looks."),
-    "inventory.AiUsageSample": Excluded(_NOT_YET),
-    "inventory.AiUsageTarget": Excluded(_NOT_YET),
-    "inventory.CastStatus": Excluded(_NOT_YET),
+    "inventory.AiUsageSample": Exposed(
+        api_records.AiUsageSampleOut,
+        excluded_fields={
+            "email": "Account identity.",
+            "org_id": "Organisation identity.",
+            "org_name": "Organisation identity.",
+            "plan": "Private subscription details.",
+            "login_expires_at": "Login metadata.",
+        },
+    ),
+    "inventory.AiUsageTarget": Exposed(
+        api_records.AiUsageTargetOut,
+        excluded_fields={"os_user": "SSH login name.", "last_error": "Diagnostics can contain credentials."},
+    ),
+    "inventory.CastStatus": Exposed(
+        api_records.CastStatusOut,
+        excluded_fields={
+            "content_id": "May contain signed URLs.",
+            "title": "Private media history.",
+            "subtitle": "Private media history.",
+            "last_error": "Diagnostics can contain credentials.",
+        },
+    ),
     "inventory.CollectorHeartbeat": Excluded(_COLLECTOR_STATE),
     "inventory.Device": Exposed(DeviceOut, extra_fields=frozenset({"online", "is_host", "addresses", "interfaces"})),
-    "inventory.Event": Excluded(_NOT_YET),
-    "inventory.Fact": Excluded(_NOT_YET),
+    "inventory.Event": Exposed(api_records.EventOut, excluded_fields={"detail": "May include collector exceptions."}),
+    "inventory.Fact": Exposed(
+        api_records.FactOut, excluded_fields={"value": "Unstructured device replies may contain secrets."}
+    ),
     "inventory.FingerbankCache": Excluded(_COLLECTOR_STATE),
     "inventory.FingerbankState": Excluded(_COLLECTOR_STATE),
     "inventory.Interface": Exposed(
@@ -93,14 +134,29 @@ MODELS: Mapping[str, Exposed | Excluded] = {
         excluded_fields={
             "notes": "About a person rather than their devices.",
             "school": "About a person rather than their devices.",
-            "usual_people": _NOT_YET,
+            "usual_people": "Private household relationships.",
         },
     ),
-    "inventory.ScanRequest": Excluded(_NOT_YET),
-    "inventory.ScanRun": Excluded(_NOT_YET),
+    "inventory.ScanRequest": Exposed(
+        api_records.ScanRequestOut,
+        excluded_fields={
+            "requested_by": "Admin identity.",
+            "result_summary": "Can include raw errors.",
+            "target": "Private scan input.",
+        },
+    ),
+    "inventory.ScanRun": Exposed(
+        api_records.ScanRunOut,
+        excluded_fields={
+            "raw_output": "Raw scanner replies can contain secrets.",
+            "error": "Scanner diagnostics may include credentials.",
+        },
+    ),
     "inventory.SourceSchedule": Excluded(_COLLECTOR_STATE),
-    "inventory.UpdateCheckState": Excluded(_NOT_YET),
-    "inventory.UpgradeRun": Excluded(_NOT_YET),
+    "inventory.UpdateCheckState": Exposed(
+        api_records.UpdateCheckStateOut, excluded_fields={"last_error": "Diagnostics can contain credentials."}
+    ),
+    "inventory.UpgradeRun": Exposed(api_records.UpgradeRunOut),
 }
 
 # Fields that must never be in a schema, whatever their model's entry says.
@@ -108,6 +164,15 @@ SENSITIVE_FIELDS: Mapping[str, frozenset[str]] = {
     "auth.User": frozenset({"password"}),
     "sessions.Session": frozenset({"session_key", "session_data"}),
     "core.APIToken": frozenset({"jti"}),
-    "inventory.ActivityWatchTarget": frozenset({"api_key"}),
+    "inventory.ActivityWatchTarget": frozenset({"api_key", "last_error"}),
+    "inventory.Activity": frozenset({"data", "attribution_note"}),
+    "inventory.CastStatus": frozenset({"content_id", "last_error"}),
+    "inventory.ScanRun": frozenset({"raw_output", "error"}),
+    "inventory.ScanRequest": frozenset({"result_summary"}),
+    "inventory.Event": frozenset({"detail"}),
+    "inventory.Fact": frozenset({"value"}),
+    "inventory.AdbTarget": frozenset({"last_error"}),
+    "inventory.AiUsageTarget": frozenset({"last_error"}),
+    "inventory.UpdateCheckState": frozenset({"last_error"}),
     "inventory.AdbRequest": frozenset({"code"}),
 }
