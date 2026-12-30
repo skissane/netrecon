@@ -10,7 +10,7 @@ from collections.abc import Iterable
 from datetime import datetime, timedelta
 
 from django.conf import settings
-from django.db.models import Max, Min, Q
+from django.db.models import Count, Max, Q
 from django.utils import timezone
 
 from netrecon.inventory.addresses import IPAddress, Scope, address_scope, address_sort_key
@@ -81,30 +81,28 @@ def _format_window(window: timedelta) -> str:
     return str(window)
 
 
-def _ipv6_only_interfaces(cutoff: datetime, window: timedelta) -> dict[int, datetime | None]:
-    """When each non-self interface seen only over IPv6 since ``cutoff``, for
-    at least ``window``, was last seen over IPv4, if ever. Keyed by ID."""
+def _ipv6_only_interfaces(cutoff: datetime, recent: datetime) -> dict[int, datetime | None]:
+    """When each non-self interface seen over IPv6 at ``cutoff`` and since
+    ``recent``, and not over IPv4 since ``cutoff``, was last seen over IPv4, if
+    ever. Keyed by ID.
+
+    Requiring a sighting at ``cutoff`` skips a device back from more than a
+    window away, whose IPv6 is often seen before its IPv4."""
     v6 = Q(family=AddressSighting.Family.IPV6)
     v4 = Q(family=AddressSighting.Family.IPV4)
     aggregates = (
         AddressSighting.objects.filter(interface__is_self=False)
         .values("interface_id")
         .annotate(
-            v6_first=Min("first_seen", filter=v6),
+            v6_at_cutoff=Count("pk", filter=v6 & Q(first_seen__lte=cutoff, last_seen__gte=cutoff)),
             v6_last=Max("last_seen", filter=v6),
             v4_last=Max("last_seen", filter=v4),
         )
-        .filter(v6_last__gte=cutoff)
+        .filter(v6_at_cutoff__gt=0, v6_last__gte=recent)
     )
     qualifying: dict[int, datetime | None] = {}
     for row in aggregates:
-        v6_first: datetime | None = row["v6_first"]
-        v6_last: datetime | None = row["v6_last"]
         v4_last: datetime | None = row["v4_last"]
-        if v6_first is None or v6_last is None:
-            continue
-        if v6_last - v6_first < window:
-            continue
         if v4_last is not None and v4_last >= cutoff:
             continue
         qualifying[int(row["interface_id"])] = v4_last
@@ -120,13 +118,13 @@ def _ipv6_only_reported(interface: Interface, v4_last: datetime | None) -> bool:
 
 
 def check_ipv6_only(*, now: datetime | None = None, window: timedelta | None = None) -> list[Event]:
-    """Raise an ipv6_only Event for each non-self interface seen over IPv6 for
-    at least ``window`` (and at least twice) without any IPv4 sighting in that
-    window."""
+    """Raise an ipv6_only Event for each non-self interface seen over IPv6 at
+    the start of ``window`` and within the online window, without any IPv4
+    sighting in ``window``."""
     current = now or timezone.now()
     effective_window = settings.NETRECON_IPV6_ONLY_WINDOW if window is None else window
     cutoff = current - effective_window
-    qualifying = _ipv6_only_interfaces(cutoff, effective_window)
+    qualifying = _ipv6_only_interfaces(cutoff, current - settings.NETRECON_ONLINE_WINDOW)
     if not qualifying:
         return []
 
