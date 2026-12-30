@@ -77,7 +77,12 @@ def test_a_checkout_installs_its_commits_release(tmp_path: Path, monkeypatch: py
     assert {release / path.relative_to(copied) for path, *_ in system.chowned} == set(entries)
     assert {(uid, gid) for _, uid, gid in system.chowned} == {(0, 0)}
     assert {mode(path) for path in entries if path.is_dir()} == {0o755}
-    assert {mode(path) for path in entries if path.is_file()} == {0o644}
+    # Executable as they are in the repository, so the README's `sudo /opt/netrecon/current/install/install.py` works.
+    assert {path.name for path in entries if path.is_file() and mode(path) == 0o755} == {
+        path.name for path in (install.REPO_DIR / "install").glob("*.py") if os.access(path, os.X_OK)
+    }
+    assert "install.py" in {path.name for path in entries if mode(path) == 0o755}
+    assert {mode(path) for path in entries if path.is_file()} == {0o644, 0o755}
     # The release does the rest.
     assert not where.env_file.exists()
     assert not where.current.exists()
@@ -215,7 +220,9 @@ def test_system_link_and_own_tree(tmp_path: Path) -> None:
     tree = tmp_path / "tree"
     (tree / "install").mkdir(parents=True)
     (tree / "install" / "install.py").write_text("")
-    (tree / "install" / "install.py").chmod(0o600)
+    (tree / "install" / "install.py").chmod(0o700)
+    (tree / "install" / "pins.toml").write_text("")
+    (tree / "install" / "pins.toml").chmod(0o600)
     (tree / "install").chmod(0o700)
     with mock.patch.object(system, "chown") as chown:
         system.own_tree(tree)
@@ -223,13 +230,14 @@ def test_system_link_and_own_tree(tmp_path: Path) -> None:
         (tree, 0, 0),
         (tree / "install", 0, 0),
         (tree / "install" / "install.py", 0, 0),
+        (tree / "install" / "pins.toml", 0, 0),
     }
-    assert (mode(tree / "install"), mode(tree / "install" / "install.py")) == (0o755, 0o644)
+    assert [mode(tree / "install" / name) for name in (".", "install.py", "pins.toml")] == [0o755, 0o755, 0o644]
 
     (tree / "install" / "link").symlink_to("/etc/passwd")
     with mock.patch.object(system, "chown"), pytest.raises(install.InstallError, match="unexpected symbolic link"):
         system.own_tree(tree)
-    assert sorted(path.name for path in system.list_dir(tree / "install")) == ["install.py", "link"]
+    assert sorted(path.name for path in system.list_dir(tree / "install")) == ["install.py", "link", "pins.toml"]
     assert system.list_dir(tmp_path / "missing") == []
 
 
