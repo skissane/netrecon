@@ -217,7 +217,14 @@ def _upgrade_phases(started: datetime) -> list[dict[str, object]]:
     """The phases of an upgrade that started at ``started`` and took 3m 41s."""
     phases = []
     offset = 0.0
-    for name, seconds in (("git", 2.1), ("image", 18.4), ("setup", 1.2), ("restart", 47.9), ("prune", 0.6)):
+    for name, seconds in (
+        ("target", 0.8),
+        ("release", 21.3),
+        ("image", 0.4),
+        ("setup", 1.2),
+        ("restart", 47.9),
+        ("prune", 0.6),
+    ):
         start = started + timedelta(seconds=offset)
         phases.append({"name": name, "started_at": start.isoformat(), "seconds": seconds})
         offset += seconds
@@ -231,8 +238,6 @@ def _create_upgrade_state(upgrade_dir: Path, commit: str, now: datetime) -> None
     finished = now - timedelta(days=2)
     preflight = {
         "ok": True,
-        "branch": "master",
-        "dirty": False,
         "head": commit,
         "reason": None,
         "checked_at": finished.isoformat(),

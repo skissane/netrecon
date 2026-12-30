@@ -44,21 +44,25 @@ From a checkout of this repository, run:
 sudo ./install/install.py
 ```
 
-It detects the LAN interface, its subnets and gateway, asks for the collector's address (or takes `--ip-range`), and checks that nothing answers ARP on it.
+This pulls the image built from the checkout's commit, copies the commit's `install/` scripts and `compose/compose.yaml` out of it into the root-owned `/opt/netrecon/releases/<commit>/`, and runs that copy of `install.py`, which points `/opt/netrecon/current` at its release.
+The checkout isn't used after that, so you can delete it: upgrades, the upgrade service and the other host scripts run from `/opt/netrecon/current`.
+Edits to a checkout on the host never change what's installed.
+
+The release's install.py detects the LAN interface, its subnets and gateway, asks for the collector's address (or takes `--ip-range`), and checks that nothing answers ARP on it.
 Give a single address, which install.py stores as a /32, or a CIDR block, in which Docker gives the collector the first free address.
-Then it writes the settings to `/etc/opt/netrecon/netrecon.env`, copies `compose/compose.yaml` to `/opt/netrecon/`, creates the database directory `/var/opt/netrecon/db`, installs `/usr/local/sbin/netrecon-upgrade`, pulls the image built from the checkout's commit, and starts the `netrecon` systemd service.
+Then it writes the settings to `/etc/opt/netrecon/netrecon.env`, copies `compose/compose.yaml` to `/opt/netrecon/`, creates the database directory `/var/opt/netrecon/db`, installs `/usr/local/sbin/netrecon-upgrade`, and starts the `netrecon` systemd service.
 On the first install it prints the `netadmin` user's initial password, once: change it after you first log in.
 `sudo ./install/install.py --dry-run` prints the settings it would write and changes nothing, and `--help` lists the other options.
 
-To check that it's working, run `sudo ./install/install.py --check`.
+To check that it's working, run `sudo /opt/netrecon/current/install/install.py --check`.
 It checks the service and containers, the collector's addresses and log, that the web port is reachable only from the host, and the app's own checks: the database, and that every discovery source has run and found devices.
 Right after a start it waits, up to five minutes by default (`--wait`), for the sources' first runs.
 The collector starts each source within 30 seconds of starting itself.
 The app's checks are also on the web UI's **Health** page.
 
 The image comes from GitHub's container registry, tagged with the commit (`sha-<commit>`), so CI must have built it first.
-To build it on the host instead, from the checkout, add `--build`, which needs the buildx plugin (on Ubuntu, the `docker-buildx` package).
-install.py keeps the three newest netrecon images and removes older ones.
+To build it on the host instead, from a checkout, add `--build`, which needs the buildx plugin (on Ubuntu, the `docker-buildx` package).
+install.py keeps the three newest netrecon images and their releases, and removes older ones.
 
 ## Upgrading
 
@@ -66,26 +70,26 @@ install.py keeps the three newest netrecon images and removes older ones.
 sudo netrecon-upgrade
 ```
 
-This pulls `master` (`git pull --ff-only`) as the checkout's owner, refusing if the working tree is dirty or on another branch, and then runs the new checkout's `install/install.py`.
-It passes any other options, such as `--build`, `--image` or `--reconfigure`, to `install.py`.
-`--dry-run` skips the pull too.
+This asks GitHub for master's head, checks that CI has published its image, and runs the current release's `install.py` with that image, which installs the new commit's release and runs it.
+`--target SHA` installs that commit instead, such as an earlier one.
+It passes any other options, such as `--reconfigure` or `--dry-run`, to `install.py`.
 The settings in `/etc/opt/netrecon/netrecon.env` are kept, except that the image becomes the new commit's, and any setting a newer version needs is added.
 To detect the network again and generate the collector's addresses afresh, add `--reconfigure`.
 If nothing has changed, the service is left running as it is.
 
 You can also trigger an upgrade without extra arguments by touching `/var/opt/netrecon/upgrade/request` (don't delete the file).
 `netrecon-upgrade.path` watches that file and starts `netrecon-upgrade.service`, which runs `netrecon-upgrade` followed by `install.py --check`, writes its status and preflight result to `/var/opt/netrecon/upgrade/status.json`, and streams its output to `/var/opt/netrecon/upgrade/upgrade.log`, each line stamped with the UTC time.
-`status.json` also lists the upgrade's phases (`git`, `image`, `setup`, `restart`, `prune` and `check`) with how long each took.
+`status.json` also lists the upgrade's phases (`target`, `release`, `image`, `setup`, `restart`, `prune` and `check`) with how long each took.
 The **Upgrade** page shows them, and so do the CI `deploy` job's log and summary.
 Requests while an upgrade is already running are ignored.
-When the request names a commit, as the web UI's do, `netrecon-upgrade --target SHA` fetches and fast-forwards to that commit instead of master's head, and refuses one that isn't on master.
+When the request names a commit, as the web UI's do, the service runs `netrecon-upgrade --target SHA` with it.
 So a commit merged after the request, whose image may not be published yet, isn't installed.
 
 ## Deploying from CI
 
 CI's `deploy` job can upgrade netrecon to each master commit once `publish` has pushed its image.
 It reaches netrecon through Cloudflare Access with a service token, at a path with its own Access application, so the token can't reach the rest of the UI.
-netrecon checks GitHub and GHCR again when asked, and requests the upgrade only if the commit is master's head, its image is published and the checkout passes preflight.
+netrecon checks GitHub and GHCR again when asked, and requests the upgrade only if the commit is master's head, its image is published and the host passes preflight.
 The job then polls the upgrade, and fails if it fails.
 A commit that master has moved on from isn't a failure, as the later commit's job deploys it.
 
@@ -114,17 +118,18 @@ To go back to the previous version:
 
 1. Stop the service: `sudo systemctl stop netrecon`.
 2. Delete `netrecon.sqlite3-wal` and `netrecon.sqlite3-shm` if they exist, and copy the newest backup over `netrecon.sqlite3` with `cp`, which keeps the original file's owner and mode.
-3. Start the previous version, either with `sudo ./install/install.py --image ghcr.io/skissane/netrecon:sha-<previous commit>`, or by checking out the previous commit and running `sudo ./install/install.py`.
+3. Start the previous version with `sudo netrecon-upgrade --target <previous commit>`, which installs that commit's release as well as its image.
+   An image from before releases has no installer in it, so install one of those from a checkout of its commit.
 
-Setting `NETRECON_IMAGE` in `/etc/opt/netrecon/netrecon.env` back to the previous tag and running `sudo systemctl start netrecon` works too, but the next run of install.py sets it to the checkout's image again.
+Setting `NETRECON_IMAGE` in `/etc/opt/netrecon/netrecon.env` back to the previous tag and running `sudo systemctl start netrecon` works too, but keeps the current release's scripts, and the next run of install.py sets the image back to the release's.
 
 ## Uninstalling
 
 ```bash
-sudo ./install/install.py --uninstall
+sudo /opt/netrecon/current/install/install.py --uninstall
 ```
 
-This stops and removes the `netrecon` service, `netrecon-upgrade.path`, `netrecon-upgrade.service`, `/opt/netrecon` and `/usr/local/sbin/netrecon-upgrade`, but keeps the settings, the database and the images.
+This stops and removes the `netrecon` service, `netrecon-upgrade.path`, `netrecon-upgrade.service`, `/opt/netrecon` with its releases, and `/usr/local/sbin/netrecon-upgrade`, but keeps the settings, the database and the images.
 `--uninstall --purge` deletes the settings and the database (`/etc/opt/netrecon` and `/var/opt/netrecon`) too, after asking.
 
 ## REST API
@@ -161,10 +166,10 @@ API clients can't get through Cloudflare Access yet, so use `localhost` or an SS
 netrecon can pull a Linux desktop's focused windows and AFK status from ActivityWatch over SSH, as a forward-only user that can reach nothing but ActivityWatch's port on the desktop's loopback address.
 This targets Ubuntu GNOME on Wayland (GNOME Shell 45 to 51, amd64).
 
-From netrecon's own host, in the checkout, one command does the setup over SSH:
+From netrecon's own host, one command does the setup over SSH:
 
 ```
-python3 install/aw_deploy.py ADMIN@DESKTOP --user USER
+python3 /opt/netrecon/current/install/aw_deploy.py ADMIN@DESKTOP --user USER
 ```
 
 `ADMIN` is a user on the desktop with sudo, and `USER` is the one whose activity to record.
@@ -198,13 +203,13 @@ For Codex, the script queries the signed-in `codex app-server` for account detai
 Run the setup command again on existing machines to install the updated script before adding a Codex target.
 
 1. Let the SSH source see the machine's host key, as for ActivityWatch.
-2. As the user signed in to the tools, from a checkout of this repository on that machine, run `python3 install/ai_usage_setup.py` on netrecon's own host (which needs the `docker` group), or the full command the **Settings** page shows under **SSH client key** on other machines.
+2. As the user signed in to the tools, run `python3 /opt/netrecon/current/install/ai_usage_setup.py` on netrecon's own host (which needs the `docker` group), or, from a checkout of this repository on another machine, the full command the **Settings** page shows under **SSH client key**.
 3. Add an **AI usage target** in the admin for each tool, with the device and OS user.
 
 **Hide** on a limit leaves it out of the **AI usage** page for every target of that tool.
 **Show hidden** brings hidden limits back, each with **Unhide**.
 
-`python3 install/ai_usage_setup.py --check` checks that machine's side, running each tool once, and the **Health** page shows each target's last poll and when its login expires.
+`ai_usage_setup.py --check` checks that machine's side, running each tool once, and the **Health** page shows each target's last poll and when its login expires.
 
 ## Android devices (adb)
 

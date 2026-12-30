@@ -55,6 +55,11 @@ RUN groupadd --system --gid 10001 netrecon \
 
 COPY --from=builder /app /app
 
+# The host scripts and Compose file of this commit, which install.py copies out
+# to /opt/netrecon/releases/<commit> and runs from there.
+COPY install /app/host/install
+COPY compose/compose.yaml /app/host/compose/compose.yaml
+
 # Setgid, so files the collector (root in the netrecon group) creates belong to
 # the group too. A bind mount at /data hides this; install.py sets the host
 # directory up the same way.

@@ -1,9 +1,9 @@
 #!/usr/bin/env python3
 """Set a desktop up for netrecon's ActivityWatch source from netrecon's own host, over SSH.
 
-Run it on netrecon's host, from a checkout, as a user who is in the ``docker``
+Run it on netrecon's host, from its release, as a user who is in the ``docker``
 group and whose SSH key logs in to the desktop as a user with sudo:
-``python3 install/aw_deploy.py ADMIN@DESKTOP --user USER``. It:
+``python3 /opt/netrecon/current/install/aw_deploy.py ADMIN@DESKTOP --user USER``. It:
 
 - reads netrecon's public key and the collector's addresses from the running
   web container;

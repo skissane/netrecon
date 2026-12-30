@@ -1,14 +1,15 @@
 """Tests for install/upgrade.py, which uses only the standard library, so these don't use Django either."""
 
 import contextlib
+import email.message
 import io
 import json
 import os
-import pwd
 import re
 import subprocess
 import sys
-from collections.abc import Callable, Iterator, Sequence
+import urllib.error
+from collections.abc import Callable, Iterator, Mapping, Sequence
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import override
@@ -18,48 +19,56 @@ import pytest
 
 from install import upgrade
 
-OWNER = upgrade.Owner(uid=1000, gid=1000, name="alice", home="/home/alice", extra_groups=(1000, 27))
 OLD_COMMIT = "0123456789abcdef0123456789abcdef01234567"
 NEW_COMMIT = "fedcba9876543210fedcba9876543210fedcba98"
+MASTER_URL = "https://api.github.com/repos/skissane/netrecon/commits/master"
+TOKEN_URL = "https://ghcr.io/token?service=ghcr.io&scope=repository%3Askissane%2Fnetrecon%3Apull"
+
+
+def manifest_url(commit: str) -> str:
+    return f"https://ghcr.io/v2/skissane/netrecon/manifests/sha-{commit}"
+
+
+def install_release(opt: Path, commit: str) -> Path:
+    """Make ``opt/releases/<commit>`` and point ``opt/current`` at it; returns the link."""
+    release = opt / "releases" / commit
+    (release / "install").mkdir(parents=True, exist_ok=True)
+    current = opt / "current"
+    current.unlink(missing_ok=True)
+    current.symlink_to(release)
+    return current
 
 
 class FakeSystem(upgrade.System):
-    """A host with canned git state and a fake installer runner."""
+    """A host with canned HTTP answers and a fake installer runner."""
 
     def __init__(
         self,
         *,
         root: bool = True,
-        owner: upgrade.Owner = OWNER,
-        owner_error: str | None = None,
-        branch: str = "master",
-        status: str = "",
-        before: str = OLD_COMMIT,
-        after: str = OLD_COMMIT,
-        pull_output: str = "Already up to date.\n",
-        pull_error: str | None = None,
-        git_error: str | None = None,
+        responses: Mapping[str, tuple[int, bytes]] | None = None,
         installer_rc: int = 0,
         locked: bool = False,
         logged_handler: Callable[[list[str], Path, bool], int] | None = None,
         phase_markers: Sequence[str] = (),
     ) -> None:
         self.root = root
-        self.owner = owner
-        self.owner_error = owner_error
-        self.branch = branch
-        self.status = status
-        self.heads = [before, after]
-        self.pull_output = pull_output
-        self.pull_error = pull_error
-        self.git_error = git_error
+        self.responses = (
+            {
+                MASTER_URL: (200, f"{NEW_COMMIT}\n".encode()),
+                TOKEN_URL: (200, b'{"token": "anonymous"}'),
+                manifest_url(NEW_COMMIT): (200, b""),
+            }
+            if responses is None
+            else dict(responses)
+        )
         self.installer_rc = installer_rc
         self.locked = locked
         self.logged_handler = logged_handler
         # The phases the first logged command marks.
         self.phase_markers = list(phase_markers)
         self._now = datetime(2026, 12, 11, 6, 0, 0, tzinfo=UTC)
-        self.git_calls: list[tuple[list[str], upgrade.Owner]] = []
+        self.requests: list[tuple[str, str, dict[str, str]]] = []
         self.installer_calls: list[tuple[Path, list[str]]] = []
         self.logged_calls: list[tuple[list[str], Path, bool]] = []
         self.written_statuses: list[dict[str, object]] = []
@@ -75,38 +84,11 @@ class FakeSystem(upgrade.System):
         return current
 
     @override
-    def checkout_owner(self, repo_dir: Path) -> upgrade.Owner:
-        if self.owner_error is not None:
-            raise upgrade.UpgradeError(self.owner_error)
-        return self.owner
-
-    @override
-    def run_git(
-        self,
-        repo_dir: Path,
-        git_args: Sequence[str],
-        owner: upgrade.Owner,
-        *,
-        timeout: float = 300,
-    ) -> str:
-        args = list(git_args)
-        self.git_calls.append((args, owner))
-        if self.git_error is not None:
-            raise upgrade.UpgradeError(self.git_error)
-        match args:
-            case ["branch", "--show-current"]:
-                return self.branch + "\n" if self.branch else ""
-            case ["status", "--porcelain"]:
-                return self.status
-            case ["rev-parse", "HEAD"]:
-                head = self.heads.pop(0) if len(self.heads) > 1 else self.heads[0]
-                return head + "\n"
-            case ["pull", "--ff-only"]:
-                if self.pull_error is not None:
-                    raise upgrade.UpgradeError(self.pull_error)
-                return self.pull_output
-            case _:
-                raise AssertionError(args)
+    def http(self, method: str, url: str, headers: Mapping[str, str]) -> tuple[int, bytes]:
+        self.requests.append((method, url, dict(headers)))
+        if url not in self.responses:
+            raise upgrade.UpgradeError(f"{url}: no answer")
+        return self.responses[url]
 
     @override
     def run_installer(self, script: Path, args: Sequence[str]) -> int:
@@ -144,195 +126,158 @@ class FakeSystem(upgrade.System):
         return 0
 
 
-def run_main(system: upgrade.System, repo_dir: Path, *args: str) -> tuple[int, str, str]:
+def run_main(system: upgrade.System, tmp_path: Path, *args: str) -> tuple[int, str, str]:
+    """Run netrecon-upgrade from the release ``tmp_path/opt/current`` links to (if any)."""
     stdout, stderr = io.StringIO(), io.StringIO()
+    current = tmp_path / "opt" / "current"
     with contextlib.redirect_stdout(stdout), contextlib.redirect_stderr(stderr):
-        status = upgrade.main(list(args), system, repo_dir)
+        status = upgrade.main(list(args), system, release_dir=current, current=current)
     return status, stdout.getvalue(), stderr.getvalue()
 
 
-# --- Unit tests with FakeSystem -----------------------------------------------------------------------------------
+def image_arg(commit: str) -> str:
+    return f"--image=ghcr.io/skissane/netrecon:sha-{commit}"
 
 
-def test_already_up_to_date_prints_nothing_extra(tmp_path: Path) -> None:
+# --- Upgrading -----------------------------------------------------------------------------------------------------
+
+
+def test_installs_masters_head_and_forwards_args(tmp_path: Path) -> None:
+    install_release(tmp_path / "opt", OLD_COMMIT)
     system = FakeSystem()
-    status, stdout, stderr = run_main(system, tmp_path)
+    status, stdout, stderr = run_main(system, tmp_path, "--reconfigure", "--ip-range", "192.0.2.200/29")
     assert (status, stdout, stderr) == (0, "", "")
-    assert [args for args, _ in system.git_calls] == [
-        ["branch", "--show-current"],
-        ["status", "--porcelain"],
-        ["rev-parse", "HEAD"],
-        ["pull", "--ff-only"],
-        ["rev-parse", "HEAD"],
+    assert [(method, url) for method, url, _ in system.requests] == [
+        ("GET", MASTER_URL),
+        ("GET", TOKEN_URL),
+        ("HEAD", manifest_url(NEW_COMMIT)),
     ]
-    assert all(owner == OWNER for _, owner in system.git_calls)
-    assert system.installer_calls == [(tmp_path / "install" / "install.py", [])]
-
-
-def test_pulls_new_commits_and_forwards_args(tmp_path: Path) -> None:
-    pull_output = "Updating 0123456..fedcba9\nFast-forward\n install/install.py | 2 +-\n"
-    system = FakeSystem(after=NEW_COMMIT, pull_output=pull_output, installer_rc=2)
-    status, stdout, stderr = run_main(system, tmp_path, "--build")
-    assert status == 2
-    assert stderr == ""
-    assert stdout == pull_output
-    assert system.installer_calls == [(tmp_path / "install" / "install.py", ["--build"])]
-
-    system = FakeSystem()
-    status, stdout, stderr = run_main(
-        system, tmp_path, "--image", "ghcr.io/skissane/netrecon:sha-1234", "--reconfigure"
-    )
-    assert (status, stdout, stderr) == (0, "", "")
+    assert system.requests[0][2]["Accept"] == "application/vnd.github.sha"
+    assert system.requests[2][2]["Authorization"] == "Bearer anonymous"
+    # The current release's install.py, which installs the new commit's release.
     assert system.installer_calls == [
-        (tmp_path / "install" / "install.py", ["--image", "ghcr.io/skissane/netrecon:sha-1234", "--reconfigure"])
+        (
+            tmp_path / "opt" / "current" / "install" / "install.py",
+            [image_arg(NEW_COMMIT), "--reconfigure", "--ip-range", "192.0.2.200/29"],
+        )
     ]
 
 
-def test_dry_run_skips_pull_and_works_without_root(tmp_path: Path) -> None:
+def test_installer_status_is_the_exit_status(tmp_path: Path) -> None:
+    status, _, _ = run_main(FakeSystem(installer_rc=3), tmp_path)
+    assert status == 3
+
+
+def test_target_skips_github(tmp_path: Path) -> None:
+    system = FakeSystem(responses={})
+    status, _, stderr = run_main(system, tmp_path, "--target", OLD_COMMIT)
+    assert (status, stderr) == (0, "")
+    assert system.requests == []
+    assert system.installer_calls[0][1] == [image_arg(OLD_COMMIT)]
+
+
+def test_dry_run_works_without_root(tmp_path: Path) -> None:
     system = FakeSystem(root=False)
-    status, stdout, stderr = run_main(system, tmp_path, "--dry-run", "--build")
-    assert (status, stdout, stderr) == (0, "", "")
-    assert [args for args, _ in system.git_calls] == [
-        ["branch", "--show-current"],
-        ["status", "--porcelain"],
-        ["rev-parse", "HEAD"],
-    ]
-    assert system.installer_calls == [(tmp_path / "install" / "install.py", ["--dry-run", "--build"])]
+    status, _, stderr = run_main(system, tmp_path, "--dry-run")
+    assert (status, stderr) == (0, "")
+    assert system.installer_calls[0][1] == [image_arg(NEW_COMMIT), "--dry-run"]
 
 
 @pytest.mark.parametrize(
-    ("system", "message"),
+    ("system", "args", "message"),
     [
-        (FakeSystem(root=False), "must be run as root"),
-        (FakeSystem(owner_error="owned by root"), "owned by root"),
-        (FakeSystem(branch="feature"), "on branch 'feature'; must be on master"),
-        (FakeSystem(branch=""), "detached HEAD; must be on master"),
-        (FakeSystem(status=" M install/install.py\n"), "uncommitted changes"),
-        (FakeSystem(status="?? untracked.txt\n"), "uncommitted changes"),
-        (FakeSystem(pull_error="Not possible to fast-forward"), "Not possible to fast-forward"),
+        (FakeSystem(root=False), [], "must be run as root (use sudo)"),
+        (FakeSystem(), ["--build"], "--build: use --target"),
+        (FakeSystem(), ["--image=ghcr.io/skissane/netrecon:sha-1", "--build"], "--build, --image: use --target"),
+        (FakeSystem(), ["--target=abc1234"], "--target: abc1234: not a full commit SHA"),
+        (FakeSystem(), ["--target", "F" * 40], f"--target: {'F' * 40}: not a full commit SHA"),
+        (
+            FakeSystem(responses={MASTER_URL: (200, b"{}"), TOKEN_URL: (200, b'{"token": "t"}')}),
+            [],
+            "api.github.com: master's head: HTTP 200",
+        ),
+        (FakeSystem(responses={MASTER_URL: (403, b"")}), [], "api.github.com: master's head: HTTP 403"),
+        (
+            FakeSystem(responses={MASTER_URL: (200, NEW_COMMIT.encode()), TOKEN_URL: (401, b"")}),
+            [],
+            "ghcr.io: pull token: HTTP 401",
+        ),
+        (
+            FakeSystem(responses={MASTER_URL: (200, NEW_COMMIT.encode()), TOKEN_URL: (200, b"[]")}),
+            [],
+            "ghcr.io: pull token: HTTP 200",
+        ),
+        (
+            FakeSystem(
+                responses={
+                    MASTER_URL: (200, NEW_COMMIT.encode()),
+                    TOKEN_URL: (200, b'{"token": "t"}'),
+                    manifest_url(NEW_COMMIT): (404, b""),
+                }
+            ),
+            [],
+            "sha-fedcba9: image not published yet",
+        ),
+        (
+            FakeSystem(
+                responses={
+                    MASTER_URL: (200, NEW_COMMIT.encode()),
+                    TOKEN_URL: (200, b'{"token": "t"}'),
+                    manifest_url(NEW_COMMIT): (500, b""),
+                }
+            ),
+            [],
+            "ghcr.io: sha-fedcba9: HTTP 500",
+        ),
     ],
 )
-def test_refusals(tmp_path: Path, system: FakeSystem, message: str) -> None:
-    status, stdout, stderr = run_main(system, tmp_path)
+def test_refusals(tmp_path: Path, system: FakeSystem, args: list[str], message: str) -> None:
+    status, stdout, stderr = run_main(system, tmp_path, *args)
     assert (status, stdout) == (1, "")
-    assert "netrecon-upgrade: error: " in stderr
-    assert re.search(message, stderr), stderr
+    assert stderr == f"netrecon-upgrade: error: {message}\n"
     assert system.installer_calls == []
 
 
 def test_parse_args_keeps_install_py_options() -> None:
-    args, rest = upgrade.parse_args(["--build", "--dry-run", "--public-hosts=a.example"])
-    assert args.dry_run
-    assert rest == ["--build", "--public-hosts=a.example"]
+    args, rest = upgrade.parse_args(["--dry-run", "--reconfigure", "--ip-range", "192.0.2.200/29"])
+    assert args.dry_run is True
+    assert rest == ["--reconfigure", "--ip-range", "192.0.2.200/29"]
+    # No abbreviations, which could swallow one of install.py's options.
+    _, rest = upgrade.parse_args(["--targ", OLD_COMMIT])
+    assert rest == ["--targ", OLD_COMMIT]
 
 
-# --- Owner resolution and real System -----------------------------------------------------------------------------
+def test_system_http(tmp_path: Path) -> None:
+    class Response(io.BytesIO):
+        status = 200
 
-
-def test_resolve_owner(tmp_path: Path) -> None:
-    # Any non-root account, so the test doesn't depend on who runs it.
-    uid = next(entry.pw_uid for entry in pwd.getpwall() if entry.pw_uid != 0)
-    with mock.patch.object(Path, "stat", return_value=mock.MagicMock(st_uid=uid)):
-        owner = upgrade.resolve_owner(tmp_path)
-        assert upgrade.System().checkout_owner(tmp_path) == owner
-    assert owner.uid == uid
-    assert owner.name
-    assert owner.home
-    assert owner.gid in owner.extra_groups
-
-    with pytest.raises(upgrade.UpgradeError, match="can't stat"):
-        upgrade.resolve_owner(tmp_path / "missing")
-
-    fake_stat = mock.MagicMock(st_uid=0)
-    with mock.patch.object(Path, "stat", return_value=fake_stat):
-        with pytest.raises(upgrade.UpgradeError, match="owned by root"):
-            upgrade.resolve_owner(tmp_path)
-
-    with (
-        mock.patch.object(Path, "stat", return_value=mock.MagicMock(st_uid=uid)),
-        mock.patch.object(pwd, "getpwuid", side_effect=KeyError(uid)),
-    ):
-        with pytest.raises(upgrade.UpgradeError, match="no passwd entry"):
-            upgrade.resolve_owner(tmp_path)
-
-
-def test_system_run_git_drops_privileges_when_root(tmp_path: Path) -> None:
     system = upgrade.System()
-    completed = subprocess.CompletedProcess([], 0, stdout="master\n", stderr="")
-    with (
-        mock.patch.object(os, "geteuid", return_value=0),
-        mock.patch.object(subprocess, "run", return_value=completed) as run,
-    ):
-        output = system.run_git(tmp_path, ["branch", "--show-current"], OWNER)
-    assert output == "master\n"
-    run.assert_called_once()
-    args, kwargs = run.call_args
-    assert args == (["git", "-C", str(tmp_path), "branch", "--show-current"],)
-    assert kwargs["user"] == OWNER.uid
-    assert kwargs["group"] == OWNER.gid
-    assert kwargs["extra_groups"] == OWNER.extra_groups
-    assert kwargs["env"]["HOME"] == OWNER.home
-    assert kwargs["env"]["USER"] == OWNER.name
-    assert kwargs["env"]["LOGNAME"] == OWNER.name
-    assert kwargs["env"]["GIT_TERMINAL_PROMPT"] == "0"
-    assert kwargs["stdin"] == subprocess.DEVNULL
+    with mock.patch("urllib.request.urlopen", return_value=Response(b"x" * 100_000)) as urlopen:
+        status, body = system.http("GET", "https://api.github.com/x", {"Accept": "a"})
+    assert (status, len(body)) == (200, upgrade.MAX_RESPONSE_BYTES)
+    request = urlopen.call_args.args[0]
+    assert (request.get_method(), request.get_header("Accept"), request.get_header("User-agent")) == (
+        "GET",
+        "a",
+        "netrecon-upgrade",
+    )
 
-
-def test_system_run_git_without_root_omits_privilege_drop(tmp_path: Path) -> None:
-    system = upgrade.System()
-    completed = subprocess.CompletedProcess([], 0, stdout="master\n", stderr="")
-    with (
-        mock.patch.object(os, "geteuid", return_value=1000),
-        mock.patch.object(subprocess, "run", return_value=completed) as run,
-    ):
-        output = system.run_git(tmp_path, ["branch", "--show-current"], OWNER)
-    assert output == "master\n"
-    run.assert_called_once()
-    args, kwargs = run.call_args
-    assert args == (["git", "-C", str(tmp_path), "branch", "--show-current"],)
-    assert "user" not in kwargs
-    assert kwargs["env"]["GIT_TERMINAL_PROMPT"] == "0"
-    assert kwargs["stdin"] == subprocess.DEVNULL
-
-
-def test_system_run_git_errors(tmp_path: Path) -> None:
-    system = upgrade.System()
-    with (
-        mock.patch.object(os, "geteuid", return_value=1000),
-        mock.patch.object(subprocess, "run", side_effect=FileNotFoundError),
-        pytest.raises(upgrade.UpgradeError, match="git: command not found"),
-    ):
-        system.run_git(tmp_path, ["status"], OWNER)
+    error = urllib.error.HTTPError("https://ghcr.io/x", 404, "Not Found", email.message.Message(), io.BytesIO(b"gone"))
+    with mock.patch("urllib.request.urlopen", side_effect=error):
+        assert system.http("HEAD", "https://ghcr.io/x", {}) == (404, b"")
 
     with (
-        mock.patch.object(os, "geteuid", return_value=1000),
-        mock.patch.object(subprocess, "run", side_effect=subprocess.TimeoutExpired("git", 300)),
-        pytest.raises(upgrade.UpgradeError, match="took too long"),
+        mock.patch("urllib.request.urlopen", side_effect=urllib.error.URLError("no route")),
+        pytest.raises(upgrade.UpgradeError, match="^ghcr.io: no route$"),
     ):
-        system.run_git(tmp_path, ["pull"], OWNER)
-
-    with (
-        mock.patch.object(os, "geteuid", return_value=1000),
-        mock.patch.object(
-            subprocess, "run", return_value=subprocess.CompletedProcess([], 1, stdout="", stderr="fatal: oops\n")
-        ),
-        pytest.raises(upgrade.UpgradeError, match="fatal: oops"),
-    ):
-        system.run_git(tmp_path, ["pull"], OWNER)
-
-    with (
-        mock.patch.object(os, "geteuid", return_value=1000),
-        mock.patch.object(subprocess, "run", return_value=subprocess.CompletedProcess([], 3, stdout="", stderr="")),
-        pytest.raises(upgrade.UpgradeError, match="exit status 3"),
-    ):
-        system.run_git(tmp_path, ["pull"], OWNER)
+        system.http("GET", "https://ghcr.io/x", {})
 
 
 def test_system_run_installer_and_say(tmp_path: Path) -> None:
     system = upgrade.System()
     script = tmp_path / "fake_install.py"
-    script.write_text("import sys; sys.exit(0 if sys.argv[1:] == ['--build'] else 1)\n")
-    assert system.run_installer(script, ["--build"]) == 0
+    script.write_text("import sys; sys.exit(0 if sys.argv[1:] == ['--check'] else 1)\n")
+    assert system.run_installer(script, ["--check"]) == 0
     assert system.run_installer(script, []) == 1
     stdout = io.StringIO()
     with contextlib.redirect_stdout(stdout):
@@ -349,189 +294,35 @@ def test_runs_on_the_hosts_python() -> None:
     assert "install.py options" in result.stdout
 
 
-# --- Real git integration tests -----------------------------------------------------------------------------------
+# --- Preflight and status.json -------------------------------------------------------------------------------------
 
 
-def git(cwd: Path, *args: str) -> str:
-    env = {
-        **os.environ,
-        "GIT_AUTHOR_NAME": "Test",
-        "GIT_AUTHOR_EMAIL": "test@example.com",
-        "GIT_COMMITTER_NAME": "Test",
-        "GIT_COMMITTER_EMAIL": "test@example.com",
-    }
-    result = subprocess.run(["git", *args], cwd=cwd, env=env, capture_output=True, text=True, check=True)
-    return result.stdout
-
-
-class RealGitSystem(upgrade.System):
-    """Runs real git commands in tmp_path without dropping privileges, and records installer calls."""
-
-    def __init__(self) -> None:
-        self._in_git = False
-        self.installer_calls: list[tuple[Path, list[str]]] = []
-
-    @override
-    def is_root(self) -> bool:
-        return not self._in_git
-
-    @override
-    def checkout_owner(self, repo_dir: Path) -> upgrade.Owner:
-        # Whoever runs the tests, even root, owns tmp_path.
-        entry = pwd.getpwuid(os.getuid())
-        return upgrade.Owner(entry.pw_uid, entry.pw_gid, entry.pw_name, entry.pw_dir, ())
-
-    @override
-    def run_git(
-        self,
-        repo_dir: Path,
-        git_args: Sequence[str],
-        owner: upgrade.Owner,
-        *,
-        timeout: float = 300,
-    ) -> str:
-        self._in_git = True
-        try:
-            return super().run_git(repo_dir, git_args, owner, timeout=timeout)
-        finally:
-            self._in_git = False
-
-    @override
-    def run_installer(self, script: Path, args: Sequence[str]) -> int:
-        self.installer_calls.append((script, list(args)))
-        return 0
-
-
-def make_repos(tmp_path: Path) -> tuple[Path, Path, Path]:
-    """Create a bare origin, an upstream worktree to push from, and the host checkout on master."""
-    origin = tmp_path / "origin.git"
-    upstream = tmp_path / "upstream"
-    checkout = tmp_path / "checkout"
-    origin.mkdir()
-    git(origin, "init", "--bare", "-b", "master")
-    git(tmp_path, "clone", str(origin), str(upstream))
-    git(upstream, "checkout", "-b", "master")
-    (upstream / "README.md").write_text("v1\n")
-    git(upstream, "add", "README.md")
-    git(upstream, "commit", "-m", "initial")
-    git(upstream, "push", "-u", "origin", "master")
-    git(tmp_path, "clone", str(origin), str(checkout))
-    return origin, upstream, checkout
-
-
-def test_real_git_up_to_date(tmp_path: Path) -> None:
-    _, _, checkout = make_repos(tmp_path)
-    system = RealGitSystem()
-    status, stdout, stderr = run_main(system, checkout)
-    assert (status, stdout, stderr) == (0, "", "")
-    assert system.installer_calls == [(checkout / "install" / "install.py", [])]
-
-
-def test_real_git_fast_forwards(tmp_path: Path) -> None:
-    _, upstream, checkout = make_repos(tmp_path)
-    (upstream / "README.md").write_text("v2\n")
-    git(upstream, "add", "README.md")
-    git(upstream, "commit", "-m", "second")
-    git(upstream, "push", "origin", "master")
-    expected_head = git(upstream, "rev-parse", "HEAD").strip()
-
-    system = RealGitSystem()
-    status, stdout, stderr = run_main(system, checkout, "--build")
-    assert (status, stderr) == (0, "")
-    assert "Fast-forward" in stdout
-    assert git(checkout, "rev-parse", "HEAD").strip() == expected_head
-    assert system.installer_calls == [(checkout / "install" / "install.py", ["--build"])]
-
-
-def test_real_git_diverged_refused(tmp_path: Path) -> None:
-    _, upstream, checkout = make_repos(tmp_path)
-    (upstream / "README.md").write_text("upstream\n")
-    git(upstream, "add", "README.md")
-    git(upstream, "commit", "-m", "upstream change")
-    git(upstream, "push", "origin", "master")
-
-    (checkout / "local.txt").write_text("local\n")
-    git(checkout, "add", "local.txt")
-    git(checkout, "commit", "-m", "local change")
-
-    system = RealGitSystem()
-    status, stdout, stderr = run_main(system, checkout)
-    assert (status, stdout) == (1, "")
-    assert "git -C" in stderr
-    assert system.installer_calls == []
-
-
-def test_real_git_dirty_branch_and_detached_refused(tmp_path: Path) -> None:
-    _, _, checkout = make_repos(tmp_path)
-
-    # Dirty tree.
-    (checkout / "untracked.txt").write_text("dirty\n")
-    system = RealGitSystem()
-    status, _, stderr = run_main(system, checkout)
-    assert status == 1
-    assert "uncommitted changes" in stderr
-    assert system.installer_calls == []
-    (checkout / "untracked.txt").unlink()
-
-    # Non-master branch.
-    git(checkout, "checkout", "-b", "other")
-    system = RealGitSystem()
-    status, _, stderr = run_main(system, checkout)
-    assert status == 1
-    assert "on branch 'other'; must be on master" in stderr
-    assert system.installer_calls == []
-
-    # Detached HEAD.
-    git(checkout, "checkout", "--detach", "HEAD")
-    system = RealGitSystem()
-    status, _, stderr = run_main(system, checkout)
-    assert status == 1
-    assert "detached HEAD; must be on master" in stderr
-    assert system.installer_calls == []
-
-
-# --- Preflight, --init-status and --service -----------------------------------------------------------------------
+def test_installed_commit(tmp_path: Path) -> None:
+    current = tmp_path / "opt" / "current"
+    assert upgrade.installed_commit(current) is None
+    install_release(tmp_path / "opt", OLD_COMMIT)
+    assert upgrade.installed_commit(current) == OLD_COMMIT
+    # Not a release.
+    current.unlink()
+    current.symlink_to(tmp_path)
+    assert upgrade.installed_commit(current) is None
 
 
 def test_check_preflight(tmp_path: Path) -> None:
-    clean = upgrade.check_preflight(FakeSystem(), tmp_path)
-    assert clean == upgrade.Preflight(
-        ok=True,
-        branch="master",
-        dirty=False,
-        head=OLD_COMMIT,
-        reason=None,
-        checked_at="2026-12-11T06:00:00+00:00",
+    current = install_release(tmp_path / "opt", OLD_COMMIT)
+    assert upgrade.check_preflight(FakeSystem(), current) == upgrade.Preflight(
+        ok=True, head=OLD_COMMIT, reason=None, checked_at="2026-12-11T06:00:00+00:00"
     )
-
-    dirty = upgrade.check_preflight(FakeSystem(status=" M README.md\n"), tmp_path)
-    assert dirty.ok is False
-    assert (dirty.branch, dirty.dirty, dirty.head) == ("master", True, OLD_COMMIT)
-    assert dirty.reason == "checkout has uncommitted changes"
-
-    wrong_branch = upgrade.check_preflight(FakeSystem(branch="feature"), tmp_path)
-    assert wrong_branch.ok is False
-    assert (wrong_branch.branch, wrong_branch.dirty, wrong_branch.head) == ("feature", False, OLD_COMMIT)
-    assert wrong_branch.reason == "checkout is on branch 'feature'; must be on master"
-
-    detached = upgrade.check_preflight(FakeSystem(branch=""), tmp_path)
-    assert detached.ok is False
-    assert (detached.branch, detached.dirty, detached.head) == (None, False, OLD_COMMIT)
-    assert detached.reason == "checkout is on a detached HEAD; must be on master"
-
-    root_owned = upgrade.check_preflight(FakeSystem(owner_error="owned by root"), tmp_path)
-    assert root_owned.ok is False
-    assert (root_owned.branch, root_owned.dirty, root_owned.head) == (None, None, None)
-    assert root_owned.reason == "owned by root"
-
-    git_failed = upgrade.check_preflight(FakeSystem(git_error="git failed"), tmp_path)
-    assert git_failed.ok is False
-    assert git_failed.reason == "git failed"
+    current.unlink()
+    assert upgrade.check_preflight(FakeSystem(), current) == upgrade.Preflight(
+        ok=False, head=None, reason=f"{current}: no release installed", checked_at="2026-12-11T06:00:00+00:00"
+    )
 
 
 def test_init_status_creates_refreshes_and_preserves_running(tmp_path: Path) -> None:
     upgrade_dir = tmp_path / "upgrade"
     status_path = upgrade_dir / "status.json"
+    current = install_release(tmp_path / "opt", OLD_COMMIT)
 
     # Missing file -> fresh idle status.
     status, stdout, stderr = run_main(FakeSystem(), tmp_path, "--init-status", "--upgrade-dir", str(upgrade_dir))
@@ -545,18 +336,11 @@ def test_init_status_creates_refreshes_and_preserves_running(tmp_path: Path) -> 
         "started_at": None,
         "finished_at": None,
         "exit_code": None,
-        "preflight": {
-            "ok": True,
-            "branch": "master",
-            "dirty": False,
-            "head": OLD_COMMIT,
-            "reason": None,
-            "checked_at": "2026-12-11T06:00:00+00:00",
-        },
+        "preflight": {"ok": True, "head": OLD_COMMIT, "reason": None, "checked_at": "2026-12-11T06:00:00+00:00"},
         "phases": [],
     }
 
-    # Existing ok status -> preserves run fields and refreshes preflight.
+    # Existing ok status, as an upgrade from a checkout left it -> keeps the run, refreshes the preflight.
     previous = {
         "state": "ok",
         "from_sha": OLD_COMMIT,
@@ -564,24 +348,23 @@ def test_init_status_creates_refreshes_and_preserves_running(tmp_path: Path) -> 
         "started_at": "2026-12-10T01:00:00+00:00",
         "finished_at": "2026-12-10T01:02:00+00:00",
         "exit_code": 0,
-        "preflight": {"ok": True},
+        "preflight": {"ok": True, "branch": "master", "dirty": False, "head": NEW_COMMIT},
         "phases": [{"name": "git", "started_at": "2026-12-10T01:00:01+00:00", "seconds": 2.0}],
     }
     status_path.write_text(json.dumps(previous))
-    status, _, stderr = run_main(
-        FakeSystem(status=" M file.py\n"), tmp_path, "--init-status", "--upgrade-dir", str(upgrade_dir)
-    )
+    current.unlink()
+    status, _, stderr = run_main(FakeSystem(), tmp_path, "--init-status", "--upgrade-dir", str(upgrade_dir))
     assert (status, stderr) == (0, "")
     refreshed = json.loads(status_path.read_text())
-    assert refreshed["state"] == "ok"
-    assert refreshed["from_sha"] == OLD_COMMIT
-    assert refreshed["to_sha"] == NEW_COMMIT
-    assert refreshed["started_at"] == "2026-12-10T01:00:00+00:00"
-    assert refreshed["finished_at"] == "2026-12-10T01:02:00+00:00"
-    assert refreshed["exit_code"] == 0
-    assert refreshed["phases"] == previous["phases"]
-    assert refreshed["preflight"]["ok"] is False
-    assert refreshed["preflight"]["dirty"] is True
+    assert {key: refreshed[key] for key in previous if key != "preflight"} == {
+        key: value for key, value in previous.items() if key != "preflight"
+    }
+    assert refreshed["preflight"] == {
+        "ok": False,
+        "head": None,
+        "reason": f"{current}: no release installed",
+        "checked_at": "2026-12-11T06:00:00+00:00",
+    }
 
     # Running status with the lock held -> untouched.
     running_text = json.dumps({"state": "running", "from_sha": OLD_COMMIT, "started_at": "2026-12-10T01:00:00+00:00"})
@@ -601,6 +384,7 @@ def test_init_status_creates_refreshes_and_preserves_running(tmp_path: Path) -> 
     assert interrupted["exit_code"] is None
 
     # Corrupt JSON -> overwritten with fresh idle status.
+    install_release(tmp_path / "opt", OLD_COMMIT)
     status_path.write_text("{not json")
     status, _, stderr = run_main(FakeSystem(), tmp_path, "--init-status", "--upgrade-dir", str(upgrade_dir))
     assert (status, stderr) == (0, "")
@@ -609,24 +393,44 @@ def test_init_status_creates_refreshes_and_preserves_running(tmp_path: Path) -> 
     assert recovered["preflight"]["ok"] is True
 
 
-def test_service_happy_path(tmp_path: Path) -> None:
-    upgrade_dir = tmp_path / "upgrade"
-    upgrade_script = tmp_path / "netrecon-upgrade"
-    system = FakeSystem(before=OLD_COMMIT, after=NEW_COMMIT, phase_markers=["git", "image"])
-    status, stdout, stderr = run_main(
+# --- The upgrade service -------------------------------------------------------------------------------------------
+
+
+def service(system: FakeSystem, tmp_path: Path, *args: str) -> tuple[int, str, str]:
+    return run_main(
         system,
         tmp_path,
         "--service",
         "--upgrade-dir",
-        str(upgrade_dir),
+        str(tmp_path / "upgrade"),
         "--upgrade-script",
-        str(upgrade_script),
+        str(tmp_path / "netrecon-upgrade"),
+        *args,
     )
+
+
+def upgrades_to(opt: Path, commit: str, status: int = 0) -> Callable[[list[str], Path, bool], int]:
+    """A logged command that, the first time, installs ``commit``'s release."""
+
+    def handler(cmd: list[str], log: Path, append: bool) -> int:
+        if not append:
+            install_release(opt, commit)
+        return status
+
+    return handler
+
+
+def test_service_happy_path(tmp_path: Path) -> None:
+    opt = tmp_path / "opt"
+    install_release(opt, OLD_COMMIT)
+    system = FakeSystem(logged_handler=upgrades_to(opt, NEW_COMMIT), phase_markers=["target", "release"])
+    status, stdout, stderr = service(system, tmp_path)
     assert (status, stdout, stderr) == (0, "", "")
-    log_path = upgrade_dir / "upgrade.log"
+    log_path = tmp_path / "upgrade" / "upgrade.log"
     assert system.logged_calls == [
-        ([str(upgrade_script)], log_path, False),
-        ([sys.executable, str(tmp_path / "install" / "install.py"), "--check"], log_path, True),
+        ([str(tmp_path / "netrecon-upgrade")], log_path, False),
+        # The new release's.
+        ([sys.executable, str(opt / "current" / "install" / "install.py"), "--check"], log_path, True),
     ]
     # Running, then once as each phase starts, then finished.
     assert [status["state"] for status in system.written_statuses] == ["running"] * 4 + ["ok"]
@@ -636,11 +440,11 @@ def test_service_happy_path(tmp_path: Path) -> None:
     assert system.written_statuses[0]["exit_code"] is None
     assert system.written_statuses[0]["phases"] == []
     assert system.written_statuses[2]["phases"] == [
-        {"name": "git", "started_at": "2026-12-11T06:00:20+00:00", "seconds": 10.0},
-        {"name": "image", "started_at": "2026-12-11T06:00:30+00:00", "seconds": None},
+        {"name": "target", "started_at": "2026-12-11T06:00:20+00:00", "seconds": 10.0},
+        {"name": "release", "started_at": "2026-12-11T06:00:30+00:00", "seconds": None},
     ]
 
-    final = json.loads((upgrade_dir / "status.json").read_text())
+    final = json.loads((tmp_path / "upgrade" / "status.json").read_text())
     assert final["state"] == "ok"
     assert final["from_sha"] == OLD_COMMIT
     assert final["to_sha"] == NEW_COMMIT
@@ -650,50 +454,40 @@ def test_service_happy_path(tmp_path: Path) -> None:
     assert final["preflight"]["ok"] is True
     assert final["preflight"]["head"] == NEW_COMMIT
     assert final["phases"] == [
-        {"name": "git", "started_at": "2026-12-11T06:00:20+00:00", "seconds": 10.0},
-        {"name": "image", "started_at": "2026-12-11T06:00:30+00:00", "seconds": 10.0},
+        {"name": "target", "started_at": "2026-12-11T06:00:20+00:00", "seconds": 10.0},
+        {"name": "release", "started_at": "2026-12-11T06:00:30+00:00", "seconds": 10.0},
         {"name": "check", "started_at": "2026-12-11T06:00:40+00:00", "seconds": 20.0},
     ]
 
 
 def test_service_upgrade_failure_skips_check(tmp_path: Path) -> None:
-    upgrade_dir = tmp_path / "upgrade"
-    upgrade_script = tmp_path / "netrecon-upgrade"
+    install_release(tmp_path / "opt", OLD_COMMIT)
     system = FakeSystem(logged_handler=lambda cmd, log, append: 2)
-    status, _, stderr = run_main(
-        system,
-        tmp_path,
-        "--service",
-        "--upgrade-dir",
-        str(upgrade_dir),
-        "--upgrade-script",
-        str(upgrade_script),
-    )
+    status, _, stderr = service(system, tmp_path)
     assert (status, stderr) == (2, "")
     assert len(system.logged_calls) == 1
-    final = json.loads((upgrade_dir / "status.json").read_text())
+    final = json.loads((tmp_path / "upgrade" / "status.json").read_text())
     assert final["state"] == "failed"
     assert final["exit_code"] == 2
+    assert final["to_sha"] == OLD_COMMIT
     assert final["finished_at"] is not None
 
 
 def test_service_check_failure_marks_failed(tmp_path: Path) -> None:
-    upgrade_dir = tmp_path / "upgrade"
-    upgrade_script = tmp_path / "netrecon-upgrade"
+    opt = tmp_path / "opt"
+    install_release(opt, OLD_COMMIT)
     results = iter([0, 1])
-    system = FakeSystem(before=OLD_COMMIT, after=NEW_COMMIT, logged_handler=lambda cmd, log, append: next(results))
-    status, _, stderr = run_main(
-        system,
-        tmp_path,
-        "--service",
-        "--upgrade-dir",
-        str(upgrade_dir),
-        "--upgrade-script",
-        str(upgrade_script),
-    )
+    install_new = upgrades_to(opt, NEW_COMMIT)
+
+    def handler(cmd: list[str], log: Path, append: bool) -> int:
+        install_new(cmd, log, append)
+        return next(results)
+
+    system = FakeSystem(logged_handler=handler)
+    status, _, stderr = service(system, tmp_path)
     assert (status, stderr) == (1, "")
     assert len(system.logged_calls) == 2
-    final = json.loads((upgrade_dir / "status.json").read_text())
+    final = json.loads((tmp_path / "upgrade" / "status.json").read_text())
     assert final["state"] == "failed"
     assert final["from_sha"] == OLD_COMMIT
     assert final["to_sha"] == NEW_COMMIT
@@ -735,14 +529,38 @@ def test_service_exception_still_writes_failed_status(tmp_path: Path) -> None:
 
 
 @pytest.mark.parametrize(
+    ("request_text", "expected"),
+    [
+        (json.dumps({"target_sha": NEW_COMMIT}), ["--target", NEW_COMMIT]),
+        (json.dumps({"target_sha": "abc1234"}), []),
+        (json.dumps({"target_sha": "--build"}), []),
+        (json.dumps([NEW_COMMIT]), []),
+        ("", []),
+        (None, []),
+    ],
+)
+def test_service_passes_requests_target(tmp_path: Path, request_text: str | None, expected: list[str]) -> None:
+    upgrade_dir = tmp_path / "upgrade"
+    upgrade_dir.mkdir()
+    if request_text is not None:
+        (upgrade_dir / "request").write_text(request_text)
+    system = FakeSystem()
+    status, _, _ = service(system, tmp_path)
+    assert status == 0
+    assert system.logged_calls[0][0] == [str(tmp_path / "netrecon-upgrade"), *expected]
+
+
+@pytest.mark.parametrize(
     ("system", "args", "message"),
     [
         (FakeSystem(root=False), ["--service"], "must be run as root"),
         (FakeSystem(), ["--service", "--build"], "--service takes only --upgrade-dir and --upgrade-script"),
         (FakeSystem(), ["--service", "--dry-run"], "--service takes only --upgrade-dir and --upgrade-script"),
+        (FakeSystem(), ["--service", "--target", NEW_COMMIT], "--service takes only"),
         (FakeSystem(), ["--init-status", "--build"], "--init-status takes only --upgrade-dir"),
         (FakeSystem(), ["--init-status", "--dry-run"], "--init-status takes only --upgrade-dir"),
         (FakeSystem(), ["--init-status", "--upgrade-script", "/x"], "--init-status takes only --upgrade-dir"),
+        (FakeSystem(), ["--init-status", "--target", NEW_COMMIT], "--init-status takes only"),
         (FakeSystem(), ["--upgrade-dir", "/x"], "--upgrade-dir and --upgrade-script need --service or --init-status"),
         (
             FakeSystem(),
@@ -811,132 +629,6 @@ def test_system_lock_write_and_run_logged(tmp_path: Path) -> None:
     rc3 = system.run_logged(["no-such-upgrade-command"], log_path, append=False)
     assert rc3 == 1
     assert "netrecon-upgrade: error:" in log_path.read_text()
-
-
-def test_real_git_service_integration(tmp_path: Path) -> None:
-    _, upstream, checkout = make_repos(tmp_path)
-    from_sha = git(checkout, "rev-parse", "HEAD").strip()
-
-    (upstream / "README.md").write_text("v2\n")
-    (upstream / "install").mkdir()
-    (upstream / "install" / "install.py").write_text(
-        "import sys\nassert sys.argv[1:] == ['--check']\nprint('All checks passed')\n"
-    )
-    git(upstream, "add", "README.md", "install/install.py")
-    git(upstream, "commit", "-m", "second")
-    git(upstream, "push", "origin", "master")
-    to_sha = git(upstream, "rev-parse", "HEAD").strip()
-
-    upgrade_script = tmp_path / "netrecon-upgrade"
-    upgrade_script.write_text(
-        f"#!/bin/sh\nset -e\n[ $# -eq 0 ]\ngit -C '{checkout}' pull --ff-only\necho 'upgrade done'\n"
-    )
-    upgrade_script.chmod(0o755)
-    upgrade_dir = tmp_path / "upgrade"
-
-    system = RealGitSystem()
-    status, _, stderr = run_main(
-        system,
-        checkout,
-        "--service",
-        "--upgrade-dir",
-        str(upgrade_dir),
-        "--upgrade-script",
-        str(upgrade_script),
-    )
-    assert (status, stderr) == (0, "")
-    data = json.loads((upgrade_dir / "status.json").read_text())
-    assert data["state"] == "ok"
-    assert data["from_sha"] == from_sha
-    assert data["to_sha"] == to_sha
-    assert data["exit_code"] == 0
-    assert data["preflight"]["ok"] is True
-    assert data["preflight"]["head"] == to_sha
-    log_text = (upgrade_dir / "upgrade.log").read_text()
-    assert "upgrade done" in log_text
-    assert "All checks passed" in log_text
-
-
-# --- --target ------------------------------------------------------------------------------------------------------
-
-
-def commit(upstream: Path, text: str) -> str:
-    (upstream / "README.md").write_text(text)
-    git(upstream, "add", "README.md")
-    git(upstream, "commit", "-m", text)
-    git(upstream, "push", "origin", "master")
-    return git(upstream, "rev-parse", "HEAD").strip()
-
-
-def test_real_git_target_stops_short_of_masters_head(tmp_path: Path) -> None:
-    _, upstream, checkout = make_repos(tmp_path)
-    target = commit(upstream, "v2\n")
-    commit(upstream, "v3\n")
-
-    system = RealGitSystem()
-    status, stdout, stderr = run_main(system, checkout, "--target", target)
-    assert (status, stderr) == (0, "")
-    assert "Fast-forward" in stdout
-    assert git(checkout, "rev-parse", "HEAD").strip() == target
-    assert system.installer_calls == [(checkout / "install" / "install.py", [])]
-
-
-def test_real_git_target_not_on_master_refused(tmp_path: Path) -> None:
-    _, upstream, checkout = make_repos(tmp_path)
-    git(upstream, "checkout", "-b", "other")
-    (upstream / "other.txt").write_text("other\n")
-    git(upstream, "add", "other.txt")
-    git(upstream, "commit", "-m", "other")
-    git(upstream, "push", "origin", "other")
-    other = git(upstream, "rev-parse", "HEAD").strip()
-
-    system = RealGitSystem()
-    status, _, stderr = run_main(system, checkout, "--target", other)
-    assert status == 1
-    assert f"{other[:7]}: not on master's upstream" in stderr
-    assert git(checkout, "rev-parse", "HEAD").strip() != other
-    assert system.installer_calls == []
-
-
-@pytest.mark.parametrize("target", ["abc1234", "-x", "F" * 40])
-def test_target_must_be_full_sha(tmp_path: Path, target: str) -> None:
-    system = FakeSystem()
-    status, _, stderr = run_main(system, tmp_path, f"--target={target}")
-    assert status == 1
-    assert "not a full commit SHA" in stderr
-    assert ["pull", "--ff-only"] not in [args for args, _ in system.git_calls]
-
-
-@pytest.mark.parametrize(
-    ("request_text", "expected"),
-    [
-        (json.dumps({"target_sha": NEW_COMMIT}), ["--target", NEW_COMMIT]),
-        (json.dumps({"target_sha": "abc1234"}), []),
-        (json.dumps({"target_sha": "--build"}), []),
-        (json.dumps([NEW_COMMIT]), []),
-        ("", []),
-        (None, []),
-    ],
-)
-def test_service_passes_requests_target(tmp_path: Path, request_text: str | None, expected: list[str]) -> None:
-    upgrade_dir = tmp_path / "upgrade"
-    upgrade_dir.mkdir()
-    if request_text is not None:
-        (upgrade_dir / "request").write_text(request_text)
-    upgrade_script = tmp_path / "netrecon-upgrade"
-    system = FakeSystem()
-    status, _, _ = run_main(
-        system, tmp_path, "--service", "--upgrade-dir", str(upgrade_dir), "--upgrade-script", str(upgrade_script)
-    )
-    assert status == 0
-    assert system.logged_calls[0][0] == [str(upgrade_script), *expected]
-
-
-def test_target_not_with_service_or_init_status(tmp_path: Path) -> None:
-    for mode in ("--service", "--init-status"):
-        status, _, stderr = run_main(FakeSystem(), tmp_path, mode, "--target", NEW_COMMIT)
-        assert status == 1
-        assert "takes only" in stderr
 
 
 def test_mark_and_parse_phase(monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]) -> None:

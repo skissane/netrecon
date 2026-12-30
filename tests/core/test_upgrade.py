@@ -45,8 +45,6 @@ def _status_payload(
             "exit_code": exit_code,
             "preflight": {
                 "ok": preflight_ok,
-                "branch": "master",
-                "dirty": not preflight_ok,
                 "head": SHA_OLD,
                 "reason": preflight_reason,
                 "checked_at": T0.isoformat(),
@@ -86,7 +84,7 @@ def test_read_status_valid_missing_and_malformed(tmp_path: Path) -> None:
                 finished_at=T0 if state in ("ok", "failed") else None,
                 exit_code=0 if state == "ok" else (1 if state == "failed" else None),
                 preflight_ok=state != "failed",
-                preflight_reason="dirty checkout" if state == "failed" else None,
+                preflight_reason="no release installed" if state == "failed" else None,
             ),
             encoding="utf-8",
         )
@@ -158,7 +156,7 @@ def test_read_log_tail_bounds_and_utf8(tmp_path: Path) -> None:
 
 
 def test_build_snapshot_state_machine() -> None:
-    preflight_ok = PreflightStatus(ok=True, branch="master", dirty=False, head=SHA_OLD, reason=None, checked_at=T0)
+    preflight_ok = PreflightStatus(ok=True, head=SHA_OLD, reason=None, checked_at=T0)
     idle_status = HostUpgradeStatus(
         state="idle",
         from_sha=None,
@@ -328,7 +326,7 @@ def test_record_completed_run_and_down_timeout() -> None:
 
 
 def test_build_snapshot_finished_without_times_or_target() -> None:
-    preflight = PreflightStatus(ok=True, branch="master", dirty=False, head=SHA_OLD, reason=None, checked_at=T0)
+    preflight = PreflightStatus(ok=True, head=SHA_OLD, reason=None, checked_at=T0)
     status = HostUpgradeStatus(
         state="failed", from_sha=None, to_sha=None, started_at=None, finished_at=T0, exit_code=2, preflight=preflight
     )
