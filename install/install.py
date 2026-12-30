@@ -1338,6 +1338,33 @@ def prune_releases(system: System, paths: Paths, keep: set[str]) -> None:
             system.say(f"Removed old release {entry.name}")
 
 
+def set_up_upgrades(system: System, paths: Paths, upgrade_dir: Path) -> bool:
+    """Point ``current`` at this release and write netrecon-upgrade and its units to run it.
+
+    Returns whether the path unit changed.
+    """
+    system.make_dir(upgrade_dir, 0o755)
+    request_file = upgrade_dir / "request"
+    system.ensure_file(request_file, 0o660, owner=(APP_UID, APP_GID))
+    system.link(paths.current, REPO_DIR)
+    system.run(
+        [
+            sys.executable,
+            str(paths.current / "install" / "upgrade.py"),
+            "--init-status",
+            "--upgrade-dir",
+            str(upgrade_dir),
+        ]
+    )
+    system.write_file(paths.upgrade_script, render_upgrade_script(paths.current), 0o755)
+    system.write_file(
+        paths.upgrade_unit_file,
+        render_upgrade_service(upgrade_dir, paths.upgrade_script, paths.current),
+        0o644,
+    )
+    return system.write_file(paths.upgrade_path_file, render_upgrade_path(request_file), 0o644)
+
+
 def install(args: argparse.Namespace, system: System, paths: Paths, env_file: Path, settings: Settings) -> None:
     """Write the files, get the image and (re)start the service."""
     values = settings.values
@@ -1367,30 +1394,8 @@ def install(args: argparse.Namespace, system: System, paths: Paths, env_file: Pa
         database_file = data_dir / f"{DATABASE_NAME}{suffix}"
         if system.chmod_if_exists(database_file, 0o660):
             system.say(f"Set mode 0660 on {database_file}")
-    upgrade_dir = Path(values["NETRECON_UPGRADE_DIR"])
-    system.make_dir(upgrade_dir, 0o755)
-    request_file = upgrade_dir / "request"
-    system.ensure_file(request_file, 0o660, owner=(APP_UID, APP_GID))
-    # From here on, netrecon-upgrade and the upgrade service run this release.
-    system.link(paths.current, REPO_DIR)
-    system.run(
-        [
-            sys.executable,
-            str(paths.current / "install" / "upgrade.py"),
-            "--init-status",
-            "--upgrade-dir",
-            str(upgrade_dir),
-        ]
-    )
     changed |= system.write_file(paths.unit_file, render_unit(docker, paths, env_file), 0o644)
-    system.write_file(paths.upgrade_script, render_upgrade_script(paths.current), 0o755)
-    system.write_file(
-        paths.upgrade_unit_file,
-        render_upgrade_service(upgrade_dir, paths.upgrade_script, paths.current),
-        0o644,
-    )
-    upgrade_path_changed = system.write_file(paths.upgrade_path_file, render_upgrade_path(request_file), 0o644)
-
+    upgrade_path_changed = set_up_upgrades(system, paths, Path(values["NETRECON_UPGRADE_DIR"]))
     system.run(["systemctl", "daemon-reload"])
     system.run(["systemctl", "enable", "--quiet", SERVICE])
     upgrade_path_active = system.succeeds(["systemctl", "is-active", "--quiet", UPGRADE_PATH])
