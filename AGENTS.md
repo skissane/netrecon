@@ -116,7 +116,8 @@ It downloads the language server, about 250 MB, on the first run, so `just ci` l
   `deploy.py` and `deploy_views.py` are the endpoints CI deploys through with a Cloudflare service token (#283).
   `cloudflare_views.py` is the Cloudflare page, which shows the live `netrecon-cf check` and shows and downloads the live `netrecon-cf dump`.
 - `src/netrecon/api/` is not an app: it holds the REST API's `NinjaAPI` (`main.py`), page shape (`pagination.py`) and model registry (`registry.py`).
-  Each app's endpoints and handwritten schemas are in its own `api.py`, and authentication is in `core/api_tokens.py`, with the signing key in `core/jwt_auth.py`.
+  Each app's endpoints and handwritten schemas are in its own `api.py`, except that `inventory/api_records.py` holds inventory's models other than devices.
+  Authentication is in `core/api_tokens.py`, with the signing key in `core/jwt_auth.py`.
   A new model or field needs an entry in the registry, exposed or excluded with a reason, or `tests/api/test_registry.py` fails.
   It follows [taxtracker's API](https://github.com/skissane/taxtracker/blob/HEAD/docs/development/rest-api.md), so keep tokens, paging and the registry alike in both.
 - `src/netrecon/inventory/` holds the data model (devices, interfaces, address sightings, facts, scan runs, events) and its admin, plus pure MAC and IP helpers in `addresses.py`.

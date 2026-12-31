@@ -8,9 +8,9 @@ from django.http import HttpRequest
 from django.shortcuts import get_object_or_404
 from django.utils import timezone
 from ninja import Field, Query, Router, Schema
-from pydantic import AwareDatetime
 
 from netrecon.api.pagination import Page, PageParams
+from netrecon.inventory import api_records
 from netrecon.inventory.addresses import address_sort_key
 from netrecon.inventory.models import (
     AddressSighting,
@@ -145,7 +145,8 @@ def list_devices(
     online: bool | None = None,
     ignored: bool | None = None,
     seen_since: Annotated[
-        AwareDatetime | None, Query(description="Only devices last seen at or after this time (with a time zone).")
+        api_records.Instant | None,
+        Query(description="Only devices last seen at or after this time (with a time zone)."),
     ] = None,
 ) -> Page[DeviceOut]:
     """Every device, in order of ID, including offline and ignored ones unless filtered out."""
@@ -172,3 +173,6 @@ def get_device(request: HttpRequest, device_id: int) -> DeviceOut:
     now = timezone.now()
     device = get_object_or_404(_devices(now), pk=device_id)
     return _device_out(device, now, heartbeat_fresh=heartbeat_is_fresh(now))
+
+
+router.add_router("/", api_records.router)

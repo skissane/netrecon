@@ -4,6 +4,7 @@ Each list has a stable order, so a client can fetch it page by page with
 ``offset``. The shape is Ninja's own ``LimitOffsetPagination``'s.
 """
 
+from django.db.models import Model, QuerySet
 from ninja import Field, Schema
 
 MAX_LIMIT = 1000
@@ -20,3 +21,10 @@ class PageParams(Schema):
 class Page[T](Schema):
     count: int = Field(description="How many items there are in all.")
     items: list[T]
+
+
+def paginate[M: Model, T: Schema](rows: QuerySet[M], page: PageParams, schema: type[T], **filters: object) -> Page[T]:
+    """Apply supplied lookups before counting and paging, including false boolean values."""
+    matches = rows.filter(**{key: value for key, value in filters.items() if value is not None}).order_by("pk")
+    items = [schema.model_validate(row) for row in matches[page.offset : page.offset + page.limit]]
+    return Page(count=matches.count(), items=items)
