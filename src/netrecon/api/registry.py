@@ -37,6 +37,7 @@ class Excluded:
 
 _DJANGO_INTERNAL = "Django's own bookkeeping, not the app's data."
 _COLLECTOR_STATE = "The collector's own bookkeeping, not data about the network."
+_DIAGNOSTICS = "Diagnostics can contain credentials."
 
 MODELS: Mapping[str, Exposed | Excluded] = {
     "admin.LogEntry": Excluded(_DJANGO_INTERNAL),
@@ -67,8 +68,6 @@ MODELS: Mapping[str, Exposed | Excluded] = {
     "inventory.Activity": Exposed(
         api_records.ActivityOut,
         excluded_fields={
-            "subject": "Private viewing or application history.",
-            "data": "May include window titles and URLs.",
             "source_key": "Private source identifier.",
             "attribution_note": "Private evidence about people.",
         },
@@ -79,13 +78,13 @@ MODELS: Mapping[str, Exposed | Excluded] = {
             "api_key": "Collector credential.",
             "os_user": "Local account identity.",
             "ssh_user": "SSH login name.",
-            "last_error": "Diagnostics can contain credentials.",
+            "last_error": _DIAGNOSTICS,
         },
     ),
     "inventory.AdbRequest": Excluded(_COLLECTOR_STATE),
     "inventory.AdbTarget": Exposed(
         api_records.AdbTargetOut,
-        excluded_fields={"serial": "Unique hardware identifier.", "last_error": "Diagnostics can contain credentials."},
+        excluded_fields={"serial": "Unique hardware identifier.", "last_error": _DIAGNOSTICS},
     ),
     "inventory.AddressSighting": Exposed(
         AddressOut, excluded_fields={"id": "Nothing refers to it.", "interface": "Nested in its interface."}
@@ -104,23 +103,19 @@ MODELS: Mapping[str, Exposed | Excluded] = {
     ),
     "inventory.AiUsageTarget": Exposed(
         api_records.AiUsageTargetOut,
-        excluded_fields={"os_user": "SSH login name.", "last_error": "Diagnostics can contain credentials."},
+        excluded_fields={"os_user": "SSH login name.", "last_error": _DIAGNOSTICS},
     ),
     "inventory.CastStatus": Exposed(
         api_records.CastStatusOut,
         excluded_fields={
             "content_id": "May contain signed URLs.",
-            "title": "Private media history.",
-            "subtitle": "Private media history.",
-            "last_error": "Diagnostics can contain credentials.",
+            "last_error": _DIAGNOSTICS,
         },
     ),
     "inventory.CollectorHeartbeat": Excluded(_COLLECTOR_STATE),
     "inventory.Device": Exposed(DeviceOut, extra_fields=frozenset({"online", "is_host", "addresses", "interfaces"})),
-    "inventory.Event": Exposed(api_records.EventOut, excluded_fields={"detail": "May include collector exceptions."}),
-    "inventory.Fact": Exposed(
-        api_records.FactOut, excluded_fields={"value": "Unstructured device replies may contain secrets."}
-    ),
+    "inventory.Event": Exposed(api_records.EventOut),
+    "inventory.Fact": Exposed(api_records.FactOut),
     "inventory.FingerbankCache": Excluded(_COLLECTOR_STATE),
     "inventory.FingerbankState": Excluded(_COLLECTOR_STATE),
     "inventory.Interface": Exposed(
@@ -142,7 +137,6 @@ MODELS: Mapping[str, Exposed | Excluded] = {
         excluded_fields={
             "requested_by": "Admin identity.",
             "result_summary": "Can include raw errors.",
-            "target": "Private scan input.",
         },
     ),
     "inventory.ScanRun": Exposed(
@@ -154,7 +148,7 @@ MODELS: Mapping[str, Exposed | Excluded] = {
     ),
     "inventory.SourceSchedule": Excluded(_COLLECTOR_STATE),
     "inventory.UpdateCheckState": Exposed(
-        api_records.UpdateCheckStateOut, excluded_fields={"last_error": "Diagnostics can contain credentials."}
+        api_records.UpdateCheckStateOut, excluded_fields={"last_error": _DIAGNOSTICS}
     ),
     "inventory.UpgradeRun": Exposed(api_records.UpgradeRunOut),
 }
@@ -164,15 +158,7 @@ SENSITIVE_FIELDS: Mapping[str, frozenset[str]] = {
     "auth.User": frozenset({"password"}),
     "sessions.Session": frozenset({"session_key", "session_data"}),
     "core.APIToken": frozenset({"jti"}),
-    "inventory.ActivityWatchTarget": frozenset({"api_key", "last_error"}),
-    "inventory.Activity": frozenset({"data", "attribution_note"}),
-    "inventory.CastStatus": frozenset({"content_id", "last_error"}),
-    "inventory.ScanRun": frozenset({"raw_output", "error"}),
-    "inventory.ScanRequest": frozenset({"result_summary"}),
-    "inventory.Event": frozenset({"detail"}),
-    "inventory.Fact": frozenset({"value"}),
-    "inventory.AdbTarget": frozenset({"last_error"}),
-    "inventory.AiUsageTarget": frozenset({"last_error"}),
-    "inventory.UpdateCheckState": frozenset({"last_error"}),
+    "inventory.ActivityWatchTarget": frozenset({"api_key"}),
+    "inventory.ScanRun": frozenset({"raw_output"}),
     "inventory.AdbRequest": frozenset({"code"}),
 }

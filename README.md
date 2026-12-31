@@ -173,7 +173,7 @@ Activities match if they overlap the window, including ongoing activities that s
 Equal or reversed bounds return HTTP 422.
 
 Scan runs list interface IDs in ascending order.
-The API omits collector credentials, login details, raw scan output, diagnostics, fact values and private activity content.
+The API omits collector credentials, login details, raw scan output, diagnostics and Cast content IDs.
 School schedules omit attendance links.
 
 Clients authenticate with a token, which you create in the admin under **API tokens** or on the host:

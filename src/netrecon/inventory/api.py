@@ -8,7 +8,6 @@ from django.http import HttpRequest
 from django.shortcuts import get_object_or_404
 from django.utils import timezone
 from ninja import Field, Query, Router, Schema
-from pydantic import AwareDatetime
 
 from netrecon.api.pagination import Page, PageParams
 from netrecon.inventory import api_records
@@ -146,7 +145,8 @@ def list_devices(
     online: bool | None = None,
     ignored: bool | None = None,
     seen_since: Annotated[
-        AwareDatetime | None, Query(description="Only devices last seen at or after this time (with a time zone).")
+        api_records.Instant | None,
+        Query(description="Only devices last seen at or after this time (with a time zone)."),
     ] = None,
 ) -> Page[DeviceOut]:
     """Every device, in order of ID, including offline and ignored ones unless filtered out."""

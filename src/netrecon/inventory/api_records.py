@@ -1,13 +1,13 @@
 """Read-only observations, collection targets and maintenance history."""
 
-from datetime import datetime
-from typing import Self
+from datetime import UTC, datetime
+from typing import Annotated, Any, Self
 
 from django.db.models import Prefetch, Q, QuerySet
 from django.http import HttpRequest
 from django.shortcuts import get_object_or_404
 from ninja import Query, Router, Schema
-from pydantic import AwareDatetime, model_validator
+from pydantic import AfterValidator, AwareDatetime, field_validator, model_validator
 
 from netrecon.api.pagination import Page, PageParams, paginate
 from netrecon.inventory import models
@@ -15,9 +15,20 @@ from netrecon.inventory import models
 router = Router(tags=["inventory"])
 
 
+def _in_utc(value: datetime) -> datetime:
+    try:
+        return value.astimezone(UTC)
+    except OverflowError:
+        raise ValueError("out of range in UTC") from None
+
+
+# A time with a time zone that's also within range in UTC, as the database stores it.
+Instant = Annotated[AwareDatetime, AfterValidator(_in_utc)]
+
+
 class Window(Schema):
-    since: AwareDatetime | None = None
-    before: AwareDatetime | None = None
+    since: Instant | None = None
+    before: Instant | None = None
 
     @model_validator(mode="after")
     def validate_bounds(self) -> Self:
@@ -58,6 +69,7 @@ class FactOut(Schema):
     interface_id: int
     source: str
     key: str
+    value: str
     first_seen: datetime
     last_seen: datetime
 
@@ -70,7 +82,7 @@ def list_facts(
     interface_id: int | None = None,
     source: str | None = None,
     key: str | None = None,
-    seen_since: AwareDatetime | None = None,
+    seen_since: Instant | None = None,
 ) -> Page[FactOut]:
     return paginate(
         models.Fact.objects.all(),
@@ -94,6 +106,7 @@ class EventOut(Schema):
     device_id: int | None
     interface_id: int | None
     kind: str
+    detail: str
     created: datetime
     acknowledged: bool
 
@@ -131,6 +144,7 @@ class ScanRequestOut(Schema):
     device_id: int | None
     interface_id: int | None
     source: str
+    target: str
     profile: str
     status: str
     created: datetime
@@ -179,12 +193,13 @@ class ScanRunOut(Schema):
     new_interface_count: int
     interfaces: list[int]
 
-    @staticmethod
-    def resolve_interfaces(run: models.ScanRun | ScanRunOut) -> list[int]:
-        # Ninja validates page items again when rendering the response.
-        if isinstance(run, ScanRunOut):
-            return run.interfaces
-        return [interface.pk for interface in run.interfaces.all()]
+    @field_validator("interfaces", mode="before")
+    @classmethod
+    def interface_ids(cls, value: object) -> object:
+        # The run's prefetched interfaces, or their IDs when Ninja validates the item again to render it.
+        if isinstance(value, list):
+            return [item.pk if isinstance(item, models.Interface) else item for item in value]
+        return value
 
 
 @router.get("/scan-runs", response=Page[ScanRunOut])
@@ -217,8 +232,10 @@ class ActivityOut(Schema):
     id: int
     device_id: int
     source: str
+    subject: str
     start: datetime
     end: datetime | None
+    data: dict[str, Any]
     attributed_to_id: int | None
     attribution: str | None
     attributed_by: str | None
@@ -306,6 +323,8 @@ class CastStatusOut(Schema):
     app_id: str
     app_name: str
     player_state: str
+    title: str
+    subtitle: str
     polled_at: datetime
     last_reachable_at: datetime | None
 
