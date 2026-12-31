@@ -454,15 +454,8 @@ class UpdateCheckStateOut(Schema):
 
 
 @router.get("/update-check-states", response=Page[UpdateCheckStateOut])
-def list_update_check_states(
-    request: HttpRequest,
-    page: Query[PageParams],
-) -> Page[UpdateCheckStateOut]:
-    return paginate(
-        models.UpdateCheckState.objects.all(),
-        page,
-        UpdateCheckStateOut,
-    )
+def list_update_check_states(request: HttpRequest, page: Query[PageParams]) -> Page[UpdateCheckStateOut]:
+    return paginate(models.UpdateCheckState.objects.all(), page, UpdateCheckStateOut)
 
 
 @router.get("/update-check-states/{update_check_state_id}", response=UpdateCheckStateOut)
