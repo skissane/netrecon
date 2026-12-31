@@ -1,5 +1,6 @@
 """Read-only observations, collection targets and maintenance history."""
 
+from collections.abc import Iterable
 from datetime import UTC, datetime
 from typing import Annotated, Any, Self
 
@@ -195,11 +196,9 @@ class ScanRunOut(Schema):
 
     @field_validator("interfaces", mode="before")
     @classmethod
-    def interface_ids(cls, value: object) -> object:
-        # The run's prefetched interfaces, or their IDs when Ninja validates the item again to render it.
-        if isinstance(value, list):
-            return [item.pk if isinstance(item, models.Interface) else item for item in value]
-        return value
+    def interface_ids(cls, value: Iterable[object]) -> list[object]:
+        # Ninja lists the run's prefetched interfaces, or their IDs when it validates the item again to render it.
+        return [item.pk if isinstance(item, models.Interface) else item for item in value]
 
 
 @router.get("/scan-runs", response=Page[ScanRunOut])
