@@ -474,8 +474,11 @@ class LimitOverviewRow:
     resets_at: datetime | None
     resets_at_iso: str
     reset_countdown: str
+    burn_rate: float | None
+    burn_rate_label: str
     pacing_status: str
     pacing_label: str
+    pacing_indicator: str
 
 
 @dataclass(frozen=True)
@@ -532,6 +535,11 @@ class TargetSection:
     @property
     def device_label(self) -> str:
         return "(unnamed)" if self.device_is_unnamed else self.device_name
+
+    @property
+    def overview_rows(self) -> tuple[LimitOverviewRow | None, ...]:
+        """One entry per table row: the overview limits, or a single placeholder when there are none."""
+        return self.overview_limits or (None,)
 
 
 @dataclass(frozen=True)
@@ -740,6 +748,7 @@ def _overview_row(
     now: datetime,
 ) -> LimitOverviewRow:
     used_pct = max(0.0, limit.used_fraction) * 100.0
+    burn_rate = burndown.burn_rate if burndown is not None and burndown.status != "stale" else None
     return LimitOverviewRow(
         key=key,
         hidden=hidden,
@@ -752,8 +761,11 @@ def _overview_row(
         resets_at=limit.resets_at,
         resets_at_iso=format_utc_iso(limit.resets_at) if limit.resets_at else "",
         reset_countdown=_reset_countdown(limit.resets_at, now),
+        burn_rate=burn_rate,
+        burn_rate_label=f"{burn_rate:.1f}x" if burn_rate is not None else "",
         pacing_status=burndown.status if burndown is not None else "",
         pacing_label=burndown.status_label if burndown is not None else "",
+        pacing_indicator=burndown.indicator_label if burndown is not None else "",
     )
 
 

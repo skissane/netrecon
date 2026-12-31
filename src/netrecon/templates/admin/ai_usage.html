@@ -111,108 +111,126 @@
             <tr>
               <th scope="col">Target</th>
               <th scope="col">Latest limits</th>
+              <th scope="col">Burn rate</th>
               <th scope="col">CLI version</th>
               <th scope="col">Account</th>
               <th scope="col">Plan</th>
               <th scope="col">Last poll</th>
             </tr>
           </thead>
-          <tbody>
-            {% for section in sections %}
-              <tr class="{% if not section.enabled %}aiu-row-disabled{% endif %}">
-                <td>
-                  <div class="aiu-target-title">
-                    <a href="#target-{{ section.target_id }}">{{ section.tool_label }}</a>
-                    {% if not section.enabled %}<span class="aiu-badge aiu-badge-muted">Disabled</span>{% endif %}
-                  </div>
-                  <div class="now-meta">
-                    <span class="now-mono">{{ section.os_user }}</span>@<a href="{% url 'device_detail' section.device_id %}">{{ section.device_label }}</a>
-                  </div>
-                </td>
-                <td>
-                  {% if section.overview_limits %}
-                    <div class="aiu-limit-list">
-                      {% for limit in section.overview_limits %}
-                        <div class="aiu-limit-row{% if limit.hidden %} aiu-limit-hidden{% endif %}">
-                          <div class="aiu-limit-head">
-                            <span class="aiu-limit-name">{{ limit.label }}</span>
-                            <span class="aiu-limit-pct{% if limit.is_exceeded %} aiu-limit-exceeded{% endif %}">
-                              {{ limit.used_pct|floatformat:1 }}%
-                            </span>
-                            {% if limit.pacing_status %}
-                              <span class="aiu-badge aiu-pace-{{ limit.pacing_status }}">{{ limit.pacing_label }}</span>
-                            {% endif %}
-                          </div>
-                          <div class="aiu-bar-track">
-                            <svg class="aiu-bar-svg"
-                                 viewBox="0 0 100 8"
-                                 preserveAspectRatio="none"
-                                 aria-hidden="true">
-                              <rect class="aiu-bar-fill{% if limit.is_exceeded %} aiu-bar-exceeded{% elif limit.pacing_status %} aiu-bar-{{ limit.pacing_status }}{% endif %}" x="0" y="0" width="{{ limit.bar_pct }}" height="8"></rect>
-                            </svg>
-                          </div>
-                          <div class="now-meta">
-                            {% if limit.resets_at %}
-                              Resets {{ limit.reset_countdown }} (<time data-lt-local datetime="{{ limit.resets_at_iso }}">{{ limit.resets_at|utc|date:"Y-m-d H:i" }} UTC</time>)
-                            {% else %}
-                              Reset: —
-                            {% endif %}
-                          </div>
-                        </div>
-                      {% endfor %}
-                    </div>
-                  {% elif section.hidden_limit_count %}
-                    <span class="now-meta">{{ section.hidden_limit_count }} hidden</span>
-                  {% elif section.filtered_limit_count %}
-                    <span class="now-meta">No limits for this period</span>
-                  {% else %}
-                    <span class="now-meta">No samples yet</span>
-                  {% endif %}
-                </td>
-                <td class="now-mono">{{ section.cli_version|default:"—" }}</td>
-                <td>
-                  {% if section.email or section.org_name %}
-                    {% if section.email %}<div>{{ section.email }}</div>{% endif %}
-                    {% if section.org_name %}<div class="now-meta">{{ section.org_name }}</div>{% endif %}
-                    {% if section.login_expiry_status %}
-                      <div>
-                        <span class="aiu-badge aiu-expiry-{{ section.login_expiry_status }}">{{ section.login_expiry_label }}</span>
+          {% for section in sections %}
+            <tbody class="{% if not section.enabled %}aiu-row-disabled{% endif %}">
+              {% for limit in section.overview_rows %}
+                <tr>
+                  {% if forloop.first %}
+                    <td {% if section.overview_rows|length > 1 %}rowspan="{{ section.overview_rows|length }}"{% endif %}>
+                      <div class="aiu-target-title">
+                        <a href="#target-{{ section.target_id }}">{{ section.tool_label }}</a>
+                        {% if not section.enabled %}<span class="aiu-badge aiu-badge-muted">Disabled</span>{% endif %}
                       </div>
-                    {% endif %}
+                      <div class="now-meta">
+                        <span class="now-mono">{{ section.os_user }}</span>@<a href="{% url 'device_detail' section.device_id %}">{{ section.device_label }}</a>
+                      </div>
+                    </td>
+                  {% endif %}
+                  {% if limit %}
+                    <td>
+                      <div class="aiu-limit-row{% if limit.hidden %} aiu-limit-hidden{% endif %}">
+                        <div class="aiu-limit-head">
+                          <span class="aiu-limit-name">{{ limit.label }}</span>
+                          <span class="aiu-limit-pct{% if limit.is_exceeded %} aiu-limit-exceeded{% endif %}">
+                            {{ limit.used_pct|floatformat:1 }}%
+                          </span>
+                        </div>
+                        <div class="aiu-bar-track">
+                          <svg class="aiu-bar-svg"
+                               viewBox="0 0 100 8"
+                               preserveAspectRatio="none"
+                               aria-hidden="true">
+                            <rect class="aiu-bar-fill{% if limit.is_exceeded %} aiu-bar-exceeded{% elif limit.pacing_status %} aiu-bar-{{ limit.pacing_status }}{% endif %}" x="0" y="0" width="{{ limit.bar_pct }}" height="8"></rect>
+                          </svg>
+                        </div>
+                        <div class="now-meta">
+                          {% if limit.resets_at %}
+                            Resets {{ limit.reset_countdown }} (<time data-lt-local datetime="{{ limit.resets_at_iso }}">{{ limit.resets_at|utc|date:"Y-m-d H:i" }} UTC</time>)
+                          {% else %}
+                            Reset: —
+                          {% endif %}
+                        </div>
+                      </div>
+                    </td>
+                    <td class="aiu-burn-col">
+                      <div class="aiu-burn-cell{% if limit.hidden %} aiu-limit-hidden{% endif %}"
+                           {% if limit.pacing_indicator %}title="{{ limit.pacing_indicator }}"{% endif %}>
+                        {% if limit.burn_rate_label %}<span class="aiu-burn-rate">{{ limit.burn_rate_label }}</span>{% endif %}
+                        {% if limit.pacing_status %}
+                          <span class="aiu-badge aiu-pace-{{ limit.pacing_status }}">{{ limit.pacing_label }}</span>
+                        {% endif %}
+                        {% if not limit.burn_rate_label and not limit.pacing_status %}—{% endif %}
+                      </div>
+                    </td>
                   {% else %}
-                    —
+                    <td>
+                      {% if section.hidden_limit_count %}
+                        <span class="now-meta">{{ section.hidden_limit_count }} hidden</span>
+                      {% elif section.filtered_limit_count %}
+                        <span class="now-meta">No limits for this period</span>
+                      {% else %}
+                        <span class="now-meta">No samples yet</span>
+                      {% endif %}
+                    </td>
+                    <td class="aiu-burn-col">—</td>
                   {% endif %}
-                </td>
-                <td>
-                  {{ section.plan|default:"—" }}
-                  {% if section.lifetime_tokens != None %}
-                    <div class="now-meta">{{ section.lifetime_tokens|floatformat:"0g" }} lifetime tokens</div>
+                  {% if forloop.first %}
+                    <td class="now-mono"
+                        {% if section.overview_rows|length > 1 %}rowspan="{{ section.overview_rows|length }}"{% endif %}>
+                      {{ section.cli_version|default:"—" }}
+                    </td>
+                    <td {% if section.overview_rows|length > 1 %}rowspan="{{ section.overview_rows|length }}"{% endif %}>
+                      {% if section.email or section.org_name %}
+                        {% if section.email %}<div>{{ section.email }}</div>{% endif %}
+                        {% if section.org_name %}<div class="now-meta">{{ section.org_name }}</div>{% endif %}
+                        {% if section.login_expiry_status %}
+                          <div>
+                            <span class="aiu-badge aiu-expiry-{{ section.login_expiry_status }}">{{ section.login_expiry_label }}</span>
+                          </div>
+                        {% endif %}
+                      {% else %}
+                        —
+                      {% endif %}
+                    </td>
+                    <td {% if section.overview_rows|length > 1 %}rowspan="{{ section.overview_rows|length }}"{% endif %}>
+                      {{ section.plan|default:"—" }}
+                      {% if section.lifetime_tokens != None %}
+                        <div class="now-meta">{{ section.lifetime_tokens|floatformat:"0g" }} lifetime tokens</div>
+                      {% endif %}
+                    </td>
+                    <td {% if section.overview_rows|length > 1 %}rowspan="{{ section.overview_rows|length }}"{% endif %}>
+                      <div>{{ section.freshness_label }}</div>
+                      {% if section.last_success_at %}
+                        <div class="now-meta">
+                          <time data-lt-local
+                                datetime="{{ section.last_success_iso }}">{{ section.last_success_at|utc|date:"Y-m-d H:i" }} UTC</time>
+                        </div>
+                      {% elif section.last_attempt_at %}
+                        <div class="now-meta">
+                          Attempted
+                          <time data-lt-local
+                                datetime="{{ section.last_attempt_iso }}">{{ section.last_attempt_at|utc|date:"Y-m-d H:i" }} UTC</time>
+                        </div>
+                      {% endif %}
+                      {% if section.last_error %}
+                        <div class="aiu-error">
+                          <span class="aiu-badge aiu-badge-error">Error</span>
+                          <span>{{ section.last_error }}</span>
+                        </div>
+                      {% endif %}
+                    </td>
                   {% endif %}
-                </td>
-                <td>
-                  <div>{{ section.freshness_label }}</div>
-                  {% if section.last_success_at %}
-                    <div class="now-meta">
-                      <time data-lt-local
-                            datetime="{{ section.last_success_iso }}">{{ section.last_success_at|utc|date:"Y-m-d H:i" }} UTC</time>
-                    </div>
-                  {% elif section.last_attempt_at %}
-                    <div class="now-meta">
-                      Attempted
-                      <time data-lt-local
-                            datetime="{{ section.last_attempt_iso }}">{{ section.last_attempt_at|utc|date:"Y-m-d H:i" }} UTC</time>
-                    </div>
-                  {% endif %}
-                  {% if section.last_error %}
-                    <div class="aiu-error">
-                      <span class="aiu-badge aiu-badge-error">Error</span>
-                      <span>{{ section.last_error }}</span>
-                    </div>
-                  {% endif %}
-                </td>
-              </tr>
-            {% endfor %}
-          </tbody>
+                </tr>
+              {% endfor %}
+            </tbody>
+          {% endfor %}
         </table>
       </section>
       {% for section in sections %}
