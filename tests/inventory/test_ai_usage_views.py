@@ -432,6 +432,11 @@ def test_ai_usage_page_full_rendering_claude_and_agy(
     assert "No reset time" in content
     assert "aiu-ideal-line" in content
     assert "aiu-reset-line" in content
+    assert '<th scope="col">Burn rate</th>' in content
+    assert '<span class="aiu-burn-rate">1.3x</span>' in content
+    assert '<span class="aiu-burn-rate">0.9x</span>' in content
+    assert '<span class="aiu-burn-rate">0.6x</span>' in content
+    assert 'rowspan="3"' in content
     assert "Ahead of pace" in content
     assert "Gemini Models — Weekly Limit<" in content
     assert "Limit Remaining" not in content
@@ -895,3 +900,48 @@ def test_limit_missing_from_the_latest_sample_keeps_its_history(admin_client: Cl
     (section,) = admin_client.get("/admin/ai-usage/?range=all&limits=all").context["sections"]
     assert [row.key for row in section.overview_limits] == ["five_hour"]
     assert [card.key for card in section.detail_limits] == ["five_hour", "old_limit"]
+
+
+def test_overview_burn_rate_states(admin_client: Client) -> None:
+    now = timezone.now()
+    dev = Device.objects.create(friendly_name="Desktop", first_seen=now, last_seen=now)
+    target = make_ai_usage_target(dev, os_user="alice", tool=AiUsageTarget.Tool.CLAUDE, last_success_at=now)
+    empty = make_ai_usage_target(dev, os_user="bob", tool=AiUsageTarget.Tool.CODEX)
+    make_ai_usage_sample(
+        target,
+        taken_at=now - timedelta(minutes=1),
+        limits=[
+            # 50% elapsed of 5h, 20% used -> 0.4x under-utilising.
+            ("five_hour", "", "5-hour", 0.20, now + timedelta(hours=2, minutes=30)),
+            # Exhausted: no numeric burn rate.
+            ("seven_day", "", "7-day", 1.05, now + timedelta(days=3)),
+            # Early (<2% elapsed of 7d = <3.36h): no numeric burn rate.
+            ("seven_day_early", "", "7-day early", 0.05, now + timedelta(days=7) - timedelta(minutes=30)),
+            # Stale (reset already passed): no numeric burn rate.
+            ("seven_day_stale", "", "7-day stale", 0.60, now - timedelta(hours=1)),
+            # No reset time: no burn rate and no pacing badge.
+            ("seven_day_sonnet", "", "7-day Sonnet", 0.0, None),
+        ],
+    )
+
+    response = admin_client.get("/admin/ai-usage/?limits=all")
+    assert response.status_code == 200
+    sections = {section.target_id: section for section in response.context["sections"]}
+    by_key = {row.key: row for row in sections[target.pk].overview_limits}
+
+    assert by_key["five_hour"].burn_rate == pytest.approx(0.4, abs=0.01)
+    assert by_key["five_hour"].burn_rate_label == "0.4x"
+    assert by_key["five_hour"].pacing_indicator == "0.4x burn rate, -30% vs pace"
+    for key in ("seven_day", "seven_day_early", "seven_day_stale", "seven_day_sonnet"):
+        assert by_key[key].burn_rate is None
+        assert by_key[key].burn_rate_label == ""
+    assert sections[empty.pk].overview_rows == (None,)
+
+    html = response.content.decode()
+    table_html = html.split('<table class="now-table aiu-table">', maxsplit=1)[1].split("</table>", maxsplit=1)[0]
+    assert '<span class="aiu-burn-rate">0.4x</span>' in table_html
+    assert 'title="0.4x burn rate, -30% vs pace"' in table_html
+    assert table_html.count("aiu-burn-rate") == 1
+    assert "Exhausted" in table_html
+    assert "Just started" in table_html
+    assert "Reset due" in table_html
