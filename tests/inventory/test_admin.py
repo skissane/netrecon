@@ -744,6 +744,25 @@ def test_device_list_owner_choices_queried_once(admin_client: Client) -> None:
     assert owner_queries(2) == owner_queries(5) == 2
 
 
+def test_activity_admin_search_matches_detail(admin_client: Client) -> None:
+    device = make_interface().device
+    cast = make_activity(device, data={"title": "Gott erhalte, Gott beschütze"})
+    window = make_activity(
+        device, source=Activity.Source.AW, subject="alice/window", data={"app": "firefox", "title": "Example"}
+    )
+    make_activity(device, start=T0 + timedelta(minutes=5), data={"title": "Something else"})
+    url = reverse("admin:inventory_activity_changelist")
+
+    def ids(term: str) -> set[int]:
+        response = admin_client.get(url, {"q": term})
+        return {obj.pk for obj in response.context["cl"].result_list}
+
+    assert ids("gott") == {cast.pk}
+    assert ids("beschütze") == {cast.pk}
+    assert ids("firefox") == {window.pk}
+    assert ids("example") == {window.pk}
+
+
 def test_activity_admin_attribution_display_and_filters(admin_client: Client) -> None:
     device = make_interface().device
     alice = make_owner("Alice", kind=Owner.Kind.PERSON)

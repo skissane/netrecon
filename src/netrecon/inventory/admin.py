@@ -1006,7 +1006,8 @@ class ActivityAdmin(ReadOnlyAdmin[Activity]):
     list_display_links = ("start",)
     list_filter = ("source", ActivityStateFilter, ActivityAttributionFilter, "attributed_to", "attributed_by")
     list_select_related = ("device", "attributed_to")
-    search_fields = ("device__friendly_name", "subject", "attributed_to__name")
+    # data__title and data__app are what the detail column shows.
+    search_fields = ("device__friendly_name", "subject", "attributed_to__name", "data__title", "data__app")
     date_hierarchy = "start"
     ordering = ("-start", "-pk")
 
