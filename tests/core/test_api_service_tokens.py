@@ -52,8 +52,8 @@ def test_trusted_service_token_reads(client: Client, rsa_keys: tuple[rsa.RSAPriv
     ("aud", "client_id", "reason"),
     [
         (REST_API_AUD, "other.access", "untrusted service token"),
-        (DEPLOY_AUD, CLIENT_ID, "aud mismatch"),
-        (AUD, CLIENT_ID, "aud mismatch"),
+        (DEPLOY_AUD, CLIENT_ID, "Audience doesn't match"),
+        (AUD, CLIENT_ID, "Audience doesn't match"),
     ],
 )
 def test_other_service_tokens_refused(
@@ -64,9 +64,10 @@ def test_other_service_tokens_refused(
     client_id: str,
     reason: str,
 ) -> None:
-    with caplog.at_level(logging.INFO, logger="netrecon.core.api_tokens"):
+    with caplog.at_level(logging.INFO, logger="netrecon.core"):
         assert get(client, service_jwt(rsa_keys[0], aud=aud, client_id=client_id)) == 401
-    assert f"rejected service token: {reason}" in caplog.text
+    assert "rejected service token" in caplog.text
+    assert reason in caplog.text
 
 
 @pytest.mark.django_db

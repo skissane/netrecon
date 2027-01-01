@@ -142,12 +142,13 @@ class ServiceTokenAuth(APIKeyHeader):
     def authenticate(self, request: HttpRequest, key: str | None) -> Any:
         if not key:
             return None
-        client_id, problem = cf_access.verify_rest_api_service_token(key)
+        # cf_access logs why a token fails; nothing from the token goes in these lines.
+        client_id = cf_access.verify_rest_api_service_token(key)[0]
         if client_id is None:
-            logger.info("rejected service token: %s", problem)
+            logger.info("rejected service token")
             return None
         if request.method not in SAFE_METHODS:
-            logger.warning("rejected service token %s: %s is read-only", client_id, request.method)
+            logger.warning("rejected service token: read-only")
             return None
         return ServiceToken(client_id)
 
