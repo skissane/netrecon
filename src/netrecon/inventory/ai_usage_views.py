@@ -35,7 +35,6 @@ from netrecon.inventory.views import format_utc_iso
 
 RESET_JITTER_TOLERANCE = timedelta(minutes=5)
 FALLBACK_DROP_THRESHOLD = 0.05
-MIN_ELAPSED_FOR_BURN_RATE = 0.02
 LOGIN_EXPIRY_WARNING_WINDOW = timedelta(days=3)
 MAX_SAMPLES_PER_TARGET = 2000
 
@@ -237,6 +236,15 @@ def detect_resets(points: Sequence[LimitPoint]) -> list[ResetMarker]:
     return resets
 
 
+def pace_status(pace_delta_pct: float) -> tuple[str, str]:
+    """Return the pacing badge's status and label, which go by pace delta, not by burn rate."""
+    if pace_delta_pct >= 5.0:
+        return "ahead", "Ahead of pace"
+    if pace_delta_pct <= -5.0:
+        return "under", "Under-utilising"
+    return "on_pace", "On pace"
+
+
 def build_burndown(points: Sequence[LimitPoint], *, window: timedelta | None, now: datetime) -> BurndownSummary | None:
     """Compute current-period burn-down and pacing metrics for a limit."""
     if not points or window is None or window <= timedelta(0):
@@ -286,23 +294,14 @@ def build_burndown(points: Sequence[LimitPoint], *, window: timedelta | None, no
             status = "exhausted"
             status_label = "Exhausted"
             indicator_label = f"{used_pct:.0f}% used"
-        elif elapsed_fraction < MIN_ELAPSED_FOR_BURN_RATE:
-            status = "early"
-            status_label = "Just started"
-            indicator_label = f"{pace_delta_pct:+.0f}% vs pace"
         else:
-            rate = used / elapsed_fraction
-            burn_rate = rate
-            if rate > 1.0:
-                projected_exhaustion_at = period_start + timedelta(seconds=window_seconds / rate)
-            # By pace delta alone: early in a period the burn rate swings on a point or two.
-            if pace_delta_pct >= 5.0:
-                status, status_label = "ahead", "Ahead of pace"
-            elif pace_delta_pct <= -5.0:
-                status, status_label = "under", "Under-utilising"
-            else:
-                status, status_label = "on_pace", "On pace"
-            indicator_label = f"{rate:.1f}x burn rate, {pace_delta_pct:+.0f}% vs pace"
+            if elapsed_fraction > 0.0:
+                burn_rate = used / elapsed_fraction
+                if burn_rate > 1.0:
+                    projected_exhaustion_at = period_start + timedelta(seconds=window_seconds / burn_rate)
+            status, status_label = pace_status(pace_delta_pct)
+            pace_label = f"{pace_delta_pct:+.0f}% vs pace"
+            indicator_label = f"{burn_rate:.1f}x burn rate, {pace_label}" if burn_rate is not None else pace_label
 
     return BurndownSummary(
         period_start=period_start,
