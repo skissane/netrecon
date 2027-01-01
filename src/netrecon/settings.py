@@ -441,10 +441,14 @@ USE_I18N = True
 USE_TZ = True
 
 STATIC_URL = "static/"
-# Gunicorn doesn't serve static files, so WhiteNoise does. The Docker image
-# sets NETRECON_STATIC_ROOT and runs collectstatic into it at build time;
-# elsewhere WhiteNoise serves from the apps' static directories while DEBUG is on.
+# The Docker build runs collectstatic so WhiteNoise can serve files named
+# by content hash. Development and tests have no manifest, so keep Django's defaults.
 STATIC_ROOT = os.environ.get("NETRECON_STATIC_ROOT")
+if STATIC_ROOT:
+    STORAGES = {
+        "default": {"BACKEND": "django.core.files.storage.FileSystemStorage"},
+        "staticfiles": {"BACKEND": "whitenoise.storage.CompressedManifestStaticFilesStorage"},
+    }
 
 # Send Django's and the app's logs to stderr, where Docker (and so journald)
 # collects them. Docker's journald driver timestamps every line, so the

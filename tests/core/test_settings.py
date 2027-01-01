@@ -1,4 +1,5 @@
 import os
+import runpy
 import stat
 from pathlib import Path
 
@@ -239,3 +240,20 @@ def test_env_client_ids(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setenv("NETRECON_TEST_IDS", "a1.access,b 2")
     with pytest.raises(ImproperlyConfigured, match="client IDs"):
         settings._env_client_ids("NETRECON_TEST_IDS")
+
+
+@pytest.mark.parametrize(("root", "debug"), [(None, "0"), ("", "0"), ("staticfiles", "0"), ("staticfiles", "1")])
+def test_static_storage(monkeypatch: pytest.MonkeyPatch, root: str | None, debug: str) -> None:
+    monkeypatch.setenv("NETRECON_DEBUG", debug)
+    if root is None:
+        monkeypatch.delenv("NETRECON_STATIC_ROOT", raising=False)
+    else:
+        monkeypatch.setenv("NETRECON_STATIC_ROOT", root)
+
+    config = runpy.run_path(settings.__file__)
+    if root:
+        storages = config["STORAGES"]
+        assert storages["default"]["BACKEND"] == "django.core.files.storage.FileSystemStorage"
+        assert storages["staticfiles"]["BACKEND"] == "whitenoise.storage.CompressedManifestStaticFilesStorage"
+    else:
+        assert "STORAGES" not in config

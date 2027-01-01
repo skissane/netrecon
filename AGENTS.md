@@ -33,7 +33,7 @@ When you change the CI workflow's steps, change the `ci` recipe to match.
 - `just test` runs the tests.
   `just coverage` runs them with a coverage report.
 - `just run` runs the development server against a database in the repository root.
-- `just docker-build` and `just docker-smoke` build the image and check it answers.
+- `just docker-build` and `just docker-smoke` build the image and check its health endpoint and the login page's hashed stylesheet, including immutable caching.
 - `just compose-check` validates `compose/compose.yaml` with the values in `compose/example.env`.
 - `just screenshots` saves light and dark screenshots of admin pages to the gitignored `screenshots/` directory.
   Install its Chromium first with `uv run --group screenshots playwright install chromium`.
