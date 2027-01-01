@@ -14,6 +14,10 @@ token that expires soon. If the
 account has no notification for expiring service tokens, it adds one that emails
 netrecon's users.
 
+With ``--rest-api``, it sets up the REST API's application (#303) the same way,
+except that it lets in netrecon's users too, and writes the token's secret to a
+file under ``local/`` instead of GitHub.
+
 A published app's service tokens (#285) are let in by a Service Auth policy on
 its own Access application. Tokens are found by name, and any that don't exist
 are created first. Their secrets, and rotated ones, are written to files under
@@ -37,7 +41,17 @@ from pathlib import Path
 from typing import Any
 from urllib.parse import urlsplit
 
-from netrecon.cloudflare import app_auds, app_tokens, check, deploy, dump, health_token, service_tokens, token_paths
+from netrecon.cloudflare import (
+    app_auds,
+    app_tokens,
+    check,
+    deploy,
+    dump,
+    health_token,
+    rest_api,
+    service_tokens,
+    token_paths,
+)
 from netrecon.cloudflare.api import Client, CloudflareError, JSONObject
 from netrecon.cloudflare.app_tokens import TokenChange
 from netrecon.cloudflare.published import ORIGIN, App, TokenPath
@@ -47,6 +61,9 @@ APP_ID = "{app_id}"
 REPO_ROOT = Path(__file__).resolve().parents[3]
 GITHUB_ENVIRONMENT = "deploy"
 DEPLOY_NAME = "netrecon deploy"
+REST_API_NAME = "netrecon REST API"
+# The file under app_tokens.SECRETS_DIR that the REST API token's secret is written to, without .env.
+REST_API_SECRET = "netrecon-rest-api"
 ALERT_NAME = "Expiring Access service tokens"
 SERVICE_AUTH_NAME = "netrecon service tokens"
 
@@ -121,11 +138,54 @@ class DeployChange:
 
 
 @dataclass
+class RestApiChange:
+    """The REST API application's changes: create it all, or its users' policy, refresh or rotate its tokens."""
+
+    hostname: str
+    emails: tuple[str, ...]
+    create: bool = False
+    # Changes to the existing application's policy for netrecon's users.
+    people: list[Change] = field(default_factory=list)
+    refresh: list[service_tokens.Token] = field(default_factory=list)
+    rotate: service_tokens.Token | None = None
+    alert_emails: list[str] = field(default_factory=list)
+
+    def descriptions(self) -> list[str]:
+        """The changes in Cloudflare, made before the tunnels'."""
+        if self.create:
+            lines = [
+                f"create service token {REST_API_NAME} {self.hostname}",
+                f"create Access application {rest_api.domain(self.hostname)}",
+                f'create Access policy "netrecon": allow {", ".join(self.emails)}',
+                f'create Access policy "{REST_API_NAME}": service auth for that token only',
+            ]
+        else:
+            lines = [change.description for change in self.people]
+            lines += [f"refresh service token {t.label} (expires {t.expires_at:%Y-%m-%d})" for t in self.refresh]
+        if self.rotate is not None:
+            lines.append(f"rotate service token {self.rotate.label}'s secret")
+        if self.alert_emails:
+            lines.append(f'create notification "{ALERT_NAME}": email {", ".join(self.alert_emails)}')
+        return lines
+
+    def host_flags(self) -> list[str]:
+        """The install flags netrecon's host needs for a new REST API application, without their values."""
+        return ["--cf-rest-api-aud=...", "--cf-rest-api-client-ids=..."] if self.create else []
+
+    def last(self) -> list[str]:
+        """What follows telling netrecon's host: writing a new secret."""
+        if self.create or self.rotate is not None:
+            return [f"write the REST API token's secret to {app_tokens.SECRETS_DIR / REST_API_SECRET}.env"]
+        return []
+
+
+@dataclass
 class Plan:
     access: list[Change] = field(default_factory=list)
     tunnels: dict[str, TunnelChange] = field(default_factory=dict)
     dns: list[Change] = field(default_factory=list)
     deploy: DeployChange | None = None
+    rest_api: RestApiChange | None = None
     tokens: TokenChange = field(default_factory=TokenChange)
     health: health_token.HealthTokenChange | None = None
     # netrecon's host, to pass new tokens' install flags to over SSH.
@@ -136,11 +196,15 @@ class Plan:
     def host_flags(self) -> list[str]:
         """The install flags netrecon's host needs, without their values."""
         flags = self.deploy.host_flags() if self.deploy is not None else []
+        flags += self.rest_api.host_flags() if self.rest_api is not None else []
         return flags + (["--cf-api-token=..."] if self.health is not None else [])
 
     def descriptions(self) -> list[str]:
         tunnels = [f"update tunnel {t.label}: {route}" for t in self.tunnels.values() for route in t.routes]
         deploys, last = (self.deploy.descriptions(), self.deploy.last()) if self.deploy is not None else ([], [])
+        if self.rest_api is not None:
+            deploys += self.rest_api.descriptions()
+            last += self.rest_api.last()
         healths, deletes = (self.health.descriptions(), self.health.last()) if self.health is not None else ([], [])
         host = []
         if flags := self.host_flags():
@@ -486,9 +550,12 @@ def _execute_rest(client: Client, plan: Plan, base: str, token_ids: Mapping[str,
     # New secrets go to GitHub last, once netrecon's host trusts the token, so a deploy can't start too early.
     # They go there even if a write fails, as Cloudflare never shows them again.
     secrets: list[JSONObject] = []
+    rest_api_secrets: list[JSONObject] = []
     try:
         if plan.deploy is not None:
             _execute_deploy(client, plan.deploy, base, created, secrets)
+        if plan.rest_api is not None:
+            _execute_rest_api(client, plan.rest_api, base, created, rest_api_secrets)
         for tunnel in plan.tunnels.values():
             _update_tunnel(client, tunnel, created)
         for change in plan.dns:
@@ -497,10 +564,12 @@ def _execute_rest(client: Client, plan: Plan, base: str, token_ids: Mapping[str,
         if plan.health is not None:
             health_token.create(client, plan.health)
         if plan.host_flags():
-            _configure_host(plan, created, secrets)
+            _configure_host(plan, created, secrets, rest_api_secrets)
         if plan.health is not None:
             health_token.delete_old(client, plan.health)
     finally:
+        for token in rest_api_secrets:
+            app_tokens.save_secret(REST_API_SECRET, token)
         if plan.deploy is not None:
             for token in secrets:
                 _store_token(plan.deploy.hostname, token)
@@ -517,7 +586,12 @@ def configure_host(host: str, flags: Sequence[str]) -> None:
         raise CloudflareError(f"{host}: netrecon-upgrade failed (exit {result.returncode})")
 
 
-def _configure_host(plan: Plan, created: Mapping[str, JSONObject], secrets: Sequence[JSONObject]) -> None:
+def _configure_host(
+    plan: Plan,
+    created: Mapping[str, JSONObject],
+    secrets: Sequence[JSONObject],
+    rest_api_secrets: Sequence[JSONObject] = (),
+) -> None:
     """Pass new tokens to netrecon's host, or print the command without --ssh.
 
     Over SSH, it prints the health token's secret only if the command fails, for running by hand.
@@ -529,6 +603,13 @@ def _configure_host(plan: Plan, created: Mapping[str, JSONObject], secrets: Sequ
             f"--cf-deploy-client-ids={secrets[0].get('client_id')}",
         ]
         shown += flags
+    if plan.rest_api is not None and plan.rest_api.create:
+        rest_api_flags = [
+            f"--cf-rest-api-aud={_created(created, rest_api.domain(plan.rest_api.hostname), 'aud')}",
+            f"--cf-rest-api-client-ids={rest_api_secrets[0].get('client_id')}",
+        ]
+        flags += rest_api_flags
+        shown += rest_api_flags
     if plan.health is not None:
         flags.append(f"--cf-api-token={plan.health.value}")
         shown.append("--cf-api-token=...")
@@ -596,13 +677,96 @@ def _execute_deploy(
     if change.rotate is not None:
         secrets.append(client.write("POST", f"{tokens}/{change.rotate.id}/rotate", {}))
     if change.alert_emails:
-        alert = {
-            "name": ALERT_NAME,
-            "alert_type": service_tokens.EXPIRY_ALERT_TYPE,
-            "enabled": True,
-            "mechanisms": {"email": [{"id": email} for email in change.alert_emails]},
+        _create_alert(client, base, change.alert_emails)
+
+
+def _execute_rest_api(
+    client: Client, change: RestApiChange, base: str, created: dict[str, JSONObject], secrets: list[JSONObject]
+) -> None:
+    """Make the REST API application's changes, adding each new secret to ``secrets`` for saving."""
+    tokens = f"{base}/access/service_tokens"
+    if change.create:
+        name = f"{REST_API_NAME} {change.hostname}"
+        token = client.write("POST", tokens, {"name": name, "duration": service_tokens.TOKEN_DURATION})
+        secrets.append(token)
+        domain = rest_api.domain(change.hostname)
+        app = client.write("POST", f"{base}/access/apps", {"type": "self_hosted", "domain": domain, "name": name})
+        created[domain] = app
+        policies = f"{base}/access/apps/{_created(created, domain, 'id')}/policies"
+        people = {
+            "name": "netrecon",
+            "decision": "allow",
+            "precedence": 1,
+            "include": [{"email": {"email": email}} for email in change.emails],
+            "exclude": [],
+            "require": [],
         }
-        client.write("POST", f"{base}/alerting/v3/policies", alert)
+        client.write("POST", policies, people)
+        policy = {
+            "name": REST_API_NAME,
+            "decision": service_tokens.NON_IDENTITY,
+            "precedence": 2,
+            "include": [{"service_token": {"token_id": _created({"": token}, "", "id")}}],
+            "exclude": [],
+            "require": [],
+        }
+        client.write("POST", policies, policy)
+    for people_change in change.people:
+        client.write(people_change.method, people_change.path, people_change.payload)
+    for expiring in change.refresh:
+        client.write("POST", f"{tokens}/{expiring.id}/refresh", {})
+    if change.rotate is not None:
+        secrets.append(client.write("POST", f"{tokens}/{change.rotate.id}/rotate", {}))
+    if change.alert_emails:
+        _create_alert(client, base, change.alert_emails)
+
+
+def _create_alert(client: Client, base: str, emails: Sequence[str]) -> None:
+    """Create the notification that emails ``emails`` about service tokens about to expire."""
+    alert = {
+        "name": ALERT_NAME,
+        "alert_type": service_tokens.EXPIRY_ALERT_TYPE,
+        "enabled": True,
+        "mechanisms": {"email": [{"id": email} for email in emails]},
+    }
+    client.write("POST", f"{base}/alerting/v3/policies", alert)
+
+
+def _alert_emails(plan: Plan, raw: JSONObject, target: App) -> list[str]:
+    """Who a new expiry notification should email, if the account has none and the plan doesn't add one yet."""
+    policies = raw.get("alert_policies")
+    if policies is None or service_tokens.has_expiry_alert(policies):
+        return []
+    if plan.deploy is not None and plan.deploy.alert_emails:
+        return []
+    return list(target.emails)
+
+
+def _plan_rest_api(plan: Plan, raw: JSONObject, target: App, base: str, *, rotate: bool) -> None:
+    """The REST API application's changes for netrecon at ``target``, in ``plan``."""
+    host = target.hostname
+    apps = rest_api.find_apps(raw, host)
+    if len(apps) > 1:
+        raise CloudflareError(f"multiple Access applications cover {rest_api.domain(host)}; edit by hand")
+    alert_emails = _alert_emails(plan, raw, target)
+    if not apps:
+        plan.rest_api = RestApiChange(host, target.emails, create=True, alert_emails=alert_emails)
+        _accept_new_path(plan, raw, target, base, rest_api.PATH, "the REST API application")
+        return
+    app = apps[0]
+    found = rest_api.drift(raw, host, now=datetime.now(UTC))
+    if found.problems:
+        raise CloudflareError(f"REST API application: {'; '.join(found.problems)}; edit by hand")
+    change = RestApiChange(host, target.emails, refresh=found.expiring, alert_emails=alert_emails)
+    if check.check_policies(app, set(target.emails)).status != check.OK:
+        path = f"{base}/access/apps/{app['id']}/policies"
+        change.people = _allow_policy(raw, target, path, app["policies"], app)
+    if rotate:
+        if len(found.allowed) != 1:
+            raise CloudflareError("REST API application lets in several service tokens; rotate by hand")
+        change.rotate = found.allowed[0]
+    if change.descriptions() or change.last():
+        plan.rest_api = change
 
 
 def _plan_deploy(plan: Plan, raw: JSONObject, target: App, base: str, *, rotate: bool) -> None:
@@ -611,8 +775,7 @@ def _plan_deploy(plan: Plan, raw: JSONObject, target: App, base: str, *, rotate:
     apps = deploy.find_apps(raw, host)
     if len(apps) > 1:
         raise CloudflareError(f"multiple Access applications cover {deploy.domain(host)}; edit by hand")
-    policies = raw.get("alert_policies")
-    alert_emails = [] if policies is None or service_tokens.has_expiry_alert(policies) else list(target.emails)
+    alert_emails = _alert_emails(plan, raw, target)
     if not apps:
         plan.deploy = DeployChange(host, create=True, alert_emails=alert_emails)
         _accept_new_path(plan, raw, target, base, deploy.PATH, "the deploy application")
@@ -645,8 +808,8 @@ def _plan_target(
     plan: Plan, raw: JSONObject, target: App, wanted_tunnel: str | None, own_hosts: Collection[str]
 ) -> None:
     report = check.check_target(raw, target)
-    # --deploy fixes the deploy application, if anything can.
-    if all(result.status == check.OK or result.name == check.DEPLOY for result in report.results):
+    # --deploy and --rest-api fix their applications, if anything can.
+    if all(result.status == check.OK or result.name in (check.DEPLOY, check.REST_API) for result in report.results):
         return
     base = f"/accounts/{raw['account']['id']}"
     before = len(plan.descriptions())
@@ -675,9 +838,12 @@ def make_plan(
     *,
     deploy_to: App | None = None,
     rotate: bool = False,
+    rest_api_to: App | None = None,
+    rotate_rest_api: bool = False,
     rotate_tokens: Sequence[str] = (),
 ) -> Plan:
-    """The changes for every app that fails its check, and for ``deploy_to``'s deploy application if given.
+    """The changes for every app that fails its check, and for ``deploy_to``'s deploy application if given,
+    and ``rest_api_to``'s REST API application.
 
     Any that can't be planned stops them all. ``rotate_tokens`` names published apps' tokens to rotate.
     """
@@ -693,6 +859,9 @@ def make_plan(
             raise CloudflareError(f"{target.hostname}: {e}") from e
     if deploy_to is not None:
         _plan_deploy(plan, working, deploy_to, f"/accounts/{raw['account']['id']}", rotate=rotate)
+    if rest_api_to is not None:
+        base = f"/accounts/{raw['account']['id']}"
+        _plan_rest_api(plan, working, rest_api_to, base, rotate=rotate_rest_api)
     listed = {name for target in targets for name in target.all_tokens}
     for name in dict.fromkeys(rotate_tokens):
         token = app_tokens.named_token(working, name) if name in listed else None
@@ -746,12 +915,15 @@ def run(client: Client, args: argparse.Namespace, targets: Sequence[App]) -> int
     raw = dump.fetch(client, args.account)
     own = [target for target in targets if not target.name]
     wants_deploy = args.deploy or args.rotate_deploy_token
+    wants_rest_api = args.rest_api or args.rotate_rest_api_token
     wants_health = args.health_token or args.rotate_health_token
     if wants_deploy and not own:
         raise CloudflareError("--deploy needs netrecon's own hostname")
+    if wants_rest_api and not own:
+        raise CloudflareError("--rest-api needs netrecon's own hostname")
     if wants_health and not own:
         raise CloudflareError("--health-token needs netrecon's own hostname")
-    if wants_deploy:
+    if wants_deploy or wants_rest_api:
         _add_alert_policies(client, raw)
     plan = make_plan(
         raw,
@@ -759,6 +931,8 @@ def run(client: Client, args: argparse.Namespace, targets: Sequence[App]) -> int
         args.tunnel,
         deploy_to=own[0] if wants_deploy else None,
         rotate=args.rotate_deploy_token,
+        rest_api_to=own[0] if wants_rest_api else None,
+        rotate_rest_api=args.rotate_rest_api_token,
         rotate_tokens=args.rotate_token,
     )
     plan.ssh_host = args.ssh

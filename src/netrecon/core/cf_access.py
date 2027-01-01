@@ -12,7 +12,7 @@ import json
 import logging
 import math
 import threading
-from collections.abc import Callable
+from collections.abc import Callable, Collection
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from enum import StrEnum
@@ -179,22 +179,52 @@ def deploy_is_enabled() -> bool:
     )
 
 
-def verify_service_token(token: str) -> tuple[str | None, str]:
-    """The client ID of the trusted service token that ``token`` (an Access JWT) is for, or None and why not.
+def rest_api_is_enabled() -> bool:
+    """Whether REST API clients with a service token are configured (team domain, API AUD and client IDs)."""
+    return bool(
+        settings.NETRECON_CF_ACCESS_TEAM_DOMAIN
+        and settings.NETRECON_CF_REST_API_AUD
+        and settings.NETRECON_CF_REST_API_CLIENT_IDS
+    )
 
-    Only the deploy endpoint's own Access application issues tokens for its AUD,
-    and a service token's JWT names its client ID in ``common_name``.
+
+def _trusted_client_id(token: str, *, aud: str, client_ids: Collection[str]) -> tuple[str | None, str]:
+    """The client ID of the trusted service token whose Access JWT for ``aud`` is ``token``, or None and why not.
+
+    A service token's JWT names its client ID in ``common_name``.
     """
-    if not deploy_is_enabled():
-        return None, "deploy off"
-    payload, reason = _decode(token, aud=settings.NETRECON_CF_DEPLOY_AUD, identity="common_name", log=True)
+    payload, reason = _decode(token, aud=aud, identity="common_name", log=True)
     if payload is None:
         return None, reason or "verification failed"
     client_id = str(payload["common_name"]).strip()
-    if client_id not in settings.NETRECON_CF_DEPLOY_CLIENT_IDS:
+    if client_id not in client_ids:
         logger.info("cf-access: untrusted service token")
         return None, "untrusted service token"
     return client_id, ""
+
+
+def verify_service_token(token: str) -> tuple[str | None, str]:
+    """The client ID of the trusted deploy service token that ``token`` (an Access JWT) is for, or None and why not.
+
+    Only the deploy endpoint's own Access application issues tokens for its AUD.
+    """
+    if not deploy_is_enabled():
+        return None, "deploy off"
+    return _trusted_client_id(
+        token, aud=settings.NETRECON_CF_DEPLOY_AUD, client_ids=settings.NETRECON_CF_DEPLOY_CLIENT_IDS
+    )
+
+
+def verify_rest_api_service_token(token: str) -> tuple[str | None, str]:
+    """The client ID of the trusted REST API service token that ``token`` (an Access JWT) is for, or None and why not.
+
+    Only the REST API's own Access application issues tokens for its AUD.
+    """
+    if not rest_api_is_enabled():
+        return None, "REST API service tokens off"
+    return _trusted_client_id(
+        token, aud=settings.NETRECON_CF_REST_API_AUD, client_ids=settings.NETRECON_CF_REST_API_CLIENT_IDS
+    )
 
 
 def verify_token(token: str) -> str | None:

@@ -64,6 +64,16 @@ def parse_args(argv: Sequence[str] | None) -> argparse.Namespace:
         help="give the deploy service token a new secret and store it (implies --deploy)",
     )
     action.add_argument(
+        "--rest-api",
+        action="store_true",
+        help="also set up the REST API's application and token, passing it to --ssh HOST and saving its secret",
+    )
+    action.add_argument(
+        "--rotate-rest-api-token",
+        action="store_true",
+        help="give the REST API service token a new secret and save it (implies --rest-api)",
+    )
+    action.add_argument(
         "--rotate-token",
         action="append",
         default=[],

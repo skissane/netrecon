@@ -57,6 +57,8 @@ def settings_rows() -> list[tuple[str, str]]:
         ("NETRECON_CF_API_TOKEN", "set" if settings.NETRECON_CF_API_TOKEN else ""),
         ("NETRECON_CF_DEPLOY_AUD", _show(settings.NETRECON_CF_DEPLOY_AUD)),
         ("NETRECON_CF_DEPLOY_CLIENT_IDS", _show(settings.NETRECON_CF_DEPLOY_CLIENT_IDS)),
+        ("NETRECON_CF_REST_API_AUD", _show(settings.NETRECON_CF_REST_API_AUD)),
+        ("NETRECON_CF_REST_API_CLIENT_IDS", _show(settings.NETRECON_CF_REST_API_CLIENT_IDS)),
         ("NETRECON_WEB_PORT", _show(settings.NETRECON_WEB_PORT)),
         ("ALLOWED_HOSTS", _show(settings.ALLOWED_HOSTS)),
         ("CSRF_TRUSTED_ORIGINS", _show(settings.CSRF_TRUSTED_ORIGINS)),

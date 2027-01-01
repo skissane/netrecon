@@ -14,7 +14,7 @@ about to expire.
 
 import functools
 import stat
-from collections.abc import Callable, Mapping
+from collections.abc import Callable, Collection, Mapping
 from dataclasses import asdict, dataclass
 from datetime import UTC, datetime, timedelta
 from enum import StrEnum
@@ -31,6 +31,7 @@ from django.utils import timezone
 from netrecon.cloudflare import api, dump, published
 from netrecon.cloudflare import check as cf_check
 from netrecon.cloudflare import deploy as cf_deploy
+from netrecon.cloudflare import rest_api as cf_rest_api
 from netrecon.cloudflare import service_tokens as cf_tokens
 from netrecon.cloudflare import token_paths as cf_paths
 from netrecon.collector import adb_server, oui, runner, sshkey
@@ -94,6 +95,7 @@ APP_GID = 10001
 CLOUDFLARE = "Cloudflare Access"
 CLOUDFLARE_UNVERIFIED = "skipped: could not verify Cloudflare configuration"
 CLOUDFLARE_DEPLOY = "Cloudflare deploy"
+CLOUDFLARE_REST_API = "Cloudflare REST API"
 CLOUDFLARE_DNS_UNREAD = "can't read DNS or Access organization"
 
 
@@ -233,8 +235,9 @@ def cloudflare_checks() -> list[Check]:
     details = functools.cache(_route_details)
     apps = PublishedApp.objects.filter(enabled=True)
     deploys = [check_cloudflare_deploy(routes, tokens)] if cf_access.deploy_is_enabled() else []
+    rest_apis = [check_cloudflare_rest_api(routes, tokens)] if cf_access.rest_api_is_enabled() else []
     published_apps = (check_published_app(app, routes, tokens, details) for app in apps)
-    return [check_cloudflare(routes, details), *deploys, *published_apps]
+    return [check_cloudflare(routes, details), *deploys, *rest_apis, *published_apps]
 
 
 def _cloudflare_client() -> api.Client:
@@ -331,31 +334,81 @@ def check_cloudflare_deploy(
     now: datetime | None = None,
 ) -> Check:
     """Whether the deploy application lets in only trusted service tokens, none expiring soon or disabled when idle."""
+    path = ServicePath(cf_deploy.PATH, "deploy", "--deploy")
+    aud, client_ids = settings.NETRECON_CF_DEPLOY_AUD, settings.NETRECON_CF_DEPLOY_CLIENT_IDS
+    return _check_service_path(CLOUDFLARE_DEPLOY, path, fetch_routes, fetch_tokens, aud, client_ids, now)
+
+
+def check_cloudflare_rest_api(
+    fetch_routes: Callable[[], api.JSONObject | None],
+    fetch_tokens: Callable[[str], api.JSONObject | None],
+    now: datetime | None = None,
+) -> Check:
+    """Whether the REST API application lets in only trusted service tokens, none expiring soon or disabled when idle.
+
+    Its policy for netrecon's users is ``netrecon-cf check``'s to judge.
+    """
+    path = ServicePath(cf_rest_api.PATH, "REST API", "--rest-api", identities=True)
+    aud, client_ids = settings.NETRECON_CF_REST_API_AUD, settings.NETRECON_CF_REST_API_CLIENT_IDS
+    return _check_service_path(CLOUDFLARE_REST_API, path, fetch_routes, fetch_tokens, aud, client_ids, now)
+
+
+@dataclass(frozen=True)
+class ServicePath:
+    """One of netrecon's own paths with an Access application for service tokens."""
+
+    path: str
+    label: str
+    # netrecon-cf apply's flag that sets it up.
+    flag: str
+    # Whether the application lets in people too.
+    identities: bool = False
+
+
+def _check_service_path(
+    name: str,
+    service: ServicePath,
+    fetch_routes: Callable[[], api.JSONObject | None],
+    fetch_tokens: Callable[[str], api.JSONObject | None],
+    aud: str,
+    client_ids: Collection[str],
+    now: datetime | None,
+) -> Check:
+    """Whether netrecon's application for ``service`` lets in only trusted tokens, none expiring soon or disabled."""
     routes = fetch_routes()
     if routes is None:
-        return Check(CLOUDFLARE_DEPLOY, Status.OK, CLOUDFLARE_UNVERIFIED)
-    aud = settings.NETRECON_CF_DEPLOY_AUD
-    hosts = [host for host in settings.NETRECON_PUBLIC_HOSTS if cf_deploy.app_aud(routes, host) == aud]
+        return Check(name, Status.OK, CLOUDFLARE_UNVERIFIED)
+    label = service.label
+    hosts = [host for host in settings.NETRECON_PUBLIC_HOSTS if cf_paths.app_aud(routes, host, service.path) == aud]
     if len(hosts) != 1:
-        return Check(CLOUDFLARE_DEPLOY, Status.FAILED, "expected one deploy application with the deploy AUD")
+        return Check(name, Status.FAILED, f"expected one {label} application with the {label} AUD")
     host = hosts[0]
     tokens = fetch_tokens(str(routes["account"]["id"]))
     config = routes if tokens is None else {**routes, **tokens}
     current = now or timezone.now()
-    found = cf_deploy.drift(config, host, aud=aud, client_ids=settings.NETRECON_CF_DEPLOY_CLIENT_IDS, now=current)
+    found = cf_paths.trusted_drift(
+        config,
+        host,
+        service.path,
+        label=label,
+        aud=aud,
+        client_ids=client_ids,
+        identities=service.identities,
+        now=current,
+    )
     if found.problems:
-        return Check(CLOUDFLARE_DEPLOY, Status.FAILED, f"{host}: {'; '.join(found.problems)}")
+        return Check(name, Status.FAILED, f"{host}: {'; '.join(found.problems)}")
     if tokens is None:
-        return Check(CLOUDFLARE_DEPLOY, Status.WARNING, f"{host}: can't list service tokens")
+        return Check(name, Status.WARNING, f"{host}: can't list service tokens")
     warnings = []
     if found.expiring:
         notes = "; ".join(cf_tokens.expiry_note(token, current) for token in found.expiring)
-        warnings.append(f"{notes}; run netrecon-cf apply --deploy")
+        warnings.append(f"{notes}; run netrecon-cf apply {service.flag}")
     if cleanup := cf_tokens.cleanup_note(config):
         warnings.append(cleanup)
     if warnings:
-        return Check(CLOUDFLARE_DEPLOY, Status.WARNING, "; ".join(warnings))
-    return Check(CLOUDFLARE_DEPLOY, Status.OK, f"{cf_deploy.domain(host)}: service auth for trusted tokens only")
+        return Check(name, Status.WARNING, "; ".join(warnings))
+    return Check(name, Status.OK, f"{cf_paths.domain(host, service.path)}: service auth for trusted tokens only")
 
 
 def check_published_app(

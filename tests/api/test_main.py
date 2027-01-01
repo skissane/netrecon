@@ -36,7 +36,9 @@ def test_docs(admin_client: Client) -> None:
         assert not {"api_key", "raw_output", "last_error", "content_id", "attribution_note", "os_user"} & set(
             component.get("properties", {})
         )
-    assert schema["components"]["securitySchemes"]["APITokenAuth"]["scheme"] == "bearer"
+    schemes = schema["components"]["securitySchemes"]
+    assert schemes["APITokenAuth"]["scheme"] == "bearer"
+    assert schemes["ServiceTokenAuth"] == {"type": "apiKey", "in": "header", "name": "Cf-Access-Jwt-Assertion"}
 
 
 RESOURCES = {
