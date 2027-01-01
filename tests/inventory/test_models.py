@@ -602,3 +602,23 @@ def test_activitywatch_target_owner_validation_and_set_null(interface: Interface
     alice.delete()
     person_target.refresh_from_db()
     assert person_target.owner is None
+
+
+@pytest.mark.parametrize(
+    ("source", "data", "expected"),
+    [
+        (Activity.Source.CAST, {"app_name": "YouTube", "content_id": "aBc_-123XyZ"}, "aBc_-123XyZ"),
+        (Activity.Source.CAST, {"app_name": "SmartTube Beta", "content_id": "aBc_-123XyZ"}, "aBc_-123XyZ"),
+        (Activity.Source.CAST, {"app_name": "YouTube Music", "content_id": "aBc_-123XyZ"}, "aBc_-123XyZ"),
+        (Activity.Source.CAST, {"app_name": "Example TV+", "content_id": "aBc_-123XyZ"}, None),
+        (Activity.Source.CAST, {"app_name": "YouTube", "content_id": "aBc_-123XyZ0"}, None),
+        (Activity.Source.CAST, {"app_name": "YouTube", "content_id": "aBc.-123XyZ"}, None),
+        (Activity.Source.CAST, {"app_name": "YouTube", "content_id": None}, None),
+        (Activity.Source.CAST, {"app_name": "YouTube"}, None),
+        (Activity.Source.AW, {"app_name": "YouTube", "content_id": "aBc_-123XyZ"}, None),
+    ],
+)
+def test_activity_youtube_url(source: str, data: dict[str, object], expected: str | None) -> None:
+    activity = Activity(source=source, data=data)
+    url = activity.youtube_url()
+    assert url == (f"https://www.youtube.com/watch?v={expected}" if expected else None)

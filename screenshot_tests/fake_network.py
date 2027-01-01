@@ -397,6 +397,10 @@ def create_schedules(now: datetime) -> None:
         )
 
 
+# A made-up YouTube video ID: 11 characters of letters, digits, "-" and "_".
+YOUTUBE_VIDEO_ID = "Exampl3_v1d"
+
+
 def _cast_activity(
     device: Device,
     now: datetime,
@@ -406,6 +410,7 @@ def _cast_activity(
     start_ago: timedelta,
     length: timedelta | None,
     player_state: str = CastStatus.PlayerState.PLAYING,
+    content_id: str | None = None,
 ) -> Activity:
     start = now - start_ago
     return make_activity(
@@ -413,7 +418,13 @@ def _cast_activity(
         subject=app,
         start=start,
         end=start + length if length is not None else None,
-        data={"app_name": app, "player_state": player_state, "title": title, "subtitle": subtitle},
+        data={
+            "app_name": app,
+            "player_state": player_state,
+            "content_id": content_id,
+            "title": title,
+            "subtitle": subtitle,
+        },
     )
 
 
@@ -467,7 +478,14 @@ def create_cast(network: FakeNetwork, now: datetime) -> None:
         CastStatus.PlayerState.PAUSED,
     )
     _cast_activity(
-        living, now, "YouTube", "How bridges are built", "Example Engineering", 26 * 60 * minutes, 18 * minutes
+        living,
+        now,
+        "YouTube",
+        "How bridges are built",
+        "Example Engineering",
+        26 * 60 * minutes,
+        18 * minutes,
+        content_id=YOUTUBE_VIDEO_ID,
     )
     _cast_activity(
         living, now, "YouTube", "[Unknown title: possibly YouTube Shorts?]", "", 27 * 60 * minutes, 11 * minutes

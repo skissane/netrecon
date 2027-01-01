@@ -655,6 +655,14 @@ class DeviceAdmin(admin.ModelAdmin[Device]):
         return _table(("Source", "Key", "Value", "MAC", "First seen", "Last seen"), rows)
 
 
+# An entry of a ModelAdmin's fields, as django-stubs types it.
+type _FieldGroup = str | list[str] | tuple[str, ...] | tuple[()]
+
+
+def _new_tab_link(url: str, text: str) -> SafeString:
+    return format_html('<a href="{}" target="_blank" rel="noopener noreferrer">{}</a>', url, text)
+
+
 class ReadOnlyAdmin[M: Model](admin.ModelAdmin[M]):
     """What the collector found or did: for looking at, not editing."""
 
@@ -1157,9 +1165,33 @@ class ActivityAdmin(ReadOnlyAdmin[Activity]):
     def state_display(self, activity: Activity) -> str:
         return activity.state_label()
 
+    @override
+    def get_readonly_fields(self, request: HttpRequest, obj: Activity | None = None) -> tuple[str, ...]:
+        fields = tuple(super().get_readonly_fields(request, obj))
+        if obj is not None and obj.youtube_url() is not None:
+            fields += ("youtube_link",)
+        return fields
+
+    # The YouTube link goes after the data it comes from, not at the end.
+    @override
+    def get_fields(self, request: HttpRequest, obj: Activity | None = None) -> list[_FieldGroup]:
+        fields: list[_FieldGroup] = list(super().get_fields(request, obj))
+        if "youtube_link" in fields and "data" in fields:
+            fields.remove("youtube_link")
+            fields.insert(fields.index("data") + 1, "youtube_link")
+        return fields
+
     @admin.display(description="detail")
     def detail_display(self, activity: Activity) -> str:
-        return activity.detail()
+        url = activity.youtube_url()
+        if url is None:
+            return activity.detail()
+        return _new_tab_link(url, activity.detail() or url)
+
+    @admin.display(description="YouTube video")
+    def youtube_link(self, activity: Activity) -> str:
+        url = activity.youtube_url()
+        return _new_tab_link(url, url) if url is not None else "—"
 
     # Unattributed first, then owners by name, then unknown.
     @admin.display(description="attribution", ordering=Concat("attribution", "attributed_to__name"))
