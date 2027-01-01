@@ -1,5 +1,4 @@
 import os
-import runpy
 import stat
 from pathlib import Path
 
@@ -242,18 +241,9 @@ def test_env_client_ids(monkeypatch: pytest.MonkeyPatch) -> None:
         settings._env_client_ids("NETRECON_TEST_IDS")
 
 
-@pytest.mark.parametrize(("root", "debug"), [(None, "0"), ("", "0"), ("staticfiles", "0"), ("staticfiles", "1")])
-def test_static_storage(monkeypatch: pytest.MonkeyPatch, root: str | None, debug: str) -> None:
-    monkeypatch.setenv("NETRECON_DEBUG", debug)
-    if root is None:
-        monkeypatch.delenv("NETRECON_STATIC_ROOT", raising=False)
-    else:
-        monkeypatch.setenv("NETRECON_STATIC_ROOT", root)
-
-    config = runpy.run_path(settings.__file__)
-    if root:
-        storages = config["STORAGES"]
-        assert storages["default"]["BACKEND"] == "django.core.files.storage.FileSystemStorage"
-        assert storages["staticfiles"]["BACKEND"] == "whitenoise.storage.CompressedManifestStaticFilesStorage"
-    else:
-        assert "STORAGES" not in config
+def test_storages_hash_collected_files_only() -> None:
+    assert settings._storages("/app/staticfiles")["staticfiles"]["BACKEND"].endswith(
+        "CompressedManifestStaticFilesStorage"
+    )
+    assert settings._storages("")["staticfiles"]["BACKEND"] == "django.contrib.staticfiles.storage.StaticFilesStorage"
+    assert settings._storages(None)["staticfiles"]["BACKEND"] == "django.contrib.staticfiles.storage.StaticFilesStorage"

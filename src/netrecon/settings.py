@@ -441,14 +441,31 @@ USE_I18N = True
 USE_TZ = True
 
 STATIC_URL = "static/"
-# The Docker build runs collectstatic so WhiteNoise can serve files named
-# by content hash. Development and tests have no manifest, so keep Django's defaults.
+# Gunicorn doesn't serve static files, so WhiteNoise does. The Docker image
+# sets NETRECON_STATIC_ROOT and runs collectstatic into it at build time;
+# elsewhere WhiteNoise serves from the apps' static directories while DEBUG is on.
 STATIC_ROOT = os.environ.get("NETRECON_STATIC_ROOT")
-if STATIC_ROOT:
-    STORAGES = {
+
+
+def _storages(static_root: str | None) -> dict[str, dict[str, str]]:
+    """Name collected static files by their contents' hash, so a new release's files have new URLs.
+
+    Otherwise a browser goes on using an old script for as long as a cache in front, such as
+    Cloudflare's Browser Cache TTL, tells it to, whatever whitenoise's own Cache-Control says.
+    Without collectstatic there's no manifest to name them from, so Django's default stays.
+    """
+    static = (
+        "whitenoise.storage.CompressedManifestStaticFilesStorage"
+        if static_root
+        else "django.contrib.staticfiles.storage.StaticFilesStorage"
+    )
+    return {
         "default": {"BACKEND": "django.core.files.storage.FileSystemStorage"},
-        "staticfiles": {"BACKEND": "whitenoise.storage.CompressedManifestStaticFilesStorage"},
+        "staticfiles": {"BACKEND": static},
     }
+
+
+STORAGES = _storages(STATIC_ROOT)
 
 # Send Django's and the app's logs to stderr, where Docker (and so journald)
 # collects them. Docker's journald driver timestamps every line, so the
