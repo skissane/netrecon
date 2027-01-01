@@ -5,6 +5,7 @@ import ipaddress
 from datetime import timedelta
 
 import pytest
+from django.contrib.auth.models import User
 from django.test import Client
 from django.urls import reverse
 
@@ -189,3 +190,48 @@ def test_merge_suggestions_page_shows_the_hint(admin_client: Client) -> None:
     assert reverse("interface_share", args=[dongle.pk]).encode() in page.content
     changelist = admin_client.get(reverse("admin:inventory_device_changelist"))
     assert b"Merge suggestions (1)" in changelist.content
+
+
+def test_share_page_refuses_a_shared_mac_and_a_stale_post(admin_client: Client) -> None:
+    dongle, _personal, _work = merged_history()
+    url = reverse("interface_share", args=[dongle.pk])
+    stale = admin_client.post(url, {"session-key": ["x"], "session-0": HOME})
+    assert stale["Location"] == url
+    assert not SharedMac.objects.exists()
+
+    plan = plan_sharing(dongle)
+    mark_shared(dongle, list(plan.defaults), session_keys=plan.session_keys())
+    again = admin_client.get(url)
+    assert again.status_code == 302
+
+
+def test_share_pages_need_device_permissions(client: Client) -> None:
+    dongle = make_interface(DONGLE)
+    User.objects.create_user("viewer", password="pw", is_staff=True)
+    client.login(username="viewer", password="pw")
+    assert client.get(reverse("interface_share", args=[dongle.pk])).status_code == 403
+
+
+def test_unmark_refused_on_two_laptops_redirects(admin_client: Client) -> None:
+    dongle, _personal, _work = merged_history()
+    plan = plan_sharing(dongle)
+    mark_shared(dongle, list(plan.defaults), session_keys=plan.session_keys())
+    shared = SharedMac.objects.get()
+
+    response = admin_client.post(reverse("shared_mac_unmark", args=[shared.pk]))
+
+    assert response["Location"] == shared.home_device.get_absolute_url()
+    assert SharedMac.objects.exists()
+
+
+def test_interface_admin_page_shows_shared_state(admin_client: Client) -> None:
+    dongle, _personal, _work = merged_history()
+    change = reverse("admin:inventory_interface_change", args=[dongle.pk])
+    assert reverse("interface_share", args=[dongle.pk]).encode() in admin_client.get(change).content
+
+    plan = plan_sharing(dongle)
+    mark_shared(dongle, list(plan.defaults), session_keys=plan.session_keys())
+    assert b"yes (shared)" in admin_client.get(change).content
+    home = Interface.objects.get(mac=DONGLE, device=SharedMac.objects.get().home_device)
+    home_change = reverse("admin:inventory_interface_change", args=[home.pk])
+    assert b"yes (home device)" in admin_client.get(home_change).content
