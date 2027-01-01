@@ -244,7 +244,7 @@ compose-check:
 docker-build:
     docker build --build-arg NETRECON_COMMIT_ID="$(git rev-parse HEAD)" -t netrecon .
 
-# Start the image from docker-build as the web service, and check /healthz/ answers through the published port
+# Check the web service's health and immutable hashed CSS through the published port
 docker-smoke:
     #!/usr/bin/env sh
     set -eu
@@ -253,20 +253,31 @@ docker-smoke:
     docker run -d --name "$name" -p 127.0.0.1::8000 netrecon \
       sh -c 'python manage.py migrate_with_backup && exec gunicorn netrecon.wsgi --config python:netrecon.gunicorn_conf --bind 0.0.0.0:8000 --worker-tmp-dir /dev/shm --no-control-socket' >/dev/null
     trap 'status=$?; [ "$status" -eq 0 ] || { docker logs "$name"; docker inspect -f "{{{{json .State}}" "$name"; }; docker rm -f "$name" >/dev/null' EXIT
-    url="http://$(docker port "$name" 8000/tcp | head -n 1)/healthz/"
+    base="http://$(docker port "$name" 8000/tcp | head -n 1)"
     i=0
-    until curl -fs -o /dev/null "$url"; do
+    until curl -fs -o /dev/null "$base/healthz/"; do
       if [ "$(docker inspect -f '{{{{.State.Running}}' "$name")" != true ]; then
         echo "docker-smoke: the container exited" >&2
         exit 1
       fi
       i=$((i + 1))
       if [ "$i" -ge 60 ]; then
-        echo "docker-smoke: no healthy response from $url" >&2
+        echo "docker-smoke: no healthy response from $base/healthz/" >&2
         exit 1
       fi
       sleep 1
     done
+    login=$(curl -fsS "$base/admin/login/")
+    css=$(printf '%s\n' "$login" | sed -nE 's|.*href="(/static/admin/css/base\.[0-9a-f]{12}\.css)".*|\1|p')
+    if [ -z "$css" ]; then
+      echo "docker-smoke: no hashed admin stylesheet on the login page" >&2
+      exit 1
+    fi
+    response=$(curl -sS -o /dev/null -w '%{http_code} %{content_type}|%{size_download} %header{cache-control}' "$base$css")
+    if ! printf '%s\n' "$response" | grep -Eiq '^200 text/css(;[^|]*)?\|[1-9][0-9]* .*\bimmutable\b'; then
+      echo "docker-smoke: expected nonempty immutable CSS from $css, got $response" >&2
+      exit 1
+    fi
     docker exec "$name" python manage.py collector --once
     docker exec "$name" nmap --version
     docker exec "$name" adb version

@@ -446,6 +446,27 @@ STATIC_URL = "static/"
 # elsewhere WhiteNoise serves from the apps' static directories while DEBUG is on.
 STATIC_ROOT = os.environ.get("NETRECON_STATIC_ROOT")
 
+
+def _storages(static_root: str | None) -> dict[str, dict[str, str]]:
+    """Name collected static files by their contents' hash, so a new release's files have new URLs.
+
+    Otherwise a browser goes on using an old script for as long as a cache in front, such as
+    Cloudflare's Browser Cache TTL, tells it to, whatever whitenoise's own Cache-Control says.
+    Without collectstatic there's no manifest to name them from, so Django's default stays.
+    """
+    static = (
+        "whitenoise.storage.CompressedManifestStaticFilesStorage"
+        if static_root
+        else "django.contrib.staticfiles.storage.StaticFilesStorage"
+    )
+    return {
+        "default": {"BACKEND": "django.core.files.storage.FileSystemStorage"},
+        "staticfiles": {"BACKEND": static},
+    }
+
+
+STORAGES = _storages(STATIC_ROOT)
+
 # Send Django's and the app's logs to stderr, where Docker (and so journald)
 # collects them. Docker's journald driver timestamps every line, so the
 # containers turn the timestamp off.
