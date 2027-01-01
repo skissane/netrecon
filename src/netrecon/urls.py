@@ -12,6 +12,7 @@ from netrecon.core.upgrade_views import start_upgrade, upgrade_page, upgrade_sta
 from netrecon.core.views import set_deploy_mode, set_fingerbank_api_key, settings_page
 from netrecon.inventory.adb_views import adb_page, adb_request_partial, remove_adb_target, request_adb
 from netrecon.inventory.ai_usage_views import ai_usage_page, set_limit_hidden
+from netrecon.inventory.shared_views import mark_shared_page, unmark_shared_view
 from netrecon.inventory.views import (
     acknowledge_all_events,
     acknowledge_event,
@@ -53,6 +54,12 @@ urlpatterns = [
     path("admin/devices/<int:device_id>/", admin.site.admin_view(device_detail_page), name="device_detail"),
     path("admin/devices/<int:device_id>/scan/", admin.site.admin_view(request_device_scan), name="device_scan"),
     path("admin/devices/<int:device_id>/scans/", htmx_admin_view(device_scans_partial), name="device_scans"),
+    path("admin/interfaces/<int:interface_id>/share/", admin.site.admin_view(mark_shared_page), name="interface_share"),
+    path(
+        "admin/shared-macs/<int:shared_id>/unmark/",
+        admin.site.admin_view(unmark_shared_view),
+        name="shared_mac_unmark",
+    ),
     path("admin/health/", admin.site.admin_view(health_page), name="health"),
     path("admin/health/run-all/", admin.site.admin_view(run_all_sources_now), name="health_run_all"),
     path("admin/health/run/<str:source>/", admin.site.admin_view(run_source_now), name="health_run_source"),

@@ -10,10 +10,44 @@
 {% endblock breadcrumbs %}
 {% block content %}
   <div id="content-main">
+    {% if shared_hints %}
+      <section class="module">
+        <h2>Possibly shared MACs</h2>
+        <table>
+          <thead>
+            <tr>
+              <th scope="col">MAC</th>
+              <th scope="col">Device</th>
+              <th scope="col">Evidence</th>
+              {% if can_merge %}<th scope="col"></th>{% endif %}
+            </tr>
+          </thead>
+          <tbody>
+            {% for hint in shared_hints %}
+              <tr>
+                <td>
+                  <code>{{ hint.interface.mac }}</code>
+                  {% if hint.usb_vendor %}({{ hint.interface.vendor }}, a USB-Ethernet chip vendor){% endif %}
+                </td>
+                <td>
+                  <a href="{{ hint.interface.device.get_absolute_url }}">{{ hint.interface.device }}</a>
+                </td>
+                <td>{{ hint.signals|join:"; " }}</td>
+                {% if can_merge %}
+                  <td>
+                    <a href="{% url 'interface_share' hint.interface.pk %}">Mark as shared</a>
+                  </td>
+                {% endif %}
+              </tr>
+            {% endfor %}
+          </tbody>
+        </table>
+      </section>
+    {% endif %}
     {% for suggestion in suggestions %}
       {% include "admin/inventory/device/merge_suggestion.html" %}
     {% empty %}
-      <p>No suggestions.</p>
+      {% if not shared_hints %}<p>No suggestions.</p>{% endif %}
     {% endfor %}
     {% if dismissed %}
       <details>

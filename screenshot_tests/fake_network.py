@@ -37,6 +37,10 @@ HOST_MAC = "00:00:5e:00:53:01"
 TV_MAC = "00:00:5e:00:53:10"
 BEDROOM_TV_MAC = "00:00:5e:00:53:11"
 HOST_IPS = ("192.0.2.10", "2001:db8:1::10")
+# A USB-Ethernet dongle that Alex moves between two laptops (#315).
+DONGLE_MAC = "00:00:5e:00:53:70"
+LAPTOP_HOSTKEY = "SHA256:Kp7mQ2vX9sLr4TnB8yWc3HfJ6dZa1GeU5oNiR0tMbVk"
+WORK_LAPTOP_HOSTKEY = "SHA256:Xe4Rb9LwT2nVq7KsP1mZc6HyD8fJa3GuE5oWiN0tQrY"
 
 
 @dataclass(frozen=True)
@@ -132,7 +136,11 @@ DEVICES: tuple[FakeDevice, ...] = (
         "Example Laptops Ltd",
         "192.0.2.31",
         ("2001:db8:1::31",),
-        (("mdns", "hostname", "alex-laptop.local"), ("ssh", "banner", "SSH-2.0-OpenSSH_10.2")),
+        (
+            ("mdns", "hostname", "alex-laptop.local"),
+            ("ssh", "banner", "SSH-2.0-OpenSSH_10.2"),
+            ("ssh", "hostkey_ed25519", LAPTOP_HOSTKEY),
+        ),
     ),
     FakeDevice(
         "Alex laptop Ethernet",
@@ -143,6 +151,16 @@ DEVICES: tuple[FakeDevice, ...] = (
         "192.0.2.32",
         (),
         (("wsd", "hostname", "ALEX-LAPTOP"),),
+    ),
+    FakeDevice(
+        "Alex's work laptop",
+        "Alex",
+        "computer",
+        "02:00:5e:00:53:33",
+        "",
+        "192.0.2.33",
+        (),
+        (("mdns", "hostname", "alex-work.local"),),
     ),
     FakeDevice(
         "Sam's phone",
@@ -261,6 +279,29 @@ def create_network(now: datetime) -> FakeNetwork:
         network.devices[fake.mac] = device
         network.interfaces[fake.mac] = interface
     return network
+
+
+def create_shared_dongle(network: FakeNetwork, now: datetime) -> Interface:
+    """The dongle, merged into Alex's laptop although the work laptop uses it too."""
+    laptop = network.devices["00:00:5e:00:53:31"]
+    start = now - timedelta(days=2)
+    dongle = make_interface(
+        DONGLE_MAC, device=laptop, first_seen=start, last_seen=now, vendor="Example USB Ethernet (Realtek)"
+    )
+    uses = (
+        (timedelta(days=2), timedelta(hours=9), "alex-work", WORK_LAPTOP_HOSTKEY),
+        (timedelta(hours=20), timedelta(hours=3), "alex-laptop", LAPTOP_HOSTKEY),
+        (timedelta(hours=6), timedelta(hours=6), "alex-work", WORK_LAPTOP_HOSTKEY),
+    )
+    for ago, length, hostname, hostkey in uses:
+        first = now - ago
+        make_sighting(dongle, "192.0.2.70", first_seen=first, duration=length)
+        for source, key, value in (("dhcp", "hostname", hostname), ("ssh", "hostkey_ed25519", hostkey)):
+            fact = make_fact(dongle, source, key, value, first_seen=first)
+            fact.last_seen = first + length
+            fact.save(update_fields=["last_seen"])
+    network.interfaces[DONGLE_MAC] = dongle
+    return dongle
 
 
 def create_heartbeat(now: datetime) -> None:

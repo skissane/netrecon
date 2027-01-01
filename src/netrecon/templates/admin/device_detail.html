@@ -138,6 +138,7 @@
               <th scope="col">First seen</th>
               <th scope="col">Last seen</th>
               {% if can_split %}<th scope="col"></th>{% endif %}
+              {% if can_share %}<th scope="col">Shared</th>{% endif %}
             </tr>
           </thead>
           <tbody>
@@ -146,6 +147,13 @@
                 <td class="dd-mono">
                   <a href="{% url 'admin:inventory_interface_change' iface.id %}">{{ iface.mac }}</a>
                   {% if iface.is_self %}<span class="dd-badge dd-badge-self">Self</span>{% endif %}
+                  {% if iface.shared == "home" %}
+                    <span class="dd-badge dd-badge-self">Shared: home</span>
+                  {% elif iface.shared %}
+                    <span class="dd-badge dd-badge-self">Shared</span>
+                  {% endif %}
+                  {% if iface.active %}<span class="dd-badge dd-badge-self">In use</span>{% endif %}
+                  {% if iface.hint %}<div class="dd-hint">Possibly shared: {{ iface.hint|join:"; " }}</div>{% endif %}
                 </td>
                 <td>{{ iface.vendor|default:"—" }}</td>
                 <td>
@@ -166,6 +174,19 @@
                 {% if can_split %}
                   <td>
                     {% if iface.can_split %}<a href="{% url 'admin:inventory_device_split' iface.id %}">Split</a>{% endif %}
+                  </td>
+                {% endif %}
+                {% if can_share %}
+                  <td>
+                    {% if iface.can_mark_shared %}
+                      <a href="{% url 'interface_share' iface.id %}">Mark as shared</a>
+                    {% elif iface.can_unmark %}
+                      <form method="post"
+                            action="{% url 'shared_mac_unmark' iface.shared_mac_id %}">
+                        {% csrf_token %}
+                        <button type="submit" class="dd-link-button">Unmark</button>
+                      </form>
+                    {% endif %}
                   </td>
                 {% endif %}
               </tr>

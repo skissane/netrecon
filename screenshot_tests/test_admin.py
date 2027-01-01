@@ -171,6 +171,7 @@ def network(admin: User, host: Path, commit: str, now: datetime) -> fake_network
     SchoolTerm.objects.create(jurisdiction=region, year=2026, term=1, start_date="2026-01-27", end_date="2026-04-02")
     _create_api_tokens(admin, now)
     _create_published_apps()
+    fake_network.create_shared_dongle(network, now)
     fake_network.create_heartbeat(now)
     fake_network.create_events(network, now)
     fake_network.create_cast(network, now)
@@ -406,6 +407,14 @@ def test_cloudflare(page: Page, settings: Settings, monkeypatch: pytest.MonkeyPa
     assert response is not None
     assert response.status == 200
     _screenshot(page, "cloudflare")
+
+
+def test_mark_shared(page: Page, network: fake_network.FakeNetwork) -> None:
+    """The preview of marking the dongle's MAC as shared, one row per session."""
+    response = page.goto(f"/admin/interfaces/{network.interfaces[fake_network.DONGLE_MAC].pk}/share/")
+    assert response is not None
+    assert response.status == 200
+    _screenshot(page, "mark-shared")
 
 
 def test_school_term_preview(page: Page) -> None:
