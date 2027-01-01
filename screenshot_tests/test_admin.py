@@ -356,6 +356,7 @@ def _screenshot(page: Page, name: str) -> None:
         ("/admin/core/schoolterm/", "school-terms"),
         ("/admin/core/schoolterm/import/", "import-school-terms"),
         ("/admin/cast/", "cast"),
+        ("/admin/inventory/activity/", "activities"),
         ("/admin/ai-usage/", "ai-usage"),
         ("/admin/ai-usage/?limits=all", "ai-usage-all-limits"),
         ("/admin/ai-usage/?hidden=1", "ai-usage-hidden-limits"),
@@ -381,6 +382,14 @@ def test_pages_menu(page: Page) -> None:
     page.goto("/admin/now/")
     page.locator("details.pages-menu > summary").click()
     _screenshot(page, "pages-menu")
+
+
+def test_youtube_activity(page: Page) -> None:
+    """A YouTube activity's page, which links to the video."""
+    page.goto("/admin/inventory/activity/")
+    page.locator("#result_list tr", has_text="How bridges are built").locator("th a").click()
+    page.get_by_text(f"https://www.youtube.com/watch?v={fake_network.YOUTUBE_VIDEO_ID}").wait_for()
+    _screenshot(page, "youtube-activity")
 
 
 def test_cloudflare(page: Page, settings: Settings, monkeypatch: pytest.MonkeyPatch) -> None:

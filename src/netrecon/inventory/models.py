@@ -6,6 +6,7 @@ the open interval while observations keep arriving within a gap of its
 ``last_seen``, and starts a new row otherwise. All times are UTC.
 """
 
+import re
 import zlib
 from datetime import datetime, timedelta
 from typing import Any, override
@@ -697,6 +698,22 @@ class Activity(models.Model):
             return title
         app = self._data_str("app")
         return f"{app}: {title}" if app and title else title or app
+
+    # YouTube's own app and SmartTube, a third-party YouTube player for Android TV.
+    _YOUTUBE_APP_NAMES = ("youtube", "smarttube")
+    _YOUTUBE_VIDEO_ID = re.compile(r"[A-Za-z0-9_-]{11}")
+
+    def youtube_url(self) -> str | None:
+        """The YouTube video a Cast activity played, when a YouTube player reported its video ID."""
+        if self.source != self.Source.CAST:
+            return None
+        app_name = self._data_str("app_name").casefold()
+        content_id = self._data_str("content_id")
+        if not any(name in app_name for name in self._YOUTUBE_APP_NAMES):
+            return None
+        if not self._YOUTUBE_VIDEO_ID.fullmatch(content_id):
+            return None
+        return f"https://www.youtube.com/watch?v={content_id}"
 
     @override
     def __str__(self) -> str:

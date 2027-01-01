@@ -649,6 +649,29 @@ def test_activity_admin_shows_state_and_links(admin_client: Client) -> None:
     assert ids("state=afk") == {afk.pk}
 
 
+def test_activity_admin_links_youtube_videos(admin_client: Client) -> None:
+    device = make_interface().device
+    video = make_activity(device, data={"app_name": "SmartTube", "content_id": "aBc_-123XyZ", "title": "Bridges"})
+    untitled = make_activity(device, data={"app_name": "YouTube", "content_id": "aBc_-123XyZ", "title": ""})
+    other_app = make_activity(device, data={"app_name": "Example TV+", "content_id": "aBc_-123XyZ", "title": "Show"})
+    bad_id = make_activity(device, data={"app_name": "YouTube", "content_id": "too-short", "title": "Short"})
+    link = '<a href="https://www.youtube.com/watch?v=aBc_-123XyZ" target="_blank" rel="noopener noreferrer">'
+    listing = admin_client.get(reverse("admin:inventory_activity_changelist")).content.decode()
+    assert f"{link}Bridges</a>" in listing
+    assert f"{link}https://www.youtube.com/watch?v=aBc_-123XyZ</a>" in listing
+    assert listing.count(link) == 2
+
+    def change_page(activity: Activity) -> str:
+        return admin_client.get(reverse("admin:inventory_activity_change", args=[activity.pk])).content.decode()
+
+    assert link in change_page(video)
+    assert "YouTube video" in change_page(untitled)
+    for activity in (other_app, bad_id):
+        page = change_page(activity)
+        assert "youtube.com" not in page
+        assert "YouTube video" not in page
+
+
 def test_owner_admin_crud_and_validation(admin_client: Client) -> None:
     add_url = reverse("admin:inventory_owner_add")
     changelist_url = reverse("admin:inventory_owner_changelist")
