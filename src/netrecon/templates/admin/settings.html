@@ -4,7 +4,7 @@
 
 {% comment %}
   The current session (including any Cloudflare Access JWT), the settings this
-  install runs with (core/views.py), the optional Fingerbank API key, the
+  install runs with (core/views.py), what CI's deploys do, the optional Fingerbank API key, the
   SSH client key with the ActivityWatch desktop setup command, and the adb key.
 {% endcomment %}
 {% block extrahead %}
@@ -178,6 +178,43 @@
           </tr>
         </tbody>
       </table>
+    </section>
+    <section class="module">
+      <h2>CI deploys</h2>
+      <p>
+        What CI's <code>deploy</code> job does with each master commit.
+        Notify only runs the update check, so <a href="{% url 'upgrade' %}">Upgrade</a> offers the commit.
+      </p>
+      {% if not deploy_enabled %}
+        <p>Deploy endpoint not configured.</p>
+      {% endif %}
+      <p>
+        Mode: <strong>{{ deploy_mode.label }}</strong>
+        {% if deploy_settings and deploy_settings.updated_at %}
+          (set by <code>{{ deploy_settings.updated_by }}</code>,
+          <time data-lt-local
+                datetime="{{ deploy_settings.updated_at|utc|date:'c' }}">{{ deploy_settings.updated_at|utc|date:"Y-m-d H:i" }} UTC</time>)
+        {% else %}
+          (default)
+        {% endif %}
+      </p>
+      {% if can_edit_deploy_mode %}
+        <form method="post" action="{% url 'settings_deploy_mode' %}">
+          {% csrf_token %}
+          <p>
+            {% for value, label in deploy_modes %}
+              <label>
+                <input type="radio"
+                       name="mode"
+                       value="{{ value }}"
+                       {% if value == deploy_mode %}checked{% endif %}>
+                {{ label }}
+              </label>
+            {% endfor %}
+            <button type="submit" class="button">Save mode</button>
+          </p>
+        </form>
+      {% endif %}
     </section>
     <section class="module">
       <h2>Fingerbank API</h2>

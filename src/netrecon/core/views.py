@@ -1,5 +1,6 @@
 """The admin's Settings page, showing the settings this install runs with and
-letting superusers manage the optional Fingerbank API key."""
+letting superusers manage the optional Fingerbank API key and what CI's
+deploys do."""
 
 import shlex
 from collections.abc import Iterable
@@ -12,11 +13,13 @@ from django.core.exceptions import PermissionDenied
 from django.http import HttpRequest, HttpResponse
 from django.shortcuts import redirect
 from django.template.response import TemplateResponse
+from django.utils import timezone
 from django.views.decorators.http import require_POST
 
 from netrecon.collector import adb_server, sshkey
 from netrecon.collector.sources import fingerbank
 from netrecon.core import cf_access, version
+from netrecon.core.models import DeploySettings
 
 PASSWORD_BACKEND_PATH = "django.contrib.auth.backends.ModelBackend"
 
@@ -197,6 +200,11 @@ def settings_page(request: HttpRequest) -> HttpResponse:
         "aw_setup_command": aw_setup_command(ssh_public_key) if ssh_public_key else "",
         "ai_usage_setup_command": ai_usage_setup_command(ssh_public_key) if ssh_public_key else "",
         "cf_api_token_set": bool(settings.NETRECON_CF_API_TOKEN),
+        "deploy_settings": DeploySettings.objects.filter(pk=1).first(),
+        "deploy_mode": DeploySettings.current_mode(),
+        "deploy_modes": DeploySettings.Mode.choices,
+        "deploy_enabled": cf_access.deploy_is_enabled(),
+        "can_edit_deploy_mode": request.user.is_superuser,
     }
     return TemplateResponse(request, "admin/settings.html", context)
 
@@ -224,4 +232,19 @@ def set_fingerbank_api_key(request: HttpRequest) -> HttpResponse:
             messages.error(request, f"Could not save Fingerbank API key: {error}")
         else:
             messages.success(request, "Fingerbank API key saved.")
+    return redirect("settings")
+
+
+@require_POST
+def set_deploy_mode(request: HttpRequest) -> HttpResponse:
+    if not request.user.is_superuser:
+        raise PermissionDenied
+    mode = request.POST.get("mode", "")
+    if mode not in DeploySettings.Mode.values:
+        messages.error(request, f"unknown deploy mode: {mode}")
+        return redirect("settings")
+    DeploySettings.objects.update_or_create(
+        pk=1, defaults={"mode": mode, "updated_at": timezone.now(), "updated_by": request.user.get_username()}
+    )
+    messages.success(request, f"deploy mode: {DeploySettings.Mode(mode).label.lower()}")
     return redirect("settings")

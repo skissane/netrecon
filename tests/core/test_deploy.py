@@ -12,6 +12,7 @@ from pytest_django.fixtures import Settings
 
 from netrecon.collector.sources import update_check
 from netrecon.core import cf_access, deploy, upgrade
+from netrecon.core.models import DeploySettings
 from netrecon.inventory.models import UpdateCheckState
 from tests.core.cf_jwt import AUD, TEAM_DOMAIN, sign_jwt
 from tests.core.test_upgrade_views import SHA_NEW, SHA_OLD, _write_upgrade_dir
@@ -24,7 +25,9 @@ type CheckResult = tuple[UpdateCheckState.Status, str, bool] | None
 
 
 @pytest.fixture
-def deploy_on(settings: Settings, tmp_path: Path, mock_jwks: dict[str, Any]) -> Path:
+def deploy_on(settings: Settings, tmp_path: Path, mock_jwks: dict[str, Any], db: None) -> Path:
+    """Deploys on, in upgrade mode."""
+    DeploySettings.objects.create(pk=1, mode=DeploySettings.Mode.UPGRADE)
     settings.NETRECON_CF_ACCESS_TEAM_DOMAIN = TEAM_DOMAIN
     settings.NETRECON_CF_ACCESS_AUD = AUD
     settings.NETRECON_CF_DEPLOY_AUD = DEPLOY_AUD
@@ -111,6 +114,38 @@ def test_deploy_requests_upgrade(client: Client, deploy_on: Path, token: str, ch
         "phases": [],
     }
     assert "no-cache" in response["Cache-Control"]
+
+
+@pytest.mark.django_db
+def test_notify_mode_only_runs_the_check(
+    client: Client, deploy_on: Path, token: str, checks: list[CheckResult]
+) -> None:
+    DeploySettings.objects.filter(pk=1).update(mode=DeploySettings.Mode.NOTIFY)
+    checks.append(AVAILABLE)
+    status, body = post(client, token, {"sha": SHA_NEW})
+    assert (status, body) == (200, {"result": "notified", "detail": "notify mode: 2222222 available"})
+    assert request_file(deploy_on) is None
+    state = UpdateCheckState.objects.get(pk=1)
+    assert (state.target_sha, state.status) == (SHA_NEW, UpdateCheckState.Status.UPDATE_AVAILABLE)
+
+    # The same answers as in upgrade mode when the commit isn't on offer.
+    checks.append((UpdateCheckState.Status.UPDATE_AVAILABLE, SHA_NEWER, True))
+    assert post(client, token, {"sha": SHA_NEW}) == (200, {"result": "superseded", "detail": "master is at 3333333"})
+    assert post(client, token, {"sha": SHA_OLD}) == (200, {"result": "current", "detail": "running 1111111"})
+
+    # A failing preflight doesn't stop the check.
+    _write_upgrade_dir(deploy_on, preflight_ok=False, preflight_reason="/opt/netrecon/current: no release installed")
+    checks.append(AVAILABLE)
+    assert post(client, token, {"sha": SHA_NEW})[1]["result"] == "notified"
+    assert checks == []
+
+
+@pytest.mark.django_db
+def test_notify_is_the_default() -> None:
+    assert DeploySettings.current_mode() == DeploySettings.Mode.NOTIFY
+    DeploySettings.objects.create(pk=1, mode=DeploySettings.Mode.UPGRADE)
+    assert DeploySettings.current_mode() == DeploySettings.Mode.UPGRADE
+    assert str(DeploySettings.objects.get(pk=1)) == "Deploy settings (upgrade)"
 
 
 @pytest.mark.parametrize(

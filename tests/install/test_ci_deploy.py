@@ -170,6 +170,17 @@ def test_superseded_is_not_a_failure(posts: list[Answer], gets: list[Answer]) ->
     assert out.splitlines()[-1] == "::notice::2222222 superseded; a later commit's deploy covers it"
 
 
+def test_notified_doesnt_wait() -> None:
+    fake = FakeNetrecon([(200, {"result": "notified", "detail": "notify mode: 2222222 available"})], [])
+    code, out = run(fake)
+    assert code == 0, out
+    assert out.splitlines() == [
+        "deploy: notified: notify mode: 2222222 available",
+        "::notice::2222222 not deployed: notify mode",
+    ]
+    assert [request[0] for request in fake.requests] == ["POST"]
+
+
 @pytest.mark.parametrize(
     ("posts", "gets", "error"),
     [

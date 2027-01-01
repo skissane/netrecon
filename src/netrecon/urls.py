@@ -9,7 +9,7 @@ from netrecon.core.deploy_views import deploy_status_view, start_deploy_view
 from netrecon.core.health import healthz
 from netrecon.core.htmx import htmx_admin_view
 from netrecon.core.upgrade_views import start_upgrade, upgrade_page, upgrade_status_partial
-from netrecon.core.views import set_fingerbank_api_key, settings_page
+from netrecon.core.views import set_deploy_mode, set_fingerbank_api_key, settings_page
 from netrecon.inventory.adb_views import adb_page, adb_request_partial, remove_adb_target, request_adb
 from netrecon.inventory.ai_usage_views import ai_usage_page, set_limit_hidden
 from netrecon.inventory.views import (
@@ -67,6 +67,7 @@ urlpatterns = [
         admin.site.admin_view(set_fingerbank_api_key),
         name="settings_fingerbank_key",
     ),
+    path("admin/settings/deploy-mode/", admin.site.admin_view(set_deploy_mode), name="settings_deploy_mode"),
     path("admin/", admin.site.urls),
     # For CI's service token only, ahead of the API's own URLs (see core/deploy_views.py).
     path("api/v1/deploy/", start_deploy_view, name="deploy"),
