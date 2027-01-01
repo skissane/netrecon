@@ -11,7 +11,7 @@ from dataclasses import dataclass
 from datetime import datetime
 from typing import Any, Literal
 
-from netrecon.cloudflare import deploy, dump, service_tokens, token_paths
+from netrecon.cloudflare import deploy, dump, rest_api, service_tokens, token_paths
 from netrecon.cloudflare.api import JSONObject
 from netrecon.cloudflare.published import App, TokenPath
 
@@ -32,6 +32,7 @@ TUNNEL_INGRESS = "Tunnel ingress"
 TUNNEL_ACCESS = "Tunnel Access"
 DNS = "DNS"
 DEPLOY = "Deploy app"
+REST_API = "REST API app"
 SERVICE_TOKENS = "Service tokens"
 TOKEN_PATHS = "Service token paths"
 
@@ -56,6 +57,8 @@ class CheckReport:
     aud: str | None
     # install.py's flags for the deploy application, if there's one.
     deploy_flags: str | None = None
+    # And for the REST API application, if there's one.
+    rest_api_flags: str | None = None
     # The AUDs of the app's service token paths' applications, by path, for those that exist.
     path_auds: tuple[tuple[str, str], ...] = ()
 
@@ -530,8 +533,12 @@ def access_enabled(rule: Mapping[str, Any]) -> bool:
 
 
 def path_audiences(config: Mapping[str, Any], hostname: str, paths: Iterable[str] = ()) -> list[str]:
-    """The AUDs of the applications for paths of ``hostname`` that exist: the deploy path's, then ``paths``'."""
-    found = [deploy.app_aud(config, hostname), *(token_paths.app_aud(config, hostname, path) for path in paths)]
+    """The AUDs of the applications for paths of ``hostname`` that exist: deploy's, the REST API's, then ``paths``'."""
+    found = [
+        deploy.app_aud(config, hostname),
+        rest_api.app_aud(config, hostname),
+        *(token_paths.app_aud(config, hostname, path) for path in paths),
+    ]
     return [aud for aud in found if aud]
 
 
@@ -564,7 +571,7 @@ def check_config(
     """Validate a normalized Cloudflare configuration dump against what netrecon, or another app, needs.
 
     A check that depends on an earlier one that found nothing to check is left out.
-    The deploy application is checked only if there's one at ``hostname``, and
+    The deploy and REST API applications are checked only if there's one at ``hostname``, and
     service tokens only if the app lists some or its application lets some in.
     Each of ``paths`` has an application of its own for its tokens.
     ``expected_aud`` is the AUD the app itself trusts, if known, and
@@ -601,6 +608,8 @@ def check_config(
         results.append(check_dns(config, norm_hostname, tunnel))
     if deploy.find_apps(config, norm_hostname):
         results.append(check_deploy(config, norm_hostname, now))
+    if rest_api.find_apps(config, norm_hostname):
+        results.append(check_rest_api(config, norm_hostname, expected_emails, now))
 
     path_auds = {path.path: token_paths.app_aud(config, norm_hostname, path.path) for path in paths}
     return CheckReport(
@@ -608,6 +617,7 @@ def check_config(
         team_domain=team if app is not None else None,
         aud=aud,
         deploy_flags=deploy.install_flags(config, norm_hostname),
+        rest_api_flags=rest_api.install_flags(config, norm_hostname),
         path_auds=tuple((path, found) for path, found in path_auds.items() if found),
     )
 
@@ -624,6 +634,25 @@ def check_deploy(config: Mapping[str, Any], hostname: str, now: datetime | None 
         return CheckResult(DEPLOY, FAILED, "; ".join(problems))
     names = ", ".join(token.name or token.id for token in found.allowed) or "service tokens"
     return CheckResult(DEPLOY, OK, f"{deploy.domain(hostname)} lets in only {names}")
+
+
+def check_rest_api(
+    config: Mapping[str, Any], hostname: str, emails: set[str], now: datetime | None = None
+) -> CheckResult:
+    """The REST API application: Service Auth for service tokens and netrecon's users, none expiring or cleaned up."""
+    found = rest_api.drift(config, hostname, now=now)
+    problems = found.problems + [
+        service_tokens.expiry_note(token, now or datetime.now().astimezone()) for token in found.expiring
+    ]
+    app = rest_api.find_app(config, hostname)
+    if app is not None and (people := check_policies(app, emails)).status != OK:
+        problems.append(people.detail)
+    if note := service_tokens.cleanup_note(config):
+        problems.append(note)
+    if problems:
+        return CheckResult(REST_API, FAILED, "; ".join(problems))
+    names = ", ".join(token.name or token.id for token in found.allowed) or "service tokens"
+    return CheckResult(REST_API, OK, f"{rest_api.domain(hostname)} lets in {names} and {', '.join(sorted(emails))}")
 
 
 def check_token_paths(
@@ -669,8 +698,8 @@ def check_service_tokens(
 
 def _install_flags(report: CheckReport) -> list[str]:
     if report.team_domain and report.aud:
-        deploy_flags = f" {report.deploy_flags}" if report.deploy_flags else ""
-        return [f"install.py --cf-access-team={report.team_domain} --cf-access-aud={report.aud}{deploy_flags}"]
+        extra = "".join(f" {flags}" for flags in (report.deploy_flags, report.rest_api_flags) if flags)
+        return [f"install.py --cf-access-team={report.team_domain} --cf-access-aud={report.aud}{extra}"]
     if report.aud:
         return [f"install.py --cf-access-aud={report.aud} (team domain missing)"]
     if report.team_domain:

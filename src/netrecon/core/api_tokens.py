@@ -9,20 +9,26 @@ scope and can be revoked.
 
 The token is shown once, when ``create_token`` makes it (the ``api_token``
 management command, or the admin's API token page), and never stored.
+
+Through Cloudflare Access, a client can instead show a service token that the
+API's own Access application lets in (#303). Access vouches for it with a JWT,
+and ``ServiceTokenAuth`` accepts one whose client ID netrecon trusts, for
+reading only.
 """
 
 import datetime
 import logging
 import secrets
+from dataclasses import dataclass
 from typing import Any, override
 
 import jwt
 from django.contrib.auth.models import User
 from django.http import HttpRequest
 from django.utils import timezone
-from ninja.security import HttpBearer, SessionAuthSuperUser
+from ninja.security import APIKeyHeader, HttpBearer, SessionAuthSuperUser
 
-from netrecon.core import jwt_auth
+from netrecon.core import cf_access, jwt_auth
 from netrecon.core.models import APIToken
 
 logger = logging.getLogger(__name__)
@@ -109,7 +115,45 @@ class APITokenAuth(HttpBearer):
         return row
 
 
-# Every API endpoint accepts an API token or a logged-in superuser's session
-# (so the API can be tried from the browser; Ninja checks CSRF for unsafe
-# methods with a session). The API's data is what the admin shows superusers.
-API_AUTH = [APITokenAuth(), SessionAuthSuperUser()]
+@dataclass(frozen=True)
+class ServiceToken:
+    """A Cloudflare Access service token that the REST API trusts."""
+
+    client_id: str
+
+
+class ServiceTokenAuth(APIKeyHeader):
+    """Ninja auth: the JWT Cloudflare Access sends for a trusted service token.
+
+    On success, ``request.auth`` is the ``ServiceToken``. It allows only reads,
+    whatever the endpoint. A request with an ``Authorization`` header is left to
+    ``APITokenAuth``, so a bad API token isn't rescued by a service token.
+    """
+
+    param_name = cf_access.HEADER_NAME
+
+    @override
+    def __call__(self, request: HttpRequest) -> Any:
+        if not cf_access.rest_api_is_enabled() or "Authorization" in request.headers:
+            return None
+        return super().__call__(request)
+
+    @override
+    def authenticate(self, request: HttpRequest, key: str | None) -> Any:
+        if not key:
+            return None
+        client_id, problem = cf_access.verify_rest_api_service_token(key)
+        if client_id is None:
+            logger.info("rejected service token: %s", problem)
+            return None
+        if request.method not in SAFE_METHODS:
+            logger.warning("rejected service token %s: %s is read-only", client_id, request.method)
+            return None
+        return ServiceToken(client_id)
+
+
+# Every API endpoint accepts an API token, a trusted Cloudflare Access service
+# token, or a logged-in superuser's session (so the API can be tried from the
+# browser; Ninja checks CSRF for unsafe methods with a session). The API's data
+# is what the admin shows superusers.
+API_AUTH = [APITokenAuth(), ServiceTokenAuth(), SessionAuthSuperUser()]

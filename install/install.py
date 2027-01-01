@@ -137,6 +137,8 @@ CF_ACCESS_AUD_KEY = "NETRECON_CF_ACCESS_AUD"
 CF_TOKEN_KEY = "NETRECON_CF_API_TOKEN"
 CF_DEPLOY_AUD_KEY = "NETRECON_CF_DEPLOY_AUD"
 CF_DEPLOY_CLIENTS_KEY = "NETRECON_CF_DEPLOY_CLIENT_IDS"
+CF_REST_API_AUD_KEY = "NETRECON_CF_REST_API_AUD"
+CF_REST_API_CLIENTS_KEY = "NETRECON_CF_REST_API_CLIENT_IDS"
 OPTIONAL_KEYS = (
     PUBLIC_HOSTS_KEY,
     CF_ACCESS_TEAM_KEY,
@@ -144,6 +146,8 @@ OPTIONAL_KEYS = (
     CF_TOKEN_KEY,
     CF_DEPLOY_AUD_KEY,
     CF_DEPLOY_CLIENTS_KEY,
+    CF_REST_API_AUD_KEY,
+    CF_REST_API_CLIENTS_KEY,
 )
 # A Cloudflare Access service token's client ID.
 CLIENT_ID = re.compile(r"[A-Za-z0-9._-]+")
@@ -943,13 +947,28 @@ def parse_cf_deploy_aud(text: str) -> str:
     return parse_aud("--cf-deploy-aud", text)
 
 
-def parse_cf_deploy_client_ids(text: str) -> str:
-    """``--cf-deploy-client-ids``'s comma-separated service token client IDs."""
+def parse_client_ids(flag: str, text: str) -> str:
+    """Comma-separated service token client IDs."""
     ids = [value.strip() for value in text.split(",") if value.strip()]
     for value in ids:
         if not CLIENT_ID.fullmatch(value):
-            raise InstallError(f"--cf-deploy-client-ids: {value}: not a client ID")
+            raise InstallError(f"{flag}: {value}: not a client ID")
     return ",".join(ids)
+
+
+def parse_cf_deploy_client_ids(text: str) -> str:
+    """``--cf-deploy-client-ids``'s comma-separated service token client IDs."""
+    return parse_client_ids("--cf-deploy-client-ids", text)
+
+
+def parse_cf_rest_api_aud(text: str) -> str:
+    """``--cf-rest-api-aud``'s AUD tag: the REST API's Access application's."""
+    return parse_aud("--cf-rest-api-aud", text)
+
+
+def parse_cf_rest_api_client_ids(text: str) -> str:
+    """``--cf-rest-api-client-ids``'s comma-separated service token client IDs."""
+    return parse_client_ids("--cf-rest-api-client-ids", text)
 
 
 def parse_cf_token(text: str) -> str:
@@ -972,6 +991,8 @@ OPTIONAL_PARSERS: dict[str, Callable[[str], str]] = {
     CF_TOKEN_KEY: parse_cf_token,
     CF_DEPLOY_AUD_KEY: parse_cf_deploy_aud,
     CF_DEPLOY_CLIENTS_KEY: parse_cf_deploy_client_ids,
+    CF_REST_API_AUD_KEY: parse_cf_rest_api_aud,
+    CF_REST_API_CLIENTS_KEY: parse_cf_rest_api_client_ids,
 }
 
 
@@ -1099,6 +1120,16 @@ def parse_args(argv: Sequence[str]) -> argparse.Namespace:
         metavar="IDS",
         help="comma-separated service token client IDs CI deploys with, kept until given again ('' for none)",
     )
+    parser.add_argument(
+        "--cf-rest-api-aud",
+        metavar="AUD",
+        help="AUD tag of the REST API's Access application, kept until given again ('' for none)",
+    )
+    parser.add_argument(
+        "--cf-rest-api-client-ids",
+        metavar="IDS",
+        help="comma-separated service token client IDs that read the REST API, kept until given again ('' for none)",
+    )
     image = parser.add_mutually_exclusive_group()
     image.add_argument(
         "--image",
@@ -1214,6 +1245,8 @@ def settle(args: argparse.Namespace, system: System, paths: Paths, env_file: Pat
             CF_TOKEN_KEY: args.cf_api_token,
             CF_DEPLOY_AUD_KEY: args.cf_deploy_aud,
             CF_DEPLOY_CLIENTS_KEY: args.cf_deploy_client_ids,
+            CF_REST_API_AUD_KEY: args.cf_rest_api_aud,
+            CF_REST_API_CLIENTS_KEY: args.cf_rest_api_client_ids,
         },
         yes=args.yes,
         dry_run=args.dry_run,

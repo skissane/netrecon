@@ -167,6 +167,12 @@ def _env_client_ids(name: str) -> frozenset[str]:
 
 NETRECON_CF_DEPLOY_CLIENT_IDS = _env_client_ids("NETRECON_CF_DEPLOY_CLIENT_IDS")
 
+# Optional REST API clients through Cloudflare Access (#303): the AUD of the
+# API's own Access application, and the client IDs of the service tokens allowed
+# to read the API. Both and the team domain must be set to enable.
+NETRECON_CF_REST_API_AUD = _env_cf_access_aud("NETRECON_CF_REST_API_AUD")
+NETRECON_CF_REST_API_CLIENT_IDS = _env_client_ids("NETRECON_CF_REST_API_CLIENT_IDS")
+
 # Optional read-only Cloudflare API token for the Health page's drift check, and
 # the host port its tunnel ingress rule should name.
 NETRECON_CF_API_TOKEN = os.environ.get("NETRECON_CF_API_TOKEN", "").strip()

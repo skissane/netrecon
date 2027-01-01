@@ -7,11 +7,11 @@ pure functions over ``dump.normalize``'s output.
 """
 
 from collections.abc import Collection, Mapping, Sequence
-from datetime import UTC, datetime
+from datetime import datetime
 from typing import Any
 
-from netrecon.cloudflare import service_tokens, token_paths
-from netrecon.cloudflare.service_tokens import Drift, Token
+from netrecon.cloudflare import token_paths
+from netrecon.cloudflare.service_tokens import Drift
 
 # netrecon's deploy endpoints are under /api/v1/deploy/ (core/deploy_views.py).
 PATH = "api/v1/deploy"
@@ -52,26 +52,7 @@ def drift(
 
     Without the account's service tokens in ``config``, only the policy's shape is checked.
     """
-    current = now or datetime.now(UTC)
-    ids, problems, one = token_paths.shape(config, hostname, PATH, label="deploy", aud=aud)
-    if not one or "service_tokens" not in config:
-        return Drift(problems, [], [])
-    allowed, missing = service_tokens.allowed_tokens(config, ids)
-    expired, expiring = service_tokens.expiry_problems(allowed, current)
-    return Drift(problems + missing + _trust_problems(allowed, client_ids) + expired, expiring, allowed)
-
-
-def _trust_problems(allowed: Sequence[Token], client_ids: Collection[str] | None) -> list[str]:
-    """Problems with the tokens a deploy application lets in, given those netrecon trusts, if known."""
-    if client_ids is None:
-        return []
-    problems = []
-    trusted = set(client_ids)
-    if untrusted := sorted(t.client_id for t in allowed if t.client_id not in trusted):
-        problems.append(f"policy lets in untrusted service tokens: {', '.join(untrusted)}")
-    if unused := sorted(trusted - {t.client_id for t in allowed}):
-        problems.append(f"trusted client IDs not in policy: {', '.join(unused)}")
-    return problems
+    return token_paths.trusted_drift(config, hostname, PATH, label="deploy", aud=aud, client_ids=client_ids, now=now)
 
 
 def install_flags(config: Mapping[str, Any], hostname: str) -> str | None:
@@ -79,12 +60,8 @@ def install_flags(config: Mapping[str, Any], hostname: str) -> str | None:
     aud = app_aud(config, hostname)
     if aud is None:
         return None
-    app = find_app(config, hostname)
-    assert app is not None
-    known = service_tokens.tokens(config)
-    ids = sorted(known[token_id].client_id for token_id in token_paths.policy_token_ids(app)[0] if token_id in known)
     flags = f"--cf-deploy-aud={aud}"
-    if ids:
+    if ids := token_paths.client_ids(config, hostname, PATH):
         flags += f" --cf-deploy-client-ids={','.join(ids)}"
     return flags
 

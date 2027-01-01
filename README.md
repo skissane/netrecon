@@ -195,7 +195,38 @@ Tokens work only while their user is an active superuser.
 They're signed with `jwt_private_key.pem` in the data directory, so deleting that file invalidates them all.
 A logged-in superuser can also use the API from the browser, and read its interactive documentation at `/api/v1/docs`.
 
-API clients can't get through Cloudflare Access yet, so use `localhost` or an SSH tunnel.
+### Through Cloudflare Access
+
+A client outside netrecon's host can reach the API through Cloudflare Access with a service token instead of an API token.
+The API has an Access application of its own, for `/api/v1/`, so the token can't reach the rest of the UI.
+The application's Service Auth policy lets in the service tokens netrecon trusts, and an allow policy lets in netrecon's users, so the docs and the browser session still work there.
+The deploy path keeps its own application, as Access applies the most specific path's.
+
+To set it up, run `uv run netrecon-cf apply --ssh HOST --rest-api` from a checkout.
+It creates the service token, the Access application and the tunnel's Access check for its AUD.
+It then runs `sudo netrecon-upgrade --cf-rest-api-aud=... --cf-rest-api-client-ids=...` on `HOST` over SSH, so netrecon trusts the token.
+The installer keeps those flags on upgrade and clears each with `''`.
+Last, it writes the token's client ID and secret to `local/cloudflare/service-tokens/netrecon-rest-api.env`, as Cloudflare shows the secret only once.
+Without `--ssh`, it prints the `netrecon-upgrade` command instead.
+
+The client sends the token with each request, and Access passes netrecon a signed JWT that names the token's client ID:
+
+```bash
+curl -H "CF-Access-Client-Id: $CF_ACCESS_CLIENT_ID" -H "CF-Access-Client-Secret: $CF_ACCESS_CLIENT_SECRET" \
+  "https://netrecon.example.com/api/v1/devices?online=true"
+```
+
+A service token can only read, whatever the endpoint.
+A request with an `Authorization` header is judged by its API token alone, so a bad one isn't rescued by the service token.
+To trust another token, add it to the application's Service Auth policy, and add its client ID to `--cf-rest-api-client-ids`.
+Revoking a token in Cloudflare, or leaving its client ID out, cuts its client off.
+
+The token lasts a year.
+With `--cf-api-token` set, the Health page warns 30 days before it expires; `apply --rest-api` then refreshes it.
+`apply --rotate-rest-api-token` gives it a new secret and writes that too.
+Like `--deploy`, `apply --rest-api` adds a notification for expiring service tokens if the account has none.
+`check` and the Health page check the application as they do the deploy application, and `check` also checks that it allows netrecon's users.
+`apply --rest-api` replaces that allow policy when netrecon's users change.
 
 ## Desktop activity (ActivityWatch)
 
@@ -316,7 +347,7 @@ On netrecon's host itself, leave out `--ssh`.
 If netrecon is down or its settings are wrong, give `--hostname netrecon.example.com --email owner@example.com` (repeatable) and `--port` (default `8000`).
 Those check only netrecon itself, unless you give `--ssh` or `--apps` as well.
 It also prints the `install.py --cf-access-team=... --cf-access-aud=...` flags for the matched application and exits non-zero if any check fails.
-If there's a [deploy application](#deploying-from-ci), it checks that too, and the flags include its AUD and client IDs.
+If there's a [deploy application](#deploying-from-ci) or a [REST API application](#through-cloudflare-access), it checks those too, and the flags include their AUDs and client IDs.
 Policy rules other than email and everyone rules fail the check, since it can't tell whom they let in.
 
 `uv run netrecon-cf apply --ssh HOST` prints the changes that would make the check pass and asks before making them.
