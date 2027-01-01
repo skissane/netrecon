@@ -39,7 +39,7 @@ build-backend = "hatchling.build"
 packages = ["src/netrecon"]
 
 [dependency-groups]
-repoutils = ["repoutils>=0.7.0"]
+repoutils = ["repoutils>=0.7.1"]
 dev = [
     { include-group = "repoutils" },
     "coverage>=7.18.0",
