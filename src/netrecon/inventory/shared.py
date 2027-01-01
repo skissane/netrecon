@@ -11,7 +11,7 @@ appearance of the device the evidence matches.
 
 import dataclasses
 from collections import defaultdict
-from collections.abc import Collection, Iterable, Mapping
+from collections.abc import Collection, Iterable
 from datetime import datetime, timedelta
 
 from django.conf import settings
@@ -279,9 +279,9 @@ def fold_for_merge(target: Device, source_ids: Collection[int]) -> None:
     """Before ``source_ids`` merge into ``target``, fold each shared MAC's
     appearances on them into one, the target's if it has one."""
     rows = Interface.objects.filter(device_id__in=[target.pk, *source_ids], shared_mac__isnull=False)
-    groups: Mapping[int, list[Interface]] = defaultdict(list)
+    groups: dict[int | None, list[Interface]] = defaultdict(list)
     for interface in rows.select_related("shared_mac").order_by("first_seen", "pk"):
-        groups[interface.shared_mac_id].append(interface)  # type: ignore[index]
+        groups[interface.shared_mac_id].append(interface)
     for appearances in groups.values():
         if len(appearances) < 2:
             continue

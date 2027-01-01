@@ -34,7 +34,7 @@ from netrecon.core import views as core_views
 from netrecon.core.management.commands.ensure_superuser import DEFAULT_USERNAME
 from netrecon.core.models import APIToken, Jurisdiction, PublishedApp, PublishedAppToken, School, SchoolTerm
 from netrecon.inventory.models import FingerbankState, Owner, UpdateCheckState, UpgradeRun
-from screenshot_tests import fake_ai_usage, fake_network
+from screenshot_tests import fake_ai_usage, fake_network, fake_shared
 from tests.cloudflare.fake_api import TOKEN, FakeAPI
 from tests.core.test_school_days import CALENDAR
 
@@ -171,7 +171,7 @@ def network(admin: User, host: Path, commit: str, now: datetime) -> fake_network
     SchoolTerm.objects.create(jurisdiction=region, year=2026, term=1, start_date="2026-01-27", end_date="2026-04-02")
     _create_api_tokens(admin, now)
     _create_published_apps()
-    fake_network.create_shared_dongle(network, now)
+    fake_shared.create_shared_dongle(network, now)
     fake_network.create_heartbeat(now)
     fake_network.create_events(network, now)
     fake_network.create_cast(network, now)
@@ -411,7 +411,7 @@ def test_cloudflare(page: Page, settings: Settings, monkeypatch: pytest.MonkeyPa
 
 def test_mark_shared(page: Page, network: fake_network.FakeNetwork) -> None:
     """The preview of marking the dongle's MAC as shared, one row per session."""
-    response = page.goto(f"/admin/interfaces/{network.interfaces[fake_network.DONGLE_MAC].pk}/share/")
+    response = page.goto(f"/admin/interfaces/{network.interfaces[fake_shared.DONGLE_MAC].pk}/share/")
     assert response is not None
     assert response.status == 200
     _screenshot(page, "mark-shared")
