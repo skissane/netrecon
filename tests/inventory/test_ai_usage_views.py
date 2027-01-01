@@ -213,17 +213,29 @@ def test_build_burndown_statuses_and_edge_cases() -> None:
     assert exhausted.quota_remaining_pct == 0.0
     assert exhausted.projected_exhaustion_at is None
 
-    # Early window guard (<2% elapsed = <6 minutes of 5h): burn_rate is None.
-    early_time = period_start + timedelta(minutes=2)
+    # Early in the period (3 of 300 minutes elapsed): the burn rate still shows.
+    early_time = period_start + timedelta(minutes=3)
     early = build_burndown(
         [LimitPoint(taken_at=early_time, used_fraction=0.10, resets_at=resets_at)],
         window=window,
         now=early_time,
     )
     assert early is not None
-    assert early.status == "early"
-    assert early.burn_rate is None
-    assert early.projected_exhaustion_at is None
+    assert early.status == "ahead"
+    assert early.burn_rate == pytest.approx(10.0)
+    assert early.projected_exhaustion_at == period_start + timedelta(minutes=30)
+    assert early.indicator_label == "10.0x burn rate, +9% vs pace"
+
+    # At the very start of the period no time has elapsed, so there's no burn rate.
+    start = build_burndown(
+        [LimitPoint(taken_at=period_start, used_fraction=0.0, resets_at=resets_at)],
+        window=window,
+        now=period_start,
+    )
+    assert start is not None
+    assert start.status == "on_pace"
+    assert start.burn_rate is None
+    assert start.indicator_label == "+0% vs pace"
 
     # Stale poll (now >= resets_at): remaining time clamped to 0%, status is stale.
     stale = build_burndown(
@@ -915,8 +927,8 @@ def test_overview_burn_rate_states(admin_client: Client) -> None:
             ("five_hour", "", "5-hour", 0.20, now + timedelta(hours=2, minutes=30)),
             # Exhausted: no numeric burn rate.
             ("seven_day", "", "7-day", 1.05, now + timedelta(days=3)),
-            # Early (<2% elapsed of 7d = <3.36h): no numeric burn rate.
-            ("seven_day_early", "", "7-day early", 0.05, now + timedelta(days=7) - timedelta(minutes=30)),
+            # 30 minutes into 7d with 1% used: 3.4x ahead of pace is still shown.
+            ("seven_day_early", "", "7-day early", 0.01, now + timedelta(days=7) - timedelta(minutes=30)),
             # Stale (reset already passed): no numeric burn rate.
             ("seven_day_stale", "", "7-day stale", 0.60, now - timedelta(hours=1)),
             # No reset time: no burn rate and no pacing badge.
@@ -932,7 +944,8 @@ def test_overview_burn_rate_states(admin_client: Client) -> None:
     assert by_key["five_hour"].burn_rate == pytest.approx(0.4, abs=0.01)
     assert by_key["five_hour"].burn_rate_label == "0.4x"
     assert by_key["five_hour"].pacing_indicator == "0.4x burn rate, -30% vs pace"
-    for key in ("seven_day", "seven_day_early", "seven_day_stale", "seven_day_sonnet"):
+    assert by_key["seven_day_early"].burn_rate_label == "3.4x"
+    for key in ("seven_day", "seven_day_stale", "seven_day_sonnet"):
         assert by_key[key].burn_rate is None
         assert by_key[key].burn_rate_label == ""
     assert sections[empty.pk].overview_rows == (None,)
@@ -941,7 +954,8 @@ def test_overview_burn_rate_states(admin_client: Client) -> None:
     table_html = html.split('<table class="now-table aiu-table">', maxsplit=1)[1].split("</table>", maxsplit=1)[0]
     assert '<span class="aiu-burn-rate">0.4x</span>' in table_html
     assert 'title="0.4x burn rate, -30% vs pace"' in table_html
-    assert table_html.count("aiu-burn-rate") == 1
+    assert '<span class="aiu-burn-rate">3.4x</span>' in table_html
+    assert table_html.count("aiu-burn-rate") == 2
     assert "Exhausted" in table_html
-    assert "Just started" in table_html
+    assert "Just started" not in table_html
     assert "Reset due" in table_html
