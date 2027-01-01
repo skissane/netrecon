@@ -217,7 +217,7 @@ curl -H "CF-Access-Client-Id: $CF_ACCESS_CLIENT_ID" -H "CF-Access-Client-Secret:
 ```
 
 A service token can only read, whatever the endpoint.
-A request with an `Authorization` header is judged by its API token alone, so a bad one isn't rescued by the service token.
+A request with an `Authorization` header is judged by its API token alone, so a bad one isn't rescued by the service token or a browser session.
 To trust another token, add it to the application's Service Auth policy, and add its client ID to `--cf-rest-api-client-ids`.
 Revoking a token in Cloudflare, or leaving its client ID out, cuts its client off.
 

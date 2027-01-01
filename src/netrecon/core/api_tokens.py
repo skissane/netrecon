@@ -153,8 +153,21 @@ class ServiceTokenAuth(APIKeyHeader):
         return ServiceToken(client_id)
 
 
+class SessionAuth(SessionAuthSuperUser):
+    """Ninja auth: a logged-in superuser's session, unless the request has an ``Authorization`` header.
+
+    Such a request is ``APITokenAuth``'s alone, so a bad API token isn't rescued by a session.
+    """
+
+    @override
+    def __call__(self, request: HttpRequest) -> Any:
+        if "Authorization" in request.headers:
+            return None
+        return super().__call__(request)
+
+
 # Every API endpoint accepts an API token, a trusted Cloudflare Access service
 # token, or a logged-in superuser's session (so the API can be tried from the
 # browser; Ninja checks CSRF for unsafe methods with a session). The API's data
 # is what the admin shows superusers.
-API_AUTH = [APITokenAuth(), ServiceTokenAuth(), SessionAuthSuperUser()]
+API_AUTH = [APITokenAuth(), ServiceTokenAuth(), SessionAuth()]

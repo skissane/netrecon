@@ -128,3 +128,9 @@ def test_deploy_token_stays_out(rsa_keys: tuple[rsa.RSAPrivateKey, rsa.RSAPrivat
     assert cf_access.verify_service_token(service_jwt(rsa_keys[0]))[0] is None
     assert cf_access.verify_rest_api_service_token(service_jwt(rsa_keys[0], aud=DEPLOY_AUD))[0] is None
     assert cf_access.verify_rest_api_service_token(service_jwt(rsa_keys[0])) == (CLIENT_ID, "")
+
+
+@pytest.mark.django_db
+def test_authorization_header_skips_the_session(admin_client: Client) -> None:
+    assert admin_client.get(URL).status_code == 200
+    assert admin_client.get(URL, headers={"Authorization": "Bearer not-a-token"}).status_code == 401
