@@ -11,7 +11,8 @@ from django.utils.cache import add_never_cache_headers, patch_vary_headers
 from django.views.decorators.http import require_POST
 
 from netrecon.collector.views import update_banner
-from netrecon.core import upgrade
+from netrecon.core import cf_access, upgrade
+from netrecon.core.models import DeploySettings
 
 
 def upgrade_page(request: HttpRequest) -> HttpResponse:
@@ -30,6 +31,7 @@ def upgrade_page(request: HttpRequest) -> HttpResponse:
         "down_timeout_seconds": upgrade.current_down_timeout_seconds(),
         "poll_interval_seconds": upgrade.POLL_INTERVAL_SECONDS,
         "healthz_url": reverse("healthz"),
+        "deploy_mode": DeploySettings.current_mode() if cf_access.deploy_is_enabled() else None,
     }
     return TemplateResponse(request, "admin/upgrade.html", context)
 

@@ -135,6 +135,36 @@ class APIToken(models.Model):
         return f"{self.name} ({self.user})"
 
 
+class DeploySettings(models.Model):
+    """A single row (pk 1): what CI's deploy requests do (see core/deploy.py).
+
+    Kept in the database, not the env file, so the Settings page can change it
+    without a restart.
+    """
+
+    class Mode(models.TextChoices):
+        UPGRADE = "upgrade", "Upgrade"
+        NOTIFY = "notify", "Notify only"
+
+    mode = models.CharField(max_length=16, choices=Mode, default=Mode.NOTIFY)
+    updated_at = models.DateTimeField(null=True, blank=True)
+    updated_by = models.CharField(max_length=150, blank=True, default="")
+
+    class Meta:
+        constraints = [models.CheckConstraint(condition=models.Q(pk=1), name="single_deploy_settings")]
+        verbose_name = "deploy settings"
+        verbose_name_plural = "deploy settings"
+
+    @override
+    def __str__(self) -> str:
+        return f"Deploy settings ({self.mode})"
+
+    @classmethod
+    def current_mode(cls) -> DeploySettings.Mode:
+        row = cls.objects.filter(pk=1).first()
+        return cls.Mode(row.mode) if row is not None else cls.Mode.NOTIFY
+
+
 def _nonblank_lines(text: str) -> list[str]:
     return [line.strip() for line in text.splitlines() if line.strip()]
 

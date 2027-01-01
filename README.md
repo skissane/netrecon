@@ -93,6 +93,10 @@ netrecon checks GitHub and GHCR again when asked, and requests the upgrade only 
 The job then polls the upgrade, and fails if it fails.
 A commit that master has moved on from isn't a failure, as the later commit's job deploys it.
 
+The **Settings** page's **CI deploys** mode decides what a deploy request does, and takes effect without a restart.
+**Notify only**, the default, just runs the update check, so the **Upgrade** page offers the commit straight away, and the job passes without waiting.
+**Upgrade** requests the upgrade as above.
+
 To set it up:
 
 1. Upgrade netrecon's host to a version with the deploy endpoint, and run `just github-settings-ensure` to create the `deploy` environment.

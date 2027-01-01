@@ -47,6 +47,7 @@ MODELS: Mapping[str, Exposed | Excluded] = {
     "contenttypes.ContentType": Excluded(_DJANGO_INTERNAL),
     "sessions.Session": Excluded("Session data is a credential."),
     "core.APIToken": Excluded("Tokens are managed with the api_token command and the admin only."),
+    "core.DeploySettings": Excluded("Only what CI's deploys do, set on the Settings page."),
     "core.Jurisdiction": Exposed(core_api.JurisdictionOut),
     "core.PublishedApp": Exposed(
         core_api.PublishedAppOut,

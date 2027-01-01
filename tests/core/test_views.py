@@ -16,6 +16,7 @@ from pytest_django.fixtures import Settings
 from netrecon.collector import adb_server, sshkey
 from netrecon.collector.sources import fingerbank
 from netrecon.core import cf_access, views
+from netrecon.core.models import DeploySettings
 
 
 def test_settings_rows(settings: Settings) -> None:
@@ -260,6 +261,38 @@ def test_settings_fingerbank_api_key_enforces_csrf(settings: Settings, tmp_path:
     resp = csrf_client.post("/admin/settings/fingerbank-key/", {"action": "save", "api_key": "secret-key-1234"})
     assert resp.status_code == 403
     assert not settings.NETRECON_FINGERBANK_API_KEY_FILE.exists()
+
+
+@pytest.mark.django_db
+def test_settings_deploy_mode(client: Client, settings: Settings) -> None:
+    superuser = User.objects.create_superuser(username="netadmin", password="x")
+    staff = User.objects.create_user(username="viewer", password="x", is_staff=True)
+
+    client.force_login(staff)
+    html = client.get("/admin/settings/").content.decode()
+    assert "Mode: <strong>Notify only</strong>" in html
+    assert "(default)" in html
+    assert 'name="mode"' not in html
+    assert client.post("/admin/settings/deploy-mode/", {"mode": "upgrade"}).status_code == 403
+    assert not DeploySettings.objects.exists()
+
+    client.force_login(superuser)
+    html = client.post("/admin/settings/deploy-mode/", {"mode": "upgrade"}, follow=True).content.decode()
+    assert "Deploy mode: upgrade" in html
+    assert "Mode: <strong>Upgrade</strong>" in html
+    assert "set by <code>netadmin</code>" in html
+    assert DeploySettings.current_mode() == DeploySettings.Mode.UPGRADE
+
+    html = client.post("/admin/settings/deploy-mode/", {"mode": "sometimes"}, follow=True).content.decode()
+    assert "Unknown deploy mode: sometimes" in html
+    assert DeploySettings.current_mode() == DeploySettings.Mode.UPGRADE
+    assert client.get("/admin/settings/deploy-mode/").status_code == 405
+
+    settings.NETRECON_CF_ACCESS_TEAM_DOMAIN = "example.cloudflareaccess.com"
+    settings.NETRECON_CF_DEPLOY_AUD = "aud"
+    settings.NETRECON_CF_DEPLOY_CLIENT_IDS = frozenset({"id.access"})
+    assert "Deploy endpoint not configured." not in client.get("/admin/settings/").content.decode()
+    assert "CI deploys: upgrade" in client.get("/admin/upgrade/").content.decode()
 
 
 def _make_cf_token(
