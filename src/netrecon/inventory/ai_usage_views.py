@@ -236,6 +236,15 @@ def detect_resets(points: Sequence[LimitPoint]) -> list[ResetMarker]:
     return resets
 
 
+def pace_status(pace_delta_pct: float) -> tuple[str, str]:
+    """Return the pacing badge's status and label, which go by pace delta, not by burn rate."""
+    if pace_delta_pct >= 5.0:
+        return "ahead", "Ahead of pace"
+    if pace_delta_pct <= -5.0:
+        return "under", "Under-utilising"
+    return "on_pace", "On pace"
+
+
 def build_burndown(points: Sequence[LimitPoint], *, window: timedelta | None, now: datetime) -> BurndownSummary | None:
     """Compute current-period burn-down and pacing metrics for a limit."""
     if not points or window is None or window <= timedelta(0):
@@ -290,13 +299,7 @@ def build_burndown(points: Sequence[LimitPoint], *, window: timedelta | None, no
                 burn_rate = used / elapsed_fraction
                 if burn_rate > 1.0:
                     projected_exhaustion_at = period_start + timedelta(seconds=window_seconds / burn_rate)
-            # The badge goes by pace delta, not by burn rate.
-            if pace_delta_pct >= 5.0:
-                status, status_label = "ahead", "Ahead of pace"
-            elif pace_delta_pct <= -5.0:
-                status, status_label = "under", "Under-utilising"
-            else:
-                status, status_label = "on_pace", "On pace"
+            status, status_label = pace_status(pace_delta_pct)
             pace_label = f"{pace_delta_pct:+.0f}% vs pace"
             indicator_label = f"{burn_rate:.1f}x burn rate, {pace_label}" if burn_rate is not None else pace_label
 
