@@ -148,6 +148,7 @@ MODELS: Mapping[str, Exposed | Excluded] = {
         },
     ),
     "inventory.SharedMac": Excluded("Which device a shared MAC's session is on: ingest's own bookkeeping."),
+    "inventory.SnmpCredentials": Excluded("SNMPv3 passphrases."),
     "inventory.SourceSchedule": Excluded(_COLLECTOR_STATE),
     "inventory.UpdateCheckState": Exposed(
         api_records.UpdateCheckStateOut, excluded_fields={"last_error": _DIAGNOSTICS}

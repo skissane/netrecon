@@ -434,6 +434,43 @@ The tunnel route's Access check accepts each path's AUD too.
 The admin page shows them under **Path AUDs**.
 `check` and the Health page flag a path whose application is missing, has another policy, lets in other tokens or whose AUD has changed.
 
+## SNMPv3 agents
+
+`netrecon-snmp` is a workstation command, run from a checkout with `uv run`, with a subcommand for each job.
+
+`uv run netrecon-snmp setup TARGET --authpass AUTH --privpass PRIV` sets up snmpd on a macOS or Ubuntu machine over SSH.
+It adds a read-only SNMPv3 user (`netrecon` unless `--user` says otherwise) that needs SHA authentication and AES privacy, and restarts snmpd.
+It installs snmpd first on Ubuntu if it's missing, and asks for the machine's sudo password when it needs it.
+Both passphrases need at least 8 characters, and can't contain double quotes, backslashes or line breaks.
+It hides what the machine's user is doing: running processes and their command lines (`hrSWRunTable` and `hrSWRunPerfTable`) and mount points (`hrFSTable` and `hrStorageDescr`).
+On Ubuntu a view in `snmpd.conf` leaves those subtrees out.
+macOS's snmpd is built without view-based access control, so it ignores views and lets any SNMPv3 user it knows read everything, with or without privacy.
+There `setup` runs snmpd from its own launchd daemon (`/Library/LaunchDaemons/netrecon.snmpd.plist`) without the MIB modules that serve those subtrees, and disables Apple's.
+That leaves out the whole storage table, but `memTotalReal` still gives the RAM size.
+
+Save the user and passphrases in the admin, under **SNMPv3 credentials**, and every subcommand can leave out `--user`, `--authpass` and `--privpass`.
+`netrecon-snmp` then fetches them with `manage.py snmp_credentials` in the web container, with `docker exec` on this machine, or over SSH with `--netrecon HOST`.
+An option given on the command line wins over the saved value.
+
+`uv run netrecon-snmp check HOST --authpass AUTH --privpass PRIV` checks that the user can authenticate to the agent on `HOST`.
+It discovers the agent's engine, reads the system group (`sysName`, `sysDescr`, `sysObjectID` and `sysUpTime`) with authPriv, and prints it.
+It says when the agent doesn't know the user or the authentication passphrase is wrong.
+net-snmp drops a request it can't decrypt without replying, so a timeout after discovery usually means a wrong privacy passphrase.
+`--port`, `--timeout` and `--retries` change the UDP port (161), the wait for each reply (2 seconds) and how many times a request is resent (once).
+The client is netrecon's own, built on `cryptography`, so it needs no net-snmp tools.
+
+`uv run netrecon-snmp dump HOST --authpass AUTH --privpass PRIV` walks everything the agent exposes, to see what it gives away.
+It takes the same options as `check`, plus a subtree to walk instead of all of `1.3`, such as `1.3.6.1.2.1.25.4` for the process table.
+It prints one tab-separated line per variable: the numeric OID, its name, its type and its value.
+`--show names` leaves the values out, and `--show summary` prints each scalar and table column once, with how many instances it has.
+`--unknown-only` keeps only the variables that the bundled OID table doesn't name, to look up and perhaps add.
+The summary groups unknown variables into columns by how SNMP tables are laid out: an entry's columns share the same row indices.
+A dump of a real machine is private, so keep it out of the repository, for example in the gitignored `local/` directory.
+
+The OID table (`src/netrecon/snmp/oids.tsv`) is generated from net-snmp's MIBs by `just snmp-oids`, which needs `snmptranslate`.
+macOS ships it with its MIBs, while Ubuntu needs the `snmp` and `snmp-mibs-downloader` packages.
+To name more OIDs, put their MIB files in a directory and run `just snmp-oids --mib-dir DIR`.
+
 ## Development
 
 You need [uv](https://docs.astral.sh/uv/) and [just](https://just.systems/), plus Docker for the image recipes.

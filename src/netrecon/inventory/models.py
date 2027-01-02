@@ -20,6 +20,7 @@ from django.utils import timezone
 
 from netrecon.core.durations import format_duration
 from netrecon.inventory.addresses import Scope
+from netrecon.snmp import setup as snmp_setup
 
 # Suggestions for Device.category in the admin, alongside the values in use.
 SUGGESTED_CATEGORIES = ("phone", "tablet", "computer", "TV", "speaker", "IoT", "infrastructure")
@@ -1003,3 +1004,46 @@ class MergeDismissal(models.Model):
 
     digest = models.CharField(max_length=64, primary_key=True)
     dismissed_at = models.DateTimeField(default=timezone.now)
+
+
+def _validate_snmp_user(value: str) -> None:
+    if problem := snmp_setup.user_problem(value):
+        raise ValidationError(f"The user name {problem}.")
+
+
+def _validate_snmp_passphrase(value: str) -> None:
+    if problem := snmp_setup.passphrase_problem(value):
+        raise ValidationError(f"The passphrase {problem}.")
+
+
+class SnmpCredentials(models.Model):
+    """A single row (pk 1): the SNMPv3 user that ``netrecon-snmp setup`` creates on machines.
+
+    ``netrecon-snmp`` fetches it with ``manage.py snmp_credentials`` when it isn't
+    given the passphrases.
+    """
+
+    user = models.CharField(max_length=32, default="netrecon", validators=[_validate_snmp_user])
+    auth_passphrase = models.CharField(
+        "authentication passphrase",
+        max_length=200,
+        validators=[_validate_snmp_passphrase],
+        help_text="For SHA authentication.",
+    )
+    priv_passphrase = models.CharField(
+        "privacy passphrase", max_length=200, validators=[_validate_snmp_passphrase], help_text="For AES privacy."
+    )
+    updated_at = models.DateTimeField(auto_now=True)
+
+    class Meta:
+        verbose_name = verbose_name_plural = "SNMPv3 credentials"
+        constraints = [models.CheckConstraint(condition=models.Q(pk=1), name="single_snmp_credentials")]
+
+    @override
+    def save(self, *args: Any, **kwargs: Any) -> None:
+        self.pk = 1
+        super().save(*args, **kwargs)
+
+    @override
+    def __str__(self) -> str:
+        return f"SNMPv3 user {self.user}"

@@ -240,6 +240,11 @@ screenshots-post *args:
 compose-check:
     docker compose --env-file compose/example.env -f compose/compose.yaml config --quiet
 
+# Regenerate netrecon-snmp's OID table from net-snmp's MIBs (needs snmptranslate); extra args go to the generator, e.g. --mib-dir DIR
+[positional-arguments]
+snmp-oids *args:
+    uv run python -m netrecon.snmp.mibtree "$@"
+
 # Build the container image
 docker-build:
     docker build --build-arg NETRECON_COMMIT_ID="$(git rev-parse HEAD)" -t netrecon .

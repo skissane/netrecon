@@ -354,6 +354,7 @@ def _screenshot(page: Page, name: str) -> None:
         ("/admin/core/school/add/", "add-school"),
         ("/admin/inventory/owner/", "owners"),
         ("/admin/inventory/owner/add/", "add-owner"),
+        ("/admin/inventory/snmpcredentials/add/", "add-snmp-credentials"),
         ("/admin/core/schoolterm/", "school-terms"),
         ("/admin/core/schoolterm/import/", "import-school-terms"),
         ("/admin/cast/", "cast"),
