@@ -395,10 +395,19 @@ The admin page shows them under **Path AUDs**.
 
 ## SNMPv3 agents
 
-`uv run netrecon-snmp TARGET --authpass AUTH --privpass PRIV`, from a checkout on your workstation, sets up snmpd on a macOS or Ubuntu machine over SSH.
+`netrecon-snmp` is a workstation command, run from a checkout with `uv run`, with a subcommand for each job.
+
+`uv run netrecon-snmp setup TARGET --authpass AUTH --privpass PRIV` sets up snmpd on a macOS or Ubuntu machine over SSH.
 It adds a read-only SNMPv3 user (`netrecon` unless `--user` says otherwise) that needs SHA authentication and AES privacy, and restarts snmpd.
 It installs snmpd first on Ubuntu if it's missing, and asks for the machine's sudo password when it needs it.
 Both passphrases need at least 8 characters, and can't contain double quotes, backslashes or line breaks.
+
+`uv run netrecon-snmp check HOST --authpass AUTH --privpass PRIV` checks that the user can authenticate to the agent on `HOST`.
+It discovers the agent's engine, reads the system group (`sysName`, `sysDescr`, `sysObjectID` and `sysUpTime`) with authPriv, and prints it.
+It says when the agent doesn't know the user or the authentication passphrase is wrong.
+net-snmp drops a request it can't decrypt without replying, so a timeout after discovery usually means a wrong privacy passphrase.
+`--port`, `--timeout` and `--retries` change the UDP port (161), the wait for each reply (2 seconds) and how many times a request is resent (once).
+The client is netrecon's own, built on `cryptography`, so it needs no net-snmp tools.
 
 ## Development
 

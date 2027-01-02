@@ -1,75 +1,39 @@
-import shlex
-import subprocess
-from typing import Any
+import argparse
 
 import pytest
 
-from netrecon.snmp import cli
+from netrecon.snmp import check, cli, setup
 
-TARGET = "admin@198.51.100.7"
-AUTH = "auth-pass-1"
-PRIV = "priv pass 'two'"
+CREDENTIALS = ["--authpass", "auth-pass-1", "--privpass", "priv-pass-2"]
 
 
-class FakeRun:
-    def __init__(self, uname: str = "Linux\n", returncode: int = 0) -> None:
-        self.uname = uname
-        self.returncode = returncode
-        self.calls: list[list[str]] = []
+@pytest.mark.parametrize(("command", "module"), [("setup", setup), ("check", check)])
+def test_dispatches_subcommand(command: str, module: object, monkeypatch: pytest.MonkeyPatch) -> None:
+    seen: list[argparse.Namespace] = []
 
-    def __call__(self, args: list[str], **kwargs: Any) -> subprocess.CompletedProcess[str]:
-        self.calls.append(args)
-        if args[-1] == "uname -s":
-            return subprocess.CompletedProcess(args, 0, stdout=self.uname)
-        if self.returncode and kwargs.get("check"):
-            raise subprocess.CalledProcessError(self.returncode, args)
-        return subprocess.CompletedProcess(args, self.returncode)
+    def fake_main(args: argparse.Namespace) -> int:
+        seen.append(args)
+        return 0
+
+    monkeypatch.setattr(module, "main", fake_main)
+    assert cli.main([command, "198.51.100.7", *CREDENTIALS]) == 0
+    assert seen[0].command == command
 
 
-def remote_script(run: FakeRun) -> str:
-    ssh, flag, target, command = run.calls[-1]
-    assert (ssh, flag, target) == ("ssh", "-t", TARGET)
-    bash, dash_c, script = shlex.split(command)
-    assert (bash, dash_c) == ("bash", "-c")
-    return script
+def test_requires_a_subcommand(capsys: pytest.CaptureFixture[str]) -> None:
+    with pytest.raises(SystemExit) as exit_info:
+        cli.parse_args([])
+    assert exit_info.value.code == 2
+    assert "required: command" in capsys.readouterr().err
 
 
-@pytest.mark.parametrize(
-    ("uname", "marker"),
-    [("Linux\n", "systemctl enable --now snmpd"), ("Darwin\n", "launchctl load -w")],
-)
-def test_configures_detected_os(uname: str, marker: str) -> None:
-    run = FakeRun(uname)
-    assert cli.main([TARGET, "--authpass", AUTH, "--privpass", PRIV], run) == 0
-    script = remote_script(run)
-    assert marker in script
-    # The passphrase's single quotes survive both layers of shell quoting.
-    echo = next(line for line in script.splitlines() if line.startswith("echo 'createUser"))
-    assert shlex.split(echo.split("|")[0])[1] == f'createUser netrecon SHA "{AUTH}" AES "{PRIV}"'
+@pytest.mark.parametrize("command", ["setup", "check"])
+def test_rejects_a_short_passphrase(command: str, capsys: pytest.CaptureFixture[str]) -> None:
+    with pytest.raises(SystemExit):
+        cli.parse_args([command, "198.51.100.7", "--authpass", "short", "--privpass", "priv-pass-2"])
+    assert "--authpass: must be at least 8 characters" in capsys.readouterr().err
 
 
-def test_unsupported_os(capsys: pytest.CaptureFixture[str]) -> None:
-    run = FakeRun("FreeBSD\n")
-    assert cli.main([TARGET, "--authpass", AUTH, "--privpass", PRIV], run) == 1
-    assert "unsupported OS: FreeBSD" in capsys.readouterr().err
-    assert len(run.calls) == 1
-
-
-def test_ssh_failure(capsys: pytest.CaptureFixture[str]) -> None:
-    assert cli.main([TARGET, "--authpass", AUTH, "--privpass", PRIV], FakeRun(returncode=255)) == 1
-    assert "exit code 255" in capsys.readouterr().err
-
-
-@pytest.mark.parametrize(
-    ("extra", "message"),
-    [
-        (["--authpass", "short", "--privpass", PRIV], "authentication passphrase must be at least 8"),
-        (["--authpass", AUTH, "--privpass", 'has"quote'], "privacy passphrase may not contain"),
-        (["--authpass", AUTH, "--privpass", PRIV, "--user", "a b"], "user name may only contain"),
-    ],
-)
-def test_rejects_bad_arguments(extra: list[str], message: str, capsys: pytest.CaptureFixture[str]) -> None:
-    run = FakeRun()
-    assert cli.main([TARGET, *extra], run) == 2
-    assert message in capsys.readouterr().err
-    assert run.calls == []
+def test_check_defaults() -> None:
+    args = cli.parse_args(["check", "198.51.100.7", *CREDENTIALS])
+    assert (args.host, args.port, args.user, args.timeout, args.retries) == ("198.51.100.7", 161, "netrecon", 2.0, 1)

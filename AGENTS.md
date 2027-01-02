@@ -131,7 +131,10 @@ It downloads the language server, about 250 MB, on the first run, so `just ci` l
   `install/ci_deploy.py` is the same kind of script, run by CI's `deploy` job.
 - `src/netrecon/cloudflare/` is `netrecon-cf`, a workstation command for the Cloudflare configuration netrecon runs behind (#192): `api.py` is the REST client, `credentials.py` finds the token (`CLOUDFLARE_API_TOKEN` or `cf`'s stored OAuth token), `dump.py` fetches and normalizes, `check.py` validates the normalized dump against what netrecon needs, `apply.py` plans and makes the writes that make the check pass, `deploy.py` checks the deploy application (#283), `token_paths.py` holds what it shares with published apps' service token paths (#296), `service_tokens.py` holds the service token checks the deploy application shares with published apps (#285), `app_tokens.py` creates, refreshes and rotates published apps' tokens, `app_auds.py` saves published apps' AUDs in netrecon, `host.py` runs `manage.py` on netrecon's host, `health_token.py` creates the Health page's read-only API token (#289), and `published.py` validates the list that `manage.py export_published_apps` writes on netrecon's host (#279).
   It doesn't use Django, so the Health page's drift check (#196) can reuse it.
-- `src/netrecon/snmp/` is `netrecon-snmp`, a workstation command that sets up snmpd with a read-only SNMPv3 user on a macOS or Ubuntu machine over SSH.
+- `src/netrecon/snmp/` is `netrecon-snmp`, a workstation command with subcommands (`cli.py`).
+  `setup.py` sets up snmpd with a read-only SNMPv3 user on a macOS or Ubuntu machine over SSH, and `check.py` checks the user can authenticate to an agent.
+  The SNMPv3 client is netrecon's own, without Django: `ber.py` is BER encoding, `usm.py` is USM's keys, HMAC-SHA-96 and AES-128, `message.py` reads and writes messages and PDUs, and `client.py` does engine discovery and authPriv requests over UDP.
+  `tests/snmp/agent.py` is a fake agent for its tests.
 - `tests/fixtures/` holds synthetic tool output for the parser tests.
   `tests/collector/fakes.py` holds the fake sockets and local servers the source tests share.
 - `screenshot_tests/` holds the screenshot tests and their made-up network.
