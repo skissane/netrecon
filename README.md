@@ -407,6 +407,10 @@ macOS's snmpd is built without view-based access control, so it ignores views an
 There `setup` runs snmpd from its own launchd daemon (`/Library/LaunchDaemons/netrecon.snmpd.plist`) without the MIB modules that serve those subtrees, and disables Apple's.
 That leaves out the whole storage table, but `memTotalReal` still gives the RAM size.
 
+Save the user and passphrases in the admin, under **SNMPv3 credentials**, and every subcommand can leave out `--user`, `--authpass` and `--privpass`.
+`netrecon-snmp` then fetches them with `manage.py snmp_credentials` in the web container, with `docker exec` on this machine, or over SSH with `--netrecon HOST`.
+An option given on the command line wins over the saved value.
+
 `uv run netrecon-snmp check HOST --authpass AUTH --privpass PRIV` checks that the user can authenticate to the agent on `HOST`.
 It discovers the agent's engine, reads the system group (`sysName`, `sysDescr`, `sysObjectID` and `sysUpTime`) with authPriv, and prints it.
 It says when the agent doesn't know the user or the authentication passphrase is wrong.

@@ -146,6 +146,7 @@ MODELS: Mapping[str, Exposed | Excluded] = {
             "error": "Scanner diagnostics may include credentials.",
         },
     ),
+    "inventory.SnmpCredentials": Excluded("SNMPv3 passphrases."),
     "inventory.SourceSchedule": Excluded(_COLLECTOR_STATE),
     "inventory.UpdateCheckState": Exposed(
         api_records.UpdateCheckStateOut, excluded_fields={"last_error": _DIAGNOSTICS}

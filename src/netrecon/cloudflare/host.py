@@ -17,10 +17,13 @@ def command(host: str | None, argv: Sequence[str]) -> tuple[str, ...]:
     return manage if host is None else ("ssh", "--", host, shlex.join(manage))
 
 
-def manage(host: str | None, argv: Sequence[str], what: str) -> bytes:
-    """``manage.py argv``'s output; ssh, docker and the command print their own errors to the terminal."""
+def manage(host: str | None, argv: Sequence[str], what: str, ssh_option: str = "--ssh") -> bytes:
+    """``manage.py argv``'s output; ssh, docker and the command print their own errors to the terminal.
+
+    ``ssh_option`` is the caller's option for netrecon's host, named in the hint when there's no host.
+    """
     run = command(host, argv)
-    hint = "; use --ssh HOST if netrecon runs elsewhere" if host is None else ""
+    hint = f"; use {ssh_option} HOST if netrecon runs elsewhere" if host is None else ""
     try:
         result = subprocess.run(run, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, timeout=TIMEOUT, check=False)
     except FileNotFoundError:

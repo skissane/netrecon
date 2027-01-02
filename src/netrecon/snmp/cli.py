@@ -4,32 +4,38 @@ import argparse
 import sys
 from collections.abc import Callable, Sequence
 
-from netrecon.snmp import PROG, check, client, dump, setup
-
-DEFAULT_USER = "netrecon"
-MIN_PASSPHRASE = 8
+from netrecon.cloudflare.published import AppError
+from netrecon.snmp import PROG, check, client, dump, saved, setup
 
 
 def passphrase(value: str) -> str:
     """An argparse type for a passphrase, which SNMPv3 needs to be at least 8 characters (RFC 3414 11.2)."""
-    if len(value) < MIN_PASSPHRASE:
-        raise argparse.ArgumentTypeError(f"must be at least {MIN_PASSPHRASE} characters")
+    if len(value) < setup.MIN_PASSPHRASE:
+        raise argparse.ArgumentTypeError(f"must be at least {setup.MIN_PASSPHRASE} characters")
     return value
 
 
 def add_credentials(parser: argparse.ArgumentParser) -> None:
-    parser.add_argument("--user", default=DEFAULT_USER, help=f"SNMPv3 user name (default: {DEFAULT_USER})")
-    parser.add_argument(
-        "--authpass",
-        required=True,
-        type=passphrase,
-        help=f"SHA authentication passphrase (at least {MIN_PASSPHRASE} characters)",
+    group = parser.add_argument_group(
+        "credentials",
+        "Any of these left out come from the ones saved in netrecon's admin, "
+        "fetched from its web container with docker exec.",
     )
-    parser.add_argument(
-        "--privpass",
-        required=True,
+    group.add_argument("--user", help=f"SNMPv3 user name (default: netrecon's saved one, else {saved.DEFAULT_USER})")
+    group.add_argument(
+        "--authpass",
         type=passphrase,
-        help=f"AES privacy passphrase (at least {MIN_PASSPHRASE} characters)",
+        help=f"SHA authentication passphrase (at least {setup.MIN_PASSPHRASE} characters)",
+    )
+    group.add_argument(
+        "--privpass",
+        type=passphrase,
+        help=f"AES privacy passphrase (at least {setup.MIN_PASSPHRASE} characters)",
+    )
+    group.add_argument(
+        "--netrecon",
+        metavar="HOST",
+        help="fetch the saved credentials from netrecon on HOST over SSH (default: this machine, if needed)",
     )
 
 
@@ -105,6 +111,11 @@ def main(argv: Sequence[str] | None = None) -> int:
         "check": check.main,
         "dump": dump.main,
     }
+    try:
+        saved.resolve(args)
+    except AppError as error:
+        print(f"{PROG}: {error}", file=sys.stderr)
+        return 1
     return commands[args.command](args)
 
 

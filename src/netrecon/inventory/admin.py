@@ -84,6 +84,7 @@ from netrecon.inventory.models import (
     Owner,
     ScanRequest,
     ScanRun,
+    SnmpCredentials,
     SourceSchedule,
     UpdateCheckState,
     UpgradeRun,
@@ -1324,3 +1325,49 @@ class AiUsageSampleAdmin(ReadOnlyAdmin[AiUsageSample]):
     @admin.display(description="limits")
     def limits_summary(self, sample: AiUsageSample) -> str:
         return ", ".join(f"{limit.key} {limit.used_fraction:.1%}" for limit in sample.limits.all())
+
+
+class SnmpCredentialsForm(forms.ModelForm[SnmpCredentials]):
+    class Meta:
+        model = SnmpCredentials
+        fields = ("user", "auth_passphrase", "priv_passphrase")
+        widgets = {
+            name: forms.PasswordInput(render_value=True, attrs={"autocomplete": "off"})
+            for name in ("auth_passphrase", "priv_passphrase")
+        }
+
+
+@admin.register(SnmpCredentials)
+class SnmpCredentialsAdmin(admin.ModelAdmin[SnmpCredentials]):
+    """The one row, edited in place: the list goes straight to it, or to the add page."""
+
+    form = SnmpCredentialsForm
+    readonly_fields = ("updated_at",)
+
+    @override
+    def changelist_view(self, request: HttpRequest, extra_context: dict[str, Any] | None = None) -> HttpResponse:
+        saved = SnmpCredentials.objects.first()
+        if saved is None:
+            return HttpResponseRedirect(reverse("admin:inventory_snmpcredentials_add"))
+        return HttpResponseRedirect(reverse("admin:inventory_snmpcredentials_change", args=[saved.pk]))
+
+    @override
+    def add_view(
+        self, request: HttpRequest, form_url: str = "", extra_context: dict[str, Any] | None = None
+    ) -> HttpResponse:
+        # Not in has_add_permission, which every admin page's sidebar calls.
+        saved = SnmpCredentials.objects.first()
+        if saved is not None:
+            return HttpResponseRedirect(reverse("admin:inventory_snmpcredentials_change", args=[saved.pk]))
+        return super().add_view(request, form_url, extra_context)
+
+    @override
+    def changeform_view(
+        self,
+        request: HttpRequest,
+        object_id: str | None = None,
+        form_url: str = "",
+        extra_context: dict[str, Any] | None = None,
+    ) -> HttpResponse:
+        context = {**(extra_context or {}), "show_save_and_add_another": False}
+        return super().changeform_view(request, object_id, form_url, context)

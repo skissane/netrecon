@@ -2,7 +2,7 @@ import argparse
 
 import pytest
 
-from netrecon.snmp import check, cli
+from netrecon.snmp import check, cli, saved
 from netrecon.snmp.client import SnmpError, Transport
 from tests.snmp.agent import AUTH, PRIV, AgentTransport, FakeAgent
 
@@ -10,7 +10,9 @@ HOST = "192.0.2.10"
 
 
 def args(*extra: str, auth: str = AUTH, priv: str = PRIV) -> argparse.Namespace:
-    return cli.parse_args(["check", HOST, "--authpass", auth, "--privpass", priv, "--timeout", "0.1", *extra])
+    return saved.resolve(
+        cli.parse_args(["check", HOST, "--authpass", auth, "--privpass", priv, "--timeout", "0.1", *extra])
+    )
 
 
 def test_check_prints_the_system_group(capsys: pytest.CaptureFixture[str]) -> None:

@@ -6,7 +6,7 @@ from typing import Any
 
 import pytest
 
-from netrecon.snmp import cli, setup
+from netrecon.snmp import cli, saved, setup
 
 TARGET = "admin@198.51.100.7"
 AUTH = "auth-pass-1"
@@ -29,7 +29,7 @@ class FakeRun:
 
 
 def run_setup(extra: list[str], run: FakeRun) -> int:
-    return setup.main(cli.parse_args(["setup", TARGET, *extra]), run)
+    return setup.main(saved.resolve(cli.parse_args(["setup", TARGET, *extra])), run)
 
 
 def remote_script(run: FakeRun) -> str:
@@ -130,3 +130,15 @@ def test_macos_daemon_runs_snmpd_without_the_excluded_modules() -> None:
     # Apple's daemon would run snmpd with every module, alongside ours.
     assert f"sudo launchctl disable system/{setup.MACOS_SYSTEM_DAEMON}" in script
     assert script.index(f"bootout system/{setup.MACOS_DAEMON}") < script.index("bootstrap system")
+
+
+@pytest.mark.parametrize(
+    ("passphrase", "problem"),
+    [
+        ("seven77", "must be at least 8 characters"),
+        ("eight888", None),
+        ("back\\slash", "may not contain double quotes, backslashes or line breaks"),
+    ],
+)
+def test_passphrase_problem(passphrase: str, problem: str | None) -> None:
+    assert setup.passphrase_problem(passphrase) == problem

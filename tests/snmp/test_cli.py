@@ -2,7 +2,8 @@ import argparse
 
 import pytest
 
-from netrecon.snmp import check, cli, dump, setup
+from netrecon.cloudflare.published import AppError
+from netrecon.snmp import check, cli, dump, saved, setup
 
 CREDENTIALS = ["--authpass", "auth-pass-1", "--privpass", "priv-pass-2"]
 
@@ -35,10 +36,21 @@ def test_rejects_a_short_passphrase(command: str, capsys: pytest.CaptureFixture[
 
 
 def test_check_defaults() -> None:
-    args = cli.parse_args(["check", "198.51.100.7", *CREDENTIALS])
+    args = saved.resolve(cli.parse_args(["check", "198.51.100.7", *CREDENTIALS]))
     assert (args.host, args.port, args.user, args.timeout, args.retries) == ("198.51.100.7", 161, "netrecon", 2.0, 1)
 
 
 def test_dump_defaults() -> None:
     args = cli.parse_args(["dump", "198.51.100.7", *CREDENTIALS])
     assert (args.root, args.show, args.unknown_only, args.max_repetitions) == ("1.3", "values", False, 25)
+
+
+def test_reports_credentials_netrecon_cant_give(
+    capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    def fail(host: str | None, manage: object) -> saved.Saved:
+        raise AppError("netrecon: reading the SNMPv3 credentials failed (exit 1)")
+
+    monkeypatch.setattr(saved, "fetch", fail)
+    assert cli.main(["check", "198.51.100.7"]) == 1
+    assert capsys.readouterr().err == "netrecon-snmp: netrecon: reading the SNMPv3 credentials failed (exit 1)\n"

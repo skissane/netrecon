@@ -2,7 +2,7 @@ import argparse
 
 import pytest
 
-from netrecon.snmp import ber, cli, dump, message
+from netrecon.snmp import ber, cli, dump, message, saved
 from netrecon.snmp.client import SnmpError, Transport
 from netrecon.snmp.message import Value, VarBind
 from netrecon.snmp.oids import OidInfo, OidTable
@@ -37,7 +37,9 @@ def agent() -> FakeAgent:
 
 
 def args(*extra: str) -> argparse.Namespace:
-    return cli.parse_args(["dump", HOST, "--authpass", AUTH, "--privpass", PRIV, "--timeout", "0.1", *extra])
+    return saved.resolve(
+        cli.parse_args(["dump", HOST, "--authpass", AUTH, "--privpass", PRIV, "--timeout", "0.1", *extra])
+    )
 
 
 def run(capsys: pytest.CaptureFixture[str], *extra: str, fake: FakeAgent | None = None) -> tuple[int, list[str]]:

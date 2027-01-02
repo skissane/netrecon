@@ -13,6 +13,7 @@ from netrecon.snmp import PROG
 USER_PATTERN = re.compile(r"[A-Za-z0-9_.-]+")
 # snmpd.conf quotes passphrases with double quotes and has no escapes.
 FORBIDDEN_IN_PASSPHRASE = frozenset('"\\\n\r')
+MIN_PASSPHRASE = 8
 
 # set -e exits without saying why, so name the command that failed.
 STRICT = """set -e
@@ -161,13 +162,30 @@ echo "[+] Ubuntu SNMPv3 configuration complete."
 """
 
 
+def user_problem(user: str) -> str | None:
+    """Why the user name can't go into snmpd.conf, or None if it can."""
+    if not USER_PATTERN.fullmatch(user):
+        return "may only contain letters, digits, '_', '.' and '-'"
+    return None
+
+
+def passphrase_problem(passphrase: str) -> str | None:
+    """Why the passphrase can't be used, or None if it can."""
+    # RFC 3414 11.2.
+    if len(passphrase) < MIN_PASSPHRASE:
+        return f"must be at least {MIN_PASSPHRASE} characters"
+    if FORBIDDEN_IN_PASSPHRASE.intersection(passphrase):
+        return "may not contain double quotes, backslashes or line breaks"
+    return None
+
+
 def validate(user: str, auth_pass: str, priv_pass: str) -> str | None:
     """Return why the arguments can't go into snmpd.conf, or None if they can."""
-    if not USER_PATTERN.fullmatch(user):
-        return "the user name may only contain letters, digits, '_', '.' and '-'"
+    if problem := user_problem(user):
+        return f"the user name {problem}"
     for name, passphrase in (("authentication", auth_pass), ("privacy", priv_pass)):
-        if FORBIDDEN_IN_PASSPHRASE.intersection(passphrase):
-            return f"the {name} passphrase may not contain double quotes, backslashes or line breaks"
+        if problem := passphrase_problem(passphrase):
+            return f"the {name} passphrase {problem}"
     return None
 
 
