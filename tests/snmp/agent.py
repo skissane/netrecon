@@ -81,10 +81,21 @@ class FakeAgent:
         raw = message.encode_message(request.msg_id, message.FLAG_AUTH, security, encoded)
         return usm.sign(keys.auth, raw, message.decode_message(raw).auth_offset)
 
+    def answer(self, pdu: Pdu) -> tuple[VarBind, ...]:
+        if pdu.tag != message.GET_BULK_REQUEST:
+            return tuple(
+                VarBind(vb.oid, self.values.get(vb.oid, Value(message.NO_SUCH_OBJECT, None))) for vb in pdu.varbinds
+            )
+        # One repeater, with max-repetitions in the error-index field.
+        after = [oid for oid in sorted(self.values) if oid > pdu.varbinds[0].oid][: pdu.error_index]
+        varbinds = tuple(VarBind(oid, self.values[oid]) for oid in after)
+        if len(after) < pdu.error_index:
+            last = after[-1] if after else pdu.varbinds[0].oid
+            varbinds += (VarBind(last, Value(message.END_OF_MIB_VIEW, None)),)
+        return varbinds
+
     def respond(self, request: Message, pdu: Pdu, keys: usm.Keys) -> bytes:
-        varbinds = tuple(
-            VarBind(vb.oid, self.values.get(vb.oid, Value(message.NO_SUCH_OBJECT, None))) for vb in pdu.varbinds
-        )
+        varbinds = self.answer(pdu)
         keys = self.response_keys or keys
         response = self.response_pdu or Pdu(message.RESPONSE, pdu.request_id, 0, 0, varbinds)
         scoped = ScopedPdu(ENGINE_ID, b"", response)

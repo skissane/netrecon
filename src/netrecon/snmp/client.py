@@ -4,7 +4,7 @@ import dataclasses
 import secrets
 import socket
 import time
-from collections.abc import Callable, Sequence
+from collections.abc import Callable, Iterator, Sequence
 from typing import Protocol, Self
 
 from netrecon.snmp import ber, message, usm
@@ -14,6 +14,8 @@ from netrecon.snmp.message import Message, Pdu, ScopedPdu, SecurityParameters, V
 DEFAULT_PORT = 161
 DEFAULT_TIMEOUT = 2.0
 DEFAULT_RETRIES = 1
+# How many variables a GetBulkRequest asks for: net-snmp answers 25 in a few kilobytes.
+DEFAULT_MAX_REPETITIONS = 25
 
 # usmStats (RFC 3414 5): an agent reports one of these counters when it rejects a request.
 USM_STATS = (1, 3, 6, 1, 6, 3, 15, 1, 1)
@@ -190,6 +192,21 @@ class Session:
         if tuple(vb.oid for vb in pdu.varbinds) != tuple(oids):
             raise SnmpError("the agent's reply doesn't list the OIDs requested")
         return pdu.varbinds
+
+    def walk(self, root: Oid, max_repetitions: int = DEFAULT_MAX_REPETITIONS) -> Iterator[VarBind]:
+        """Every variable under ``root``, in order, fetched with GetBulkRequest."""
+        current = root
+        while True:
+            pdu = self.request(message.GET_BULK_REQUEST, (VarBind(current, message.NULL),), 0, max_repetitions)
+            if not pdu.varbinds:
+                raise SnmpError("the agent's reply to GetBulkRequest is empty")
+            for varbind in pdu.varbinds:
+                if varbind.value.tag == message.END_OF_MIB_VIEW or varbind.oid[: len(root)] != root:
+                    return
+                if varbind.oid <= current:
+                    raise SnmpError(f"the agent's OIDs went backwards at {ber.format_oid(varbind.oid)}")
+                yield varbind
+                current = varbind.oid
 
     def request(self, tag: int, varbinds: tuple[VarBind, ...], error_status: int = 0, error_index: int = 0) -> Pdu:
         """Send an authPriv request and return the agent's response PDU."""

@@ -178,7 +178,7 @@ def test_rejects_a_response_without_privacy() -> None:
         (Pdu(message.RESPONSE, -1, 0, 0, (VarBind(SYS_DESCR, message.NULL),)), "doesn't list the OIDs"),
     ],
 )
-def test_rejects_bad_responses(response: Pdu, error: str) -> None:
+def test_rejects_bad_responses(response: Pdu, error: str, monkeypatch: pytest.MonkeyPatch) -> None:
     agent = FakeAgent()
     snmp, _ = session(agent)
     original = agent.respond
@@ -188,7 +188,7 @@ def test_rejects_bad_responses(response: Pdu, error: str) -> None:
         agent.response_pdu = dataclasses.replace(response, request_id=request_id)
         return original(request, pdu, keys)
 
-    agent.respond = respond  # type: ignore[method-assign]
+    monkeypatch.setattr(agent, "respond", respond)
     with pytest.raises(SnmpError, match=error):
         snmp.get([SYS_NAME])
 
@@ -285,3 +285,38 @@ def test_udp_transport_closes_the_socket_if_connect_fails(monkeypatch: pytest.Mo
 def test_udp_transport_unresolvable_host() -> None:
     with pytest.raises(SnmpError, match="can't resolve"):
         UdpTransport("host.invalid")
+
+
+SYSTEM = (1, 3, 6, 1, 2, 1, 1)
+
+
+def test_walk_returns_the_subtree_in_order() -> None:
+    agent = FakeAgent()
+    agent.values[(1, 3, 6, 1, 2, 1, 2, 1, 0)] = Value(0x02, 2)
+    snmp, transport = session(agent)
+    walked = [vb.oid for vb in snmp.walk(SYSTEM, max_repetitions=2)]
+    assert walked == sorted(oid for oid in VALUES if oid[: len(SYSTEM)] == SYSTEM)
+    # Discovery, then two full pages and the one that leaves the subtree.
+    assert len(transport.sent) == 4
+
+
+def test_walk_stops_at_the_end_of_the_mib_view() -> None:
+    snmp, _ = session(FakeAgent())
+    assert len(list(snmp.walk((1, 3)))) == len(VALUES)
+
+
+def test_walk_rejects_oids_that_go_backwards(monkeypatch: pytest.MonkeyPatch) -> None:
+    agent = FakeAgent()
+    snmp, _ = session(agent)
+    original = agent.answer
+    monkeypatch.setattr(agent, "answer", lambda pdu: (*original(pdu), VarBind(SYSTEM, message.NULL)))
+    with pytest.raises(SnmpError, match="went backwards at 1.3.6.1.2.1.1"):
+        list(snmp.walk((1, 3), max_repetitions=2))
+
+
+def test_walk_rejects_an_empty_reply(monkeypatch: pytest.MonkeyPatch) -> None:
+    agent = FakeAgent()
+    monkeypatch.setattr(agent, "answer", lambda _pdu: ())
+    snmp, _ = session(agent)
+    with pytest.raises(SnmpError, match="GetBulkRequest is empty"):
+        list(snmp.walk((1, 3)))

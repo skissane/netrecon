@@ -5,9 +5,8 @@ import contextlib
 import sys
 from collections.abc import Callable
 
-from netrecon.snmp import PROG, ber, message
+from netrecon.snmp import PROG, oids
 from netrecon.snmp.client import Credentials, NoReply, Session, SnmpError, Transport, UdpTransport
-from netrecon.snmp.message import Value
 
 # SNMPv2-MIB's system group scalars.
 SYSTEM_SCALARS = (
@@ -16,34 +15,6 @@ SYSTEM_SCALARS = (
     ("sysObjectID", (1, 3, 6, 1, 2, 1, 1, 2, 0)),
     ("sysUpTime", (1, 3, 6, 1, 2, 1, 1, 3, 0)),
 )
-
-_EXCEPTION_NAMES = {
-    message.NO_SUCH_OBJECT: "noSuchObject",
-    message.NO_SUCH_INSTANCE: "noSuchInstance",
-    message.END_OF_MIB_VIEW: "endOfMibView",
-}
-
-
-def format_timeticks(ticks: int) -> str:
-    """Hundredths of a second as days, hours, minutes and seconds."""
-    seconds, hundredths = divmod(ticks, 100)
-    minutes, seconds = divmod(seconds, 60)
-    hours, minutes = divmod(minutes, 60)
-    days, hours = divmod(hours, 24)
-    return f"{days}d {hours:02}:{minutes:02}:{seconds:02}.{hundredths:02}"
-
-
-def format_value(value: Value) -> str:
-    if value.is_exception:
-        return f"({_EXCEPTION_NAMES[value.tag]})"
-    data = value.data
-    if value.tag == message.TIMETICKS and isinstance(data, int):
-        return format_timeticks(data)
-    if isinstance(data, bytes):
-        return data.decode(errors="backslashreplace")
-    if isinstance(data, tuple):
-        return ber.format_oid(data)
-    return str(data)
 
 
 def main(args: argparse.Namespace, connect: Callable[[str, int], Transport] = UdpTransport) -> int:
@@ -63,6 +34,7 @@ def main(args: argparse.Namespace, connect: Callable[[str, int], Transport] = Ud
         print(f"{PROG}: {error}", file=sys.stderr)
         return 1
     print(f"[+] Authenticated as {args.user} with SHA and AES.")
+    table = oids.bundled()
     for (name, _), varbind in zip(SYSTEM_SCALARS, varbinds, strict=True):
-        print(f"    {name}: {format_value(varbind.value)}")
+        print(f"    {name}: {oids.format_value(varbind.value, table.object_for(varbind.oid), table)}")
     return 0

@@ -2,12 +2,12 @@ import argparse
 
 import pytest
 
-from netrecon.snmp import check, cli, setup
+from netrecon.snmp import check, cli, dump, setup
 
 CREDENTIALS = ["--authpass", "auth-pass-1", "--privpass", "priv-pass-2"]
 
 
-@pytest.mark.parametrize(("command", "module"), [("setup", setup), ("check", check)])
+@pytest.mark.parametrize(("command", "module"), [("setup", setup), ("check", check), ("dump", dump)])
 def test_dispatches_subcommand(command: str, module: object, monkeypatch: pytest.MonkeyPatch) -> None:
     seen: list[argparse.Namespace] = []
 
@@ -37,3 +37,8 @@ def test_rejects_a_short_passphrase(command: str, capsys: pytest.CaptureFixture[
 def test_check_defaults() -> None:
     args = cli.parse_args(["check", "198.51.100.7", *CREDENTIALS])
     assert (args.host, args.port, args.user, args.timeout, args.retries) == ("198.51.100.7", 161, "netrecon", 2.0, 1)
+
+
+def test_dump_defaults() -> None:
+    args = cli.parse_args(["dump", "198.51.100.7", *CREDENTIALS])
+    assert (args.root, args.show, args.unknown_only, args.max_repetitions) == ("1.3", "values", False, 25)

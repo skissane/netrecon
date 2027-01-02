@@ -2,9 +2,9 @@
 
 import argparse
 import sys
-from collections.abc import Sequence
+from collections.abc import Callable, Sequence
 
-from netrecon.snmp import PROG, check, client, setup
+from netrecon.snmp import PROG, check, client, dump, setup
 
 DEFAULT_USER = "netrecon"
 MIN_PASSPHRASE = 8
@@ -33,6 +33,27 @@ def add_credentials(parser: argparse.ArgumentParser) -> None:
     )
 
 
+def add_agent(parser: argparse.ArgumentParser) -> None:
+    """The arguments that say which agent to query and how."""
+    parser.add_argument("host", help="the agent's host name or address")
+    parser.add_argument(
+        "--port", type=int, default=client.DEFAULT_PORT, help=f"UDP port (default: {client.DEFAULT_PORT})"
+    )
+    parser.add_argument(
+        "--timeout",
+        type=float,
+        default=client.DEFAULT_TIMEOUT,
+        help=f"seconds to wait for each reply (default: {client.DEFAULT_TIMEOUT:g})",
+    )
+    parser.add_argument(
+        "--retries",
+        type=int,
+        default=client.DEFAULT_RETRIES,
+        help=f"times to resend a request that gets no reply (default: {client.DEFAULT_RETRIES})",
+    )
+    add_credentials(parser)
+
+
 def parse_args(argv: Sequence[str] | None) -> argparse.Namespace:
     parser = argparse.ArgumentParser(prog=PROG, description="Set up and check SNMPv3 agents.")
     commands = parser.add_subparsers(dest="command", required=True)
@@ -50,31 +71,41 @@ def parse_args(argv: Sequence[str] | None) -> argparse.Namespace:
         help="check that the user can authenticate to an SNMPv3 agent",
         description="Authenticate to an SNMPv3 agent with authPriv and read its system group.",
     )
-    check_parser.add_argument("host", help="the agent's host name or address")
-    check_parser.add_argument(
-        "--port", type=int, default=client.DEFAULT_PORT, help=f"UDP port (default: {client.DEFAULT_PORT})"
+    add_agent(check_parser)
+
+    dump_parser = commands.add_parser(
+        "dump",
+        help="walk an SNMPv3 agent and print what it exposes",
+        description=dump.__doc__,
+        formatter_class=argparse.RawDescriptionHelpFormatter,
     )
-    check_parser.add_argument(
-        "--timeout",
-        type=float,
-        default=client.DEFAULT_TIMEOUT,
-        help=f"seconds to wait for each reply (default: {client.DEFAULT_TIMEOUT:g})",
+    add_agent(dump_parser)
+    dump_parser.add_argument(
+        "root", nargs="?", default=dump.DEFAULT_ROOT, help=f"the subtree to walk (default: {dump.DEFAULT_ROOT})"
     )
-    check_parser.add_argument(
-        "--retries",
+    dump_parser.add_argument(
+        "--show", choices=dump.SHOW_CHOICES, default="values", help="what to print for each variable (default: values)"
+    )
+    dump_parser.add_argument(
+        "--unknown-only", action="store_true", help="only print variables the bundled OID table doesn't name"
+    )
+    dump_parser.add_argument(
+        "--max-repetitions",
         type=int,
-        default=client.DEFAULT_RETRIES,
-        help=f"times to resend a request that gets no reply (default: {client.DEFAULT_RETRIES})",
+        default=client.DEFAULT_MAX_REPETITIONS,
+        help=f"variables to ask for in each request (default: {client.DEFAULT_MAX_REPETITIONS})",
     )
-    add_credentials(check_parser)
     return parser.parse_args(argv)
 
 
 def main(argv: Sequence[str] | None = None) -> int:
     args = parse_args(argv)
-    if args.command == "setup":
-        return setup.main(args)
-    return check.main(args)
+    commands: dict[str, Callable[[argparse.Namespace], int]] = {
+        "setup": setup.main,
+        "check": check.main,
+        "dump": dump.main,
+    }
+    return commands[args.command](args)
 
 
 if __name__ == "__main__":

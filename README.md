@@ -409,6 +409,18 @@ net-snmp drops a request it can't decrypt without replying, so a timeout after d
 `--port`, `--timeout` and `--retries` change the UDP port (161), the wait for each reply (2 seconds) and how many times a request is resent (once).
 The client is netrecon's own, built on `cryptography`, so it needs no net-snmp tools.
 
+`uv run netrecon-snmp dump HOST --authpass AUTH --privpass PRIV` walks everything the agent exposes, to see what it gives away before deciding what to block in snmpd's views.
+It takes the same options as `check`, plus a subtree to walk instead of all of `1.3`, such as `1.3.6.1.2.1.25.4` for the process table.
+It prints one tab-separated line per variable: the numeric OID, its name, its type and its value.
+`--show names` leaves the values out, and `--show summary` prints each scalar and table column once, with how many instances it has.
+`--unknown-only` keeps only the variables that the bundled OID table doesn't name, to look up and perhaps add.
+The summary groups unknown variables into columns by how SNMP tables are laid out: an entry's columns share the same row indices.
+A dump of a real machine is private, so keep it out of the repository, for example in the gitignored `local/` directory.
+
+The OID table (`src/netrecon/snmp/oids.tsv`) is generated from net-snmp's MIBs by `just snmp-oids`, which needs `snmptranslate`.
+macOS ships it with its MIBs, while Ubuntu needs the `snmp` and `snmp-mibs-downloader` packages.
+To name more OIDs, put their MIB files in a directory and run `just snmp-oids --mib-dir DIR`.
+
 ## Development
 
 You need [uv](https://docs.astral.sh/uv/) and [just](https://just.systems/), plus Docker for the image recipes.

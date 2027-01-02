@@ -2,9 +2,8 @@ import argparse
 
 import pytest
 
-from netrecon.snmp import check, cli, message
+from netrecon.snmp import check, cli
 from netrecon.snmp.client import SnmpError, Transport
-from netrecon.snmp.message import Value
 from tests.snmp.agent import AUTH, PRIV, AgentTransport, FakeAgent
 
 HOST = "192.0.2.10"
@@ -27,10 +26,10 @@ def test_check_prints_the_system_group(capsys: pytest.CaptureFixture[str]) -> No
     out = capsys.readouterr().out
     assert "Engine 80001f888002005e00000100000000, booted 3 times, up 1000 s." in out
     assert "Authenticated as netrecon" in out
-    assert "sysName: lab-nas\n" in out
-    assert "sysDescr: Linux lab-nas 6.8.0 x86_64\n" in out
-    assert "sysObjectID: 1.3.6.1.4.1.8072.3.2.10\n" in out
-    assert "sysUpTime: 1d 01:01:00.42\n" in out
+    assert 'sysName: "lab-nas"\n' in out
+    assert 'sysDescr: "Linux lab-nas 6.8.0 x86_64"\n' in out
+    assert "sysObjectID: linux (1.3.6.1.4.1.8072.3.2.10)\n" in out
+    assert "sysUpTime: 1d 01:01:00.42 (9006042)\n" in out
     assert transports[0].closed
 
 
@@ -59,17 +58,3 @@ def test_check_reports_connection_failure(capsys: pytest.CaptureFixture[str]) ->
 
     assert check.main(args(), connect) == 1
     assert "netrecon-snmp: can't resolve nowhere\n" in capsys.readouterr().err
-
-
-@pytest.mark.parametrize(
-    ("value", "text"),
-    [
-        (Value(message.NO_SUCH_OBJECT, None), "(noSuchObject)"),
-        (Value(message.TIMETICKS, 123), "0d 00:00:01.23"),
-        (Value(0x04, b"caf\xe9"), "caf\\xe9"),
-        (Value(0x06, (1, 3, 6)), "1.3.6"),
-        (Value(0x02, -7), "-7"),
-    ],
-)
-def test_format_value(value: Value, text: str) -> None:
-    assert check.format_value(value) == text
