@@ -7,7 +7,7 @@ events and the heartbeat are what the collector found, so they're read-only.
 import secrets
 from collections.abc import Iterable, Sequence
 from datetime import date, datetime
-from typing import Any, override
+from typing import Any, cast, override
 
 from django import forms
 from django.conf import settings
@@ -1373,14 +1373,20 @@ class AiUsageSampleAdmin(ReadOnlyAdmin[AiUsageSample]):
         return ", ".join(f"{limit.key} {limit.used_fraction:.1%}" for limit in sample.limits.all())
 
 
+PASSPHRASES = ("auth_passphrase", "priv_passphrase")
+
+
 class SnmpCredentialsForm(forms.ModelForm[SnmpCredentials]):
     class Meta:
         model = SnmpCredentials
         fields = ("user", "auth_passphrase", "priv_passphrase")
-        widgets = {
-            name: forms.PasswordInput(render_value=True, attrs={"autocomplete": "off"})
-            for name in ("auth_passphrase", "priv_passphrase")
-        }
+        widgets = {name: forms.PasswordInput(render_value=True, attrs={"autocomplete": "off"}) for name in PASSPHRASES}
+
+    def __init__(self, *args: Any, **kwargs: Any) -> None:
+        super().__init__(*args, **kwargs)
+        # Stripping would change the passphrase, rather than say why it can't be used.
+        for name in PASSPHRASES:
+            cast("forms.CharField", self.fields[name]).strip = False
 
 
 @admin.register(SnmpCredentials)

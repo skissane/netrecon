@@ -441,7 +441,8 @@ The admin page shows them under **Path AUDs**.
 `uv run netrecon-snmp setup TARGET --authpass AUTH --privpass PRIV` sets up snmpd on a macOS or Ubuntu machine over SSH.
 It adds a read-only SNMPv3 user (`netrecon` unless `--user` says otherwise) that needs SHA authentication and AES privacy, and restarts snmpd.
 It installs snmpd first on Ubuntu if it's missing, and asks for the machine's sudo password when it needs it.
-Both passphrases need at least 8 characters, and can't contain double quotes, backslashes or line breaks.
+Both passphrases need at least 8 characters, and can't contain double quotes, backslashes or line breaks, or start or end with whitespace.
+They go to the machine over SSH's standard input, into a private temporary file, so they stay out of process lists.
 It hides what the machine's user is doing: running processes and their command lines (`hrSWRunTable` and `hrSWRunPerfTable`) and mount points (`hrFSTable` and `hrStorageDescr`).
 On Ubuntu a view in `snmpd.conf` leaves those subtrees out.
 macOS's snmpd is built without view-based access control, so it ignores views and lets any SNMPv3 user it knows read everything, with or without privacy.

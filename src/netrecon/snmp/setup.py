@@ -59,9 +59,46 @@ def detect_os(target: str, run: Run) -> str:
     raise RuntimeError(f"unsupported OS: {os_name}")
 
 
+# Over stdin, so the passphrases stay out of both machines' process lists.
+UPLOAD_SECRETS = 'umask 077 && f=$(mktemp) && cat > "$f" && echo "$f"'
+
+
+def upload_secrets(target: str, content: str, run: Run) -> str:
+    """Copy ``content`` to a private temporary file on the target, and return its path."""
+    result = run(["ssh", target, UPLOAD_SECRETS], input=content, capture_output=True, text=True, check=True)
+    path = result.stdout.strip()
+    if not path.startswith("/"):
+        raise RuntimeError("couldn't create a temporary file on the target")
+    return path
+
+
 def create_user_line(user: str, auth_pass: str, priv_pass: str) -> str:
     """The persistent snmpd.conf line that snmpd turns into a usmUser on start."""
-    return shlex.quote(f'createUser {user} SHA "{auth_pass}" AES "{priv_pass}"')
+    return f'createUser {user} SHA "{auth_pass}" AES "{priv_pass}"\n'
+
+
+def delete_user_sed(user: str) -> str:
+    """A sed script that deletes the user's lines from the persistent snmpd.conf, and no one else's."""
+    # USER_PATTERN leaves '.' as the only character special to sed.
+    name = user.replace(".", "\\.")
+    return shlex.quote(f'/^createUser {name} /d; /^usmUser .* "{name}"/d')
+
+
+def secrets_prelude(secrets: str) -> str:
+    """Remove the uploaded secrets file however the script ends."""
+    return f"SECRETS={shlex.quote(secrets)}\ntrap 'rm -f \"$SECRETS\"' EXIT"
+
+
+def persistent_user(conf: str, user: str, sed_in_place: str) -> str:
+    """Replace the user's line in snmpd's persistent file, which is made private before the secret goes in."""
+    return "\n".join(
+        (
+            f"sudo touch {conf}",
+            f"sudo chmod 600 {conf}",
+            f"sudo {sed_in_place} {delete_user_sed(user)} {conf}",
+            f'sudo tee -a {conf} >/dev/null < "$SECRETS"',
+        )
+    )
 
 
 def view_lines() -> str:
@@ -96,9 +133,10 @@ def macos_plist() -> str:
 </plist>"""
 
 
-def build_macos_script(user: str, auth_pass: str, priv_pass: str) -> str:
+def build_macos_script(user: str, secrets: str) -> str:
     return f"""
 {STRICT}
+{secrets_prelude(secrets)}
 echo "[*] Stopping snmpd..."
 sudo launchctl bootout system/{MACOS_SYSTEM_DAEMON} 2>/dev/null || true
 sudo launchctl disable system/{MACOS_SYSTEM_DAEMON}
@@ -106,10 +144,7 @@ sudo launchctl bootout system/{MACOS_DAEMON} 2>/dev/null || true
 
 echo "[*] Configuring SNMPv3 user '{user}'..."
 sudo mkdir -p /var/db/net-snmp /etc/snmp
-sudo touch /var/db/net-snmp/snmpd.conf
-sudo sed -i '' '/^createUser {user} /d; /^usmUser .* "{user}"/d' /var/db/net-snmp/snmpd.conf
-echo {create_user_line(user, auth_pass, priv_pass)} | sudo tee -a /var/db/net-snmp/snmpd.conf >/dev/null
-sudo chmod 600 /var/db/net-snmp/snmpd.conf
+{persistent_user("/var/db/net-snmp/snmpd.conf", user, "sed -i ''")}
 
 {BACKUP_CONF}
 # Ignored by this snmpd, but needed if it ever gains VACM.
@@ -130,9 +165,10 @@ echo "[+] macOS SNMPv3 configuration complete."
 """
 
 
-def build_ubuntu_script(user: str, auth_pass: str, priv_pass: str) -> str:
+def build_ubuntu_script(user: str, secrets: str) -> str:
     return f"""
 {STRICT}
+{secrets_prelude(secrets)}
 if ! command -v snmpd >/dev/null 2>&1; then
     echo "[*] Installing snmpd..."
     sudo apt-get update -qq && sudo apt-get install -y -qq snmpd snmp
@@ -143,10 +179,7 @@ sudo systemctl stop snmpd || true
 
 echo "[*] Configuring SNMPv3 user '{user}'..."
 sudo mkdir -p /var/lib/snmp /etc/snmp
-sudo touch /var/lib/snmp/snmpd.conf
-sudo sed -i '/^createUser {user} /d; /^usmUser .* "{user}"/d' /var/lib/snmp/snmpd.conf
-echo {create_user_line(user, auth_pass, priv_pass)} | sudo tee -a /var/lib/snmp/snmpd.conf >/dev/null
-sudo chmod 600 /var/lib/snmp/snmpd.conf
+{persistent_user("/var/lib/snmp/snmpd.conf", user, "sed -i")}
 
 {BACKUP_CONF}
 cat << 'EOF' | sudo tee /etc/snmp/snmpd.conf >/dev/null
@@ -176,6 +209,8 @@ def passphrase_problem(passphrase: str) -> str | None:
         return f"must be at least {MIN_PASSPHRASE} characters"
     if FORBIDDEN_IN_PASSPHRASE.intersection(passphrase):
         return "may not contain double quotes, backslashes or line breaks"
+    if passphrase != passphrase.strip():
+        return "may not start or end with whitespace"
     return None
 
 
@@ -198,8 +233,9 @@ def main(args: argparse.Namespace, run: Run = subprocess.run) -> int:
         print(f"[*] Detecting OS on {args.target}...")
         os_type = detect_os(args.target, run)
         print(f"[*] Detected {os_type}.")
+        secrets = upload_secrets(args.target, create_user_line(args.user, args.authpass, args.privpass), run)
         build = build_macos_script if os_type == "macos" else build_ubuntu_script
-        remote_script = build(args.user, args.authpass, args.privpass)
+        remote_script = build(args.user, secrets)
         # -t gives sudo a terminal to ask for a password on.
         run(["ssh", "-t", args.target, f"bash -c {shlex.quote(remote_script)}"], text=True, check=True)
     except subprocess.CalledProcessError as e:

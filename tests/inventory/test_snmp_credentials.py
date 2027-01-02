@@ -81,3 +81,11 @@ def test_command_prints_the_saved_credentials() -> None:
 def test_command_says_when_nothing_is_saved() -> None:
     with pytest.raises(CommandError, match="no SNMPv3 credentials saved"):
         call_command("snmp_credentials")
+
+
+@pytest.mark.django_db
+def test_admin_says_why_a_passphrase_with_outer_whitespace_cant_be_saved(admin_client: Client) -> None:
+    # Stripping it would silently change a passphrase that agents already use.
+    page = admin_client.post(ADD, {**FORM, "priv_passphrase": " priv-pass-2 "}).content.decode()
+    assert "The passphrase may not start or end with whitespace." in page
+    assert not SnmpCredentials.objects.exists()
