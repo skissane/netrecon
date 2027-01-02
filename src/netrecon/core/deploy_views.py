@@ -37,10 +37,10 @@ def _service_token_view(view: Callable[[HttpRequest, str], HttpResponse]) -> Vie
         if not cf_access.deploy_is_enabled():
             raise Http404
         token = request.headers.get(cf_access.HEADER_NAME, "")
-        client_id, reason = cf_access.verify_service_token(token) if token else (None, "no Access token")
+        client_id = cf_access.verify_service_token(token)[0] if token else None
         if client_id is None:
-            # The reason can be PyJWT's own message, so it goes only to the log.
-            logger.info("deploy: forbidden: %s", reason)
+            # cf_access logs why; nothing from the token goes in this line.
+            logger.info("deploy: forbidden%s", "" if token else ": no Access token")
             return _reply({"detail": "forbidden"}, status=403)
         return view(request, client_id)
 

@@ -45,6 +45,11 @@
         {% endif %}
       </section>
     {% endif %}
+    {% if deploy_mode %}
+      <p class="now-meta">
+        CI deploys: {{ deploy_mode.label|lower }} (<a href="{% url 'settings' %}">Settings</a>)
+      </p>
+    {% endif %}
     <div id="upgrade-live"
          data-healthz-url="{{ healthz_url }}"
          data-status-url="{% url 'upgrade_status' %}"

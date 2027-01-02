@@ -5,21 +5,25 @@ can make one physical device appear as several ``Device`` rows. These helpers
 re-home interfaces, events and timestamps atomically without losing history.
 """
 
-import contextlib
 import dataclasses
 import hashlib
-import ipaddress
 import json
-import re
 from collections import defaultdict
 from collections.abc import Iterator, Sequence
-from datetime import UTC, datetime
+from datetime import datetime
 
 from django.db import transaction
 from django.db.models import Max, Min, Q
 from django.utils import timezone
 
 from netrecon.inventory.activity_rules import apply_owner_rules
+from netrecon.inventory.identity import (
+    append_note,
+    device_label,
+    is_hostkey_fingerprint,
+    is_ignored_hostname,
+    normalize_hostname,
+)
 from netrecon.inventory.models import (
     Activity,
     ActivityWatchTarget,
@@ -33,26 +37,8 @@ from netrecon.inventory.models import (
     MergeDismissal,
     ScanRequest,
 )
+from netrecon.inventory.shared import fold_for_merge, is_home_appearance, is_home_device, not_home_q
 
-# Default names that many separate devices share (iOS 16 and later name every
-# iPhone "iPhone"), compared with spaces and underscores as hyphens.
-_IGNORED_HOSTNAMES = frozenset(
-    {
-        "localhost",
-        "android",
-        "imac",
-        "ipad",
-        "iphone",
-        "ipod",
-        "ipod-touch",
-        "mac",
-        "mac-mini",
-        "mac-studio",
-        "macbook",
-        "macbook-air",
-        "macbook-pro",
-    }
-)
 _HOSTKEY_PRIORITY: dict[str, int] = {
     "hostkey_ed25519": 0,
     "hostkey_ecdsa": 1,
@@ -88,19 +74,6 @@ class MergeSuggestion:
     dismissed_at: datetime | None = None
 
 
-def _append_note(existing: str, entry: str, *, now: datetime) -> str:
-    timestamp = f"{now.astimezone(UTC):%Y-%m-%d %H:%M} UTC"
-    line = f"{timestamp}: {entry}"
-    trimmed = existing.rstrip()
-    return f"{trimmed}\n{line}" if trimmed else line
-
-
-def _device_label(device: Device) -> str:
-    if device.friendly_name:
-        return f'Device {device.pk} ("{device.friendly_name}")'
-    return f"Device {device.pk}"
-
-
 def _target_sort_key(device: Device) -> tuple[bool, bool, datetime, int]:
     return (not device.is_host(), not device.friendly_name, device.first_seen, device.pk)
 
@@ -110,18 +83,6 @@ def order_devices_for_merge(devices: Sequence[Device]) -> list[Device]:
     this machine, then named devices before unnamed, then earliest
     ``first_seen``, then lowest PK."""
     return sorted(devices, key=_target_sort_key)
-
-
-def _normalize_hostname(value: str) -> str:
-    """Casefold and keep only the first label, so an mDNS name
-    (``desk-pc.local``), a reverse DNS name (``desk-pc.lan``) and a WSD
-    computer name (``DESK-PC``) match. An IP address literal normalises to
-    the empty string."""
-    name = value.strip().rstrip(".").casefold()
-    with contextlib.suppress(ValueError):
-        ipaddress.ip_address(name)
-        return ""
-    return name.split(".", 1)[0]
 
 
 def _move_ai_usage_targets(source_ids: Sequence[int], target: Device) -> None:
@@ -179,13 +140,16 @@ def merge_devices(
         fetched_sources = [fetched_by_id[pk] for pk in source_ids]
         if any(device.is_host() for device in fetched_sources):
             raise ValueError("Cannot merge this machine into another device.")
-        merged_labels = [_device_label(device) for device in fetched_sources]
-        moved_macs = tuple(sorted(iface.mac for device in fetched_sources for iface in device.interfaces.all()))
+        if any(is_home_device(device) for device in (target_obj, *fetched_sources)):
+            raise ValueError("Cannot merge a shared MAC's home device.")
+        merged_labels = [device_label(device) for device in fetched_sources]
+        moved_macs = tuple(sorted({iface.mac for device in fetched_sources for iface in device.interfaces.all()}))
 
         all_devices = [target_obj, *fetched_sources]
         fallback_first = min(device.first_seen for device in all_devices)
         fallback_last = max(device.last_seen for device in all_devices)
 
+        fold_for_merge(target_obj, source_ids)
         Interface.objects.filter(device_id__in=source_ids).update(device=target_obj)
         moved_events = Event.objects.filter(device_id__in=source_ids).update(device=target_obj)
         moved_activities = Activity.objects.filter(device_id__in=source_ids).update(device=target_obj)
@@ -203,7 +167,7 @@ def merge_devices(
         mac_part = f" (MACs: {', '.join(moved_macs)})" if moved_macs else ""
         actor_part = f" by {actor}" if actor else ""
         entry = f"Merged {', '.join(merged_labels)}{mac_part}{actor_part}."
-        target_obj.notes = _append_note(target_obj.notes, entry, now=when)
+        target_obj.notes = append_note(target_obj.notes, entry, now=when)
         target_obj.save(update_fields=["first_seen", "last_seen", "notes"])
 
         Device.objects.filter(pk__in=source_ids).delete()
@@ -219,7 +183,7 @@ def merge_devices(
 
 def can_split(interface: Interface) -> bool:
     """Whether ``interface`` may be split off: not one of this machine's own."""
-    return not (interface.is_self and interface.device.is_host())
+    return not (interface.is_self and interface.device.is_host()) and not is_home_appearance(interface)
 
 
 def split_interface(
@@ -237,14 +201,16 @@ def split_interface(
         iface = Interface.objects.select_related("device").get(pk=interface.pk)
         source_device = iface.device
         if source_device.interfaces.count() <= 1:
-            raise ValueError(f"Cannot split the only interface ({iface.mac}) from {_device_label(source_device)}.")
+            raise ValueError(f"Cannot split the only interface ({iface.mac}) from {device_label(source_device)}.")
+        if is_home_appearance(iface):
+            raise ValueError(f"Cannot split {iface.mac} from its home device.")
         if not can_split(iface):
             raise ValueError(f"Cannot split {iface.mac} from this machine.")
 
         actor_part = f" by {actor}" if actor else ""
-        new_note = _append_note(
+        new_note = append_note(
             "",
-            f"Split interface {iface.mac} from {_device_label(source_device)}{actor_part}.",
+            f"Split interface {iface.mac} from {device_label(source_device)}{actor_part}.",
             now=when,
         )
         new_device = Device.objects.create(
@@ -262,9 +228,9 @@ def split_interface(
         bounds = source_device.interfaces.aggregate(first=Min("first_seen"), last=Max("last_seen"))
         source_device.first_seen = bounds["first"] if bounds["first"] is not None else source_device.first_seen
         source_device.last_seen = bounds["last"] if bounds["last"] is not None else source_device.last_seen
-        source_device.notes = _append_note(
+        source_device.notes = append_note(
             source_device.notes,
-            f"Split interface {iface.mac} into {_device_label(new_device)}{actor_part}.",
+            f"Split interface {iface.mac} into {device_label(new_device)}{actor_part}.",
             now=when,
         )
         source_device.save(update_fields=["first_seen", "last_seen", "notes"])
@@ -286,7 +252,7 @@ def _announced_names() -> tuple[dict[str, set[int]], _HostnameSources]:
         Fact.objects.filter(
             Q(key="hostname", source__in=("mdns", "netbios", "wsd")) | Q(key="friendly_name", source="lockdownd")
         )
-        .filter(interface__device__ignored=False)
+        .filter(not_home_q("interface__"), interface__device__ignored=False)
         .exclude(value="")
         .values_list("source", "key", "value", "interface__device_id")
         .distinct()
@@ -295,17 +261,13 @@ def _announced_names() -> tuple[dict[str, set[int]], _HostnameSources]:
     by_hostname: dict[str, set[int]] = defaultdict(set)
     sources: _HostnameSources = defaultdict(set)
     for source, key, raw_value, device_id in rows:
-        hostname = _normalize_hostname(raw_value)
-        if not hostname or re.sub(r"[\s_]+", "-", hostname) in _IGNORED_HOSTNAMES:
+        hostname = normalize_hostname(raw_value)
+        if is_ignored_hostname(hostname):
             continue
         by_hostname[hostname].add(device_id)
         sources[hostname, device_id].add((f"{key} from {source}", raw_value.strip()))
 
     return by_hostname, sources
-
-
-def is_hostkey_fingerprint(value: str) -> bool:
-    return value.startswith("SHA256:") and len(value) > len("SHA256:")
 
 
 def _hostkey_pairs(first_keys: dict[int, set[str]]) -> Iterator[tuple[frozenset[int], str]]:
@@ -339,7 +301,7 @@ def auto_merge_hostkeys(first_keys: dict[int, set[str]]) -> None:
         Event.objects.create(
             kind=Event.Kind.AUTO_MERGED,
             device=target,
-            detail=f"merged {_device_label(source)} into {_device_label(target)}: SSH host key {fingerprint}",
+            detail=f"merged {device_label(source)} into {device_label(target)}: SSH host key {fingerprint}",
             created=timezone.now(),
         )
 
@@ -347,6 +309,7 @@ def auto_merge_hostkeys(first_keys: dict[int, set[str]]) -> None:
 def _ssh_host_keys() -> dict[str, set[int]]:
     hostkey_rows = (
         Fact.objects.filter(source="ssh", key__startswith="hostkey_", interface__device__ignored=False)
+        .filter(not_home_q("interface__"))
         .exclude(value="")
         .values_list("key", "value", "interface__device_id")
         .distinct()
@@ -369,6 +332,7 @@ def _ssh_host_keys() -> dict[str, set[int]]:
 def _tuya_ids() -> dict[str, set[int]]:
     tuya_rows = (
         Fact.objects.filter(source="tuya", key="device_id", interface__device__ignored=False)
+        .filter(not_home_q("interface__"))
         .exclude(value="")
         .values_list("value", "interface__device_id")
         .distinct()
@@ -400,7 +364,7 @@ def _group_matches(by_hostname: dict[str, set[int]]) -> dict[frozenset[int], lis
 def _supporting_hassh(all_device_ids: set[int]) -> dict[int, set[str]]:
     hassh: dict[int, set[str]] = defaultdict(set)
     for pk, value in Fact.objects.filter(
-        source="ssh", key="hassh", interface__device_id__in=all_device_ids
+        not_home_q("interface__"), source="ssh", key="hassh", interface__device_id__in=all_device_ids
     ).values_list("interface__device_id", "value"):
         if value.strip():
             hassh[pk].add(value.strip())

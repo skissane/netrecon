@@ -7,7 +7,7 @@ from django.db import migrations, models
 class Migration(migrations.Migration):
 
     dependencies = [
-        ('inventory', '0024_upgraderun_phases'),
+        ('inventory', '0025_shared_mac'),
     ]
 
     operations = [

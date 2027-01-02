@@ -47,6 +47,7 @@ MODELS: Mapping[str, Exposed | Excluded] = {
     "contenttypes.ContentType": Excluded(_DJANGO_INTERNAL),
     "sessions.Session": Excluded("Session data is a credential."),
     "core.APIToken": Excluded("Tokens are managed with the api_token command and the admin only."),
+    "core.DeploySettings": Excluded("Only what CI's deploys do, set on the Settings page."),
     "core.Jurisdiction": Exposed(core_api.JurisdictionOut),
     "core.PublishedApp": Exposed(
         core_api.PublishedAppOut,
@@ -120,8 +121,8 @@ MODELS: Mapping[str, Exposed | Excluded] = {
     "inventory.FingerbankState": Excluded(_COLLECTOR_STATE),
     "inventory.Interface": Exposed(
         InterfaceOut,
-        excluded_fields={"device": "Nested in its device."},
-        extra_fields=frozenset({"addresses"}),
+        excluded_fields={"device": "Nested in its device.", "shared_mac": "Exposed as shared."},
+        extra_fields=frozenset({"addresses", "shared"}),
     ),
     "inventory.MergeDismissal": Excluded("Only which merge suggestions the admin hides."),
     "inventory.Owner": Exposed(
@@ -146,6 +147,7 @@ MODELS: Mapping[str, Exposed | Excluded] = {
             "error": "Scanner diagnostics may include credentials.",
         },
     ),
+    "inventory.SharedMac": Excluded("Which device a shared MAC's session is on: ingest's own bookkeeping."),
     "inventory.SnmpCredentials": Excluded("SNMPv3 passphrases."),
     "inventory.SourceSchedule": Excluded(_COLLECTOR_STATE),
     "inventory.UpdateCheckState": Exposed(

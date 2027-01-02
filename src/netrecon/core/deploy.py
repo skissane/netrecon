@@ -4,6 +4,10 @@ CI's ``deploy`` job posts the commit it just published. netrecon checks GitHub
 and GHCR again there and then, and asks the host to upgrade only if that commit
 is master's head and its image is published, so the token can at most start an
 upgrade the Upgrade button would offer anyway.
+
+In notify mode (``DeploySettings``, set on the Settings page) it only runs the
+check, so the UI offers the upgrade straight away and the host upgrades when
+someone presses the button.
 """
 
 import logging
@@ -16,6 +20,7 @@ from django.conf import settings
 
 from netrecon.collector.sources import update_check
 from netrecon.core import upgrade, version
+from netrecon.core.models import DeploySettings
 from netrecon.inventory.models import UpdateCheckState
 
 logger = logging.getLogger(__name__)
@@ -33,6 +38,8 @@ class Result(StrEnum):
     REQUESTED = "requested"
     # The commit is running already.
     CURRENT = "current"
+    # Notify mode: the update check found the commit, and the UI offers it.
+    NOTIFIED = "notified"
     # The commit isn't master's head any more, so a later commit's deploy covers it.
     SUPERSEDED = "superseded"
     # Not yet: try again shortly.
@@ -44,6 +51,7 @@ class Result(StrEnum):
 HTTP_STATUS = {
     Result.REQUESTED: 202,
     Result.CURRENT: 200,
+    Result.NOTIFIED: 200,
     Result.SUPERSEDED: 200,
     Result.RETRY: 503,
     Result.REFUSED: 409,
@@ -99,8 +107,22 @@ def _check_outcome(state: UpdateCheckState | None, sha: str) -> Outcome | None:
             return Outcome(Result.REFUSED, f"update check: {state.status}")
 
 
+def notify(sha: str, now: datetime) -> Outcome:
+    """Run the update check, so the UI offers ``sha`` if it's master's head with a published image."""
+    running = version.running_sha().strip().lower()
+    if running and upgrade.same_commit(running, sha):
+        return Outcome(Result.CURRENT, f"running {version.short_sha(sha)}")
+    if (outcome := _check_outcome(check_for_update(now), sha)) is not None:
+        return outcome
+    return Outcome(Result.NOTIFIED, f"notify mode: {version.short_sha(sha)} available")
+
+
 def deploy(sha: str, client_id: str, now: datetime) -> Outcome:
-    """Ask the host to upgrade to ``sha`` if it's master's head with a published image."""
+    """Ask the host to upgrade to ``sha`` if it's master's head with a published image.
+
+    In notify mode, only run the update check."""
+    if DeploySettings.current_mode() == DeploySettings.Mode.NOTIFY:
+        return notify(sha, now)
     upgrade_dir = settings.NETRECON_UPGRADE_DIR
     running = version.running_sha().strip().lower()
     snapshot = upgrade.load_snapshot(upgrade_dir, now=now, include_log=False)

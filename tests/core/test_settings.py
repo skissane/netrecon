@@ -239,3 +239,11 @@ def test_env_client_ids(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setenv("NETRECON_TEST_IDS", "a1.access,b 2")
     with pytest.raises(ImproperlyConfigured, match="client IDs"):
         settings._env_client_ids("NETRECON_TEST_IDS")
+
+
+def test_storages_hash_collected_files_only() -> None:
+    assert settings._storages("/app/staticfiles")["staticfiles"]["BACKEND"].endswith(
+        "CompressedManifestStaticFilesStorage"
+    )
+    assert settings._storages("")["staticfiles"]["BACKEND"] == "django.contrib.staticfiles.storage.StaticFilesStorage"
+    assert settings._storages(None)["staticfiles"]["BACKEND"] == "django.contrib.staticfiles.storage.StaticFilesStorage"

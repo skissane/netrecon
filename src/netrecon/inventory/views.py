@@ -6,6 +6,7 @@ from collections import defaultdict
 from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
+from typing import Any
 from urllib.parse import urlencode
 
 from django.conf import settings
@@ -42,6 +43,8 @@ from netrecon.inventory.models import (
     online_devices_q,
     online_since,
 )
+from netrecon.inventory.shared import can_unmark, is_home_appearance
+from netrecon.inventory.shared_hints import shared_mac_hints
 
 GROUP_BY_OWNER = "owner"
 GROUP_BY_CATEGORY = "category"
@@ -596,6 +599,13 @@ class InterfaceRow:
     last_seen: datetime
     last_seen_iso: str
     can_split: bool
+    # "home" or "shared" for an appearance of a shared MAC.
+    shared: str = ""
+    active: bool = False
+    shared_mac_id: int | None = None
+    can_mark_shared: bool = False
+    can_unmark: bool = False
+    hint: tuple[str, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -1001,11 +1011,26 @@ def group_facts_by_source(facts: Iterable[Fact]) -> list[FactSourceGroup]:
     ]
 
 
+def _shared_fields(interface: Interface, *, is_host: bool) -> dict[str, Any]:
+    shared = interface.shared_mac
+    if shared is None:
+        return {"can_mark_shared": not interface.is_self and not is_host}
+    return {
+        "shared": "home" if shared.home_device_id == interface.device_id else "shared",
+        "active": shared.active_id == interface.pk,
+        "shared_mac_id": shared.pk,
+        "can_unmark": can_unmark(shared),
+    }
+
+
 def device_detail_page(request: HttpRequest, device_id: int) -> HttpResponse:
     now = timezone.now()
     device = get_object_or_404(Device.objects.select_related("owner", "adb_target"), pk=device_id)
-    interfaces = list(Interface.objects.filter(device=device).order_by("-last_seen", "mac"))
+    interfaces = list(
+        Interface.objects.filter(device=device).select_related("shared_mac").order_by("-last_seen", "mac")
+    )
     is_host = device.is_host()
+    hints = {hint.interface.pk: hint.signals for hint in shared_mac_hints([device])}
     interface_rows = tuple(
         InterfaceRow(
             id=interface.pk,
@@ -1017,7 +1042,9 @@ def device_detail_page(request: HttpRequest, device_id: int) -> HttpResponse:
             first_seen_iso=format_utc_iso(interface.first_seen),
             last_seen=interface.last_seen,
             last_seen_iso=format_utc_iso(interface.last_seen),
-            can_split=len(interfaces) > 1 and not (is_host and interface.is_self),
+            can_split=len(interfaces) > 1 and not (is_host and interface.is_self) and not is_home_appearance(interface),
+            **_shared_fields(interface, is_host=is_host),
+            hint=hints.get(interface.pk, ()),
         )
         for interface in interfaces
     )
@@ -1100,6 +1127,9 @@ def device_detail_page(request: HttpRequest, device_id: int) -> HttpResponse:
         "has_multiple_interfaces": len(interface_rows) > 1,
         "can_split": any(row.can_split for row in interface_rows)
         and request.user.has_perms(("inventory.change_device", "inventory.add_device")),
+        "can_share": request.user.has_perms(
+            ("inventory.change_device", "inventory.add_device", "inventory.delete_device")
+        ),
         "timeline": timeline,
         "timeline_limit": TIMELINE_LIMIT,
         "fact_groups": fact_groups,

@@ -5,6 +5,7 @@ ci.yml's ``deploy`` job runs it once ``publish`` has pushed the commit's image.
 It posts the commit to netrecon's deploy endpoint, then polls the upgrade's
 status until the host runs it, so a failed upgrade fails the job. A commit that
 master has moved on from isn't a failure: the later commit's own job deploys it.
+In notify mode, netrecon only runs its update check, and the job ends there.
 
 It reads ``DEPLOY_HOSTNAME``, ``DEPLOY_CLIENT_ID``, ``DEPLOY_CLIENT_SECRET`` and
 ``DEPLOY_SHA`` from the environment, and does nothing if the hostname is unset.
@@ -164,7 +165,7 @@ class Deployer:
                 status, body = answer
                 result, detail = str(body.get("result", "")), str(body.get("detail", ""))
                 say(f"deploy: {result or f'HTTP {status}'}: {detail}")
-                if result in ("requested", "current", "superseded"):
+                if result in ("requested", "current", "notified", "superseded"):
                     return result
                 if result != "retry":
                     raise DeployError(detail or f"HTTP {status}")
@@ -252,6 +253,8 @@ def main(
         return 1
     if result == "superseded":
         say(f"::notice::{config.sha[:7]} superseded; a later commit's deploy covers it")
+    elif result == "notified":
+        say(f"::notice::{config.sha[:7]} not deployed: notify mode")
     else:
         say(f"{config.sha[:7]} {result}")
     return 0

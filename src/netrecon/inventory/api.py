@@ -53,6 +53,7 @@ class InterfaceOut(Schema):
     vendor: str
     locally_administered: bool = Field(description="The MAC is probably randomised.")
     is_self: bool = Field(description="It's the collector's own interface, or one of the host's.")
+    shared: bool = Field(description="The MAC moves between devices, such as a USB-Ethernet dongle's.")
     first_seen: datetime
     last_seen: datetime
     addresses: list[AddressOut] = Field(description="Those seen within the online window.")
@@ -100,6 +101,7 @@ def _interface_out(interface: Interface) -> InterfaceOut:
         vendor=interface.vendor,
         locally_administered=interface.locally_administered,
         is_self=interface.is_self,
+        shared=interface.shared_mac_id is not None,
         first_seen=interface.first_seen,
         last_seen=interface.last_seen,
         addresses=[_address_out(newest[address]) for address in sorted(newest, key=address_sort_key)],

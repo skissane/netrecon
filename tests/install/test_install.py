@@ -1417,20 +1417,21 @@ def test_parse_cf_token() -> None:
         install.parse_cf_token("bad token")
 
 
-def test_cf_deploy_settings_kept_until_given_again(tmp_path: Path) -> None:
+@pytest.mark.parametrize(("flag", "key"), [("deploy", "DEPLOY"), ("rest-api", "REST_API")])
+def test_cf_service_token_settings_kept_until_given_again(tmp_path: Path, flag: str, key: str) -> None:
     where = paths(tmp_path)
     system = FakeSystem(files=True, answers=["192.0.2.200/29"], images=IMAGES)
-    flags = ["--cf-deploy-aud=deploy-aud", "--cf-deploy-client-ids= one.access , two.access "]
+    flags = [f"--cf-{flag}-aud=some-aud", f"--cf-{flag}-client-ids= one.access , two.access "]
     for args, aud, ids in (
-        (flags, "deploy-aud", "one.access,two.access"),
-        ([], "deploy-aud", "one.access,two.access"),
-        (["--cf-deploy-aud=", "--cf-deploy-client-ids="], None, None),
+        (flags, "some-aud", "one.access,two.access"),
+        ([], "some-aud", "one.access,two.access"),
+        ([f"--cf-{flag}-aud=", f"--cf-{flag}-client-ids="], None, None),
     ):
         status, _, stderr = run_main(system, where, "--yes", *args)
         assert status == 0, stderr
         values = install.parse_env_file(where.env_file.read_text())
-        assert values.get("NETRECON_CF_DEPLOY_AUD") == aud
-        assert values.get("NETRECON_CF_DEPLOY_CLIENT_IDS") == ids
+        assert values.get(f"NETRECON_CF_{key}_AUD") == aud
+        assert values.get(f"NETRECON_CF_{key}_CLIENT_IDS") == ids
 
 
 def test_parse_cf_deploy_values() -> None:
@@ -1439,3 +1440,8 @@ def test_parse_cf_deploy_values() -> None:
         install.parse_cf_deploy_client_ids("a b")
     with pytest.raises(install.InstallError, match="--cf-deploy-aud: a b: must not contain whitespace"):
         install.parse_cf_deploy_aud("a b")
+    assert install.parse_cf_rest_api_client_ids(" a.access ") == "a.access"
+    with pytest.raises(install.InstallError, match="--cf-rest-api-client-ids: a/b: not a client ID"):
+        install.parse_cf_rest_api_client_ids("a/b")
+    with pytest.raises(install.InstallError, match="--cf-rest-api-aud: a b: must not contain whitespace"):
+        install.parse_cf_rest_api_aud("a b")

@@ -72,5 +72,8 @@ Not failures: clients behind a mesh point are untested ([#41](https://github.com
 - [ ] After `netrecon-cf apply --ssh HOST --health-token`, the **Cloudflare** page shows the dump and the same checks as `netrecon-cf check --ssh HOST`, and a second run says the token is active.
 - [ ] After `netrecon-cf apply --ssh HOST --deploy` and the install flags it prints, the next master commit's `deploy` job passes and the **Upgrade** page shows that commit, requested by `deploy <client ID>`.
   `curl` to `/api/v1/deploy/` without the token gets Cloudflare's login page, and the **Health** page's **Cloudflare deploy** check is OK.
+- [ ] With the **Settings** page's CI deploys mode on **Notify only**, the next master commit's `deploy` job passes with `notified`, and the **Upgrade** page offers that commit without an upgrade.
+- [ ] After `netrecon-cf apply --ssh HOST --rest-api`, `curl` with the headers from `local/cloudflare/service-tokens/netrecon-rest-api.env` reads `/api/v1/devices` through the public hostname, a POST with them is refused, and `/api/v1/docs` still opens in the browser.
+  The **Health** page's **Cloudflare REST API** check is OK.
 - [ ] On a host installed from a checkout before releases (#299), the first upgrade to a later commit (CI deploy or the **Upgrade** page) passes and leaves `/opt/netrecon/current` linking to that commit's release, with `/usr/local/sbin/netrecon-upgrade` and `netrecon-upgrade.service` running from it.
   After deleting the checkout, the next upgrade passes too.

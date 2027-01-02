@@ -649,6 +649,29 @@ def test_activity_admin_shows_state_and_links(admin_client: Client) -> None:
     assert ids("state=afk") == {afk.pk}
 
 
+def test_activity_admin_links_youtube_videos(admin_client: Client) -> None:
+    device = make_interface().device
+    video = make_activity(device, data={"app_name": "SmartTube", "content_id": "aBc_-123XyZ", "title": "Bridges"})
+    untitled = make_activity(device, data={"app_name": "YouTube", "content_id": "aBc_-123XyZ", "title": ""})
+    other_app = make_activity(device, data={"app_name": "Example TV+", "content_id": "aBc_-123XyZ", "title": "Show"})
+    bad_id = make_activity(device, data={"app_name": "YouTube", "content_id": "too-short", "title": "Short"})
+    link = '<a href="https://www.youtube.com/watch?v=aBc_-123XyZ" target="_blank" rel="noopener noreferrer">'
+    listing = admin_client.get(reverse("admin:inventory_activity_changelist")).content.decode()
+    assert f"{link}Bridges</a>" in listing
+    assert f"{link}https://www.youtube.com/watch?v=aBc_-123XyZ</a>" in listing
+    assert listing.count(link) == 2
+
+    def change_page(activity: Activity) -> str:
+        return admin_client.get(reverse("admin:inventory_activity_change", args=[activity.pk])).content.decode()
+
+    assert link in change_page(video)
+    assert "YouTube video" in change_page(untitled)
+    for activity in (other_app, bad_id):
+        page = change_page(activity)
+        assert "youtube.com" not in page
+        assert "YouTube video" not in page
+
+
 def test_owner_admin_crud_and_validation(admin_client: Client) -> None:
     add_url = reverse("admin:inventory_owner_add")
     changelist_url = reverse("admin:inventory_owner_changelist")
@@ -742,6 +765,25 @@ def test_device_list_owner_choices_queried_once(admin_client: Client) -> None:
 
     # One for the list filter, one shared by every row's select.
     assert owner_queries(2) == owner_queries(5) == 2
+
+
+def test_activity_admin_search_matches_detail(admin_client: Client) -> None:
+    device = make_interface().device
+    cast = make_activity(device, data={"title": "Gott erhalte, Gott beschütze"})
+    window = make_activity(
+        device, source=Activity.Source.AW, subject="alice/window", data={"app": "firefox", "title": "Example"}
+    )
+    make_activity(device, start=T0 + timedelta(minutes=5), data={"title": "Something else"})
+    url = reverse("admin:inventory_activity_changelist")
+
+    def ids(term: str) -> set[int]:
+        response = admin_client.get(url, {"q": term})
+        return {obj.pk for obj in response.context["cl"].result_list}
+
+    assert ids("gott") == {cast.pk}
+    assert ids("beschütze") == {cast.pk}
+    assert ids("firefox") == {window.pk}
+    assert ids("example") == {window.pk}
 
 
 def test_activity_admin_attribution_display_and_filters(admin_client: Client) -> None:

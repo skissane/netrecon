@@ -35,6 +35,12 @@ This machine is excluded.
 If cloned machines share keys, follow the event to the device page and use Split.
 Set `NETRECON_AUTO_MERGE_HOSTKEY=0` to keep these matches as suggestions.
 
+A USB-Ethernet dongle moved between laptops keeps one MAC.
+Mark such a MAC as shared from its device page, or from Merge suggestions, which lists MACs that reported two identities at different times.
+The preview shows one row per session of the MAC's history, with the device its hostnames and SSH host keys point to, and you can change each before confirming.
+From then on, each new session stays on the dongle's own home device until evidence names a laptop, and then moves to that laptop.
+A shared MAC can be unmarked while it has at most one device besides its home device.
+
 ## Installing
 
 You need a Linux host with a wired connection to the LAN, Docker with the Compose plugin, Python 3.12 or later, and an address on the LAN, outside the router's DHCP pool, for the collector.
@@ -92,6 +98,10 @@ It reaches netrecon through Cloudflare Access with a service token, at a path wi
 netrecon checks GitHub and GHCR again when asked, and requests the upgrade only if the commit is master's head, its image is published and the host passes preflight.
 The job then polls the upgrade, and fails if it fails.
 A commit that master has moved on from isn't a failure, as the later commit's job deploys it.
+
+The **Settings** page's **CI deploys** mode decides what a deploy request does, and takes effect without a restart.
+**Notify only**, the default, just runs the update check, so the **Upgrade** page offers the commit straight away, and the job passes without waiting.
+**Upgrade** requests the upgrade as above.
 
 To set it up:
 
@@ -195,7 +205,38 @@ Tokens work only while their user is an active superuser.
 They're signed with `jwt_private_key.pem` in the data directory, so deleting that file invalidates them all.
 A logged-in superuser can also use the API from the browser, and read its interactive documentation at `/api/v1/docs`.
 
-API clients can't get through Cloudflare Access yet, so use `localhost` or an SSH tunnel.
+### Through Cloudflare Access
+
+A client outside netrecon's host can reach the API through Cloudflare Access with a service token instead of an API token.
+The API has an Access application of its own, for `/api/v1/`, so the token can't reach the rest of the UI.
+The application's Service Auth policy lets in the service tokens netrecon trusts, and an allow policy lets in netrecon's users, so the docs and the browser session still work there.
+The deploy path keeps its own application, as Access applies the most specific path's.
+
+To set it up, run `uv run netrecon-cf apply --ssh HOST --rest-api` from a checkout.
+It creates the service token, the Access application and the tunnel's Access check for its AUD.
+It then runs `sudo netrecon-upgrade --cf-rest-api-aud=... --cf-rest-api-client-ids=...` on `HOST` over SSH, so netrecon trusts the token.
+The installer keeps those flags on upgrade and clears each with `''`.
+Last, it writes the token's client ID and secret to `local/cloudflare/service-tokens/netrecon-rest-api.env`, as Cloudflare shows the secret only once.
+Without `--ssh`, it prints the `netrecon-upgrade` command instead.
+
+The client sends the token with each request, and Access passes netrecon a signed JWT that names the token's client ID:
+
+```bash
+curl -H "CF-Access-Client-Id: $CF_ACCESS_CLIENT_ID" -H "CF-Access-Client-Secret: $CF_ACCESS_CLIENT_SECRET" \
+  "https://netrecon.example.com/api/v1/devices?online=true"
+```
+
+A service token can only read, whatever the endpoint.
+A request with an `Authorization` header is judged by its API token alone, so a bad one isn't rescued by the service token or a browser session.
+To trust another token, add it to the application's Service Auth policy, and add its client ID to `--cf-rest-api-client-ids`.
+Revoking a token in Cloudflare, or leaving its client ID out, cuts its client off.
+
+The token lasts a year.
+With `--cf-api-token` set, the Health page warns 30 days before it expires; `apply --rest-api` then refreshes it.
+`apply --rotate-rest-api-token` gives it a new secret and writes that too.
+Like `--deploy`, `apply --rest-api` adds a notification for expiring service tokens if the account has none.
+`check` and the Health page check the application as they do the deploy application, and `check` also checks that it allows netrecon's users.
+`apply --rest-api` replaces that allow policy when netrecon's users change.
 
 ## Desktop activity (ActivityWatch)
 
@@ -316,7 +357,7 @@ On netrecon's host itself, leave out `--ssh`.
 If netrecon is down or its settings are wrong, give `--hostname netrecon.example.com --email owner@example.com` (repeatable) and `--port` (default `8000`).
 Those check only netrecon itself, unless you give `--ssh` or `--apps` as well.
 It also prints the `install.py --cf-access-team=... --cf-access-aud=...` flags for the matched application and exits non-zero if any check fails.
-If there's a [deploy application](#deploying-from-ci), it checks that too, and the flags include its AUD and client IDs.
+If there's a [deploy application](#deploying-from-ci) or a [REST API application](#through-cloudflare-access), it checks those too, and the flags include their AUDs and client IDs.
 Policy rules other than email and everyone rules fail the check, since it can't tell whom they let in.
 
 `uv run netrecon-cf apply --ssh HOST` prints the changes that would make the check pass and asks before making them.

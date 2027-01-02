@@ -167,6 +167,12 @@ def _env_client_ids(name: str) -> frozenset[str]:
 
 NETRECON_CF_DEPLOY_CLIENT_IDS = _env_client_ids("NETRECON_CF_DEPLOY_CLIENT_IDS")
 
+# Optional REST API clients through Cloudflare Access (#303): the AUD of the
+# API's own Access application, and the client IDs of the service tokens allowed
+# to read the API. Both and the team domain must be set to enable.
+NETRECON_CF_REST_API_AUD = _env_cf_access_aud("NETRECON_CF_REST_API_AUD")
+NETRECON_CF_REST_API_CLIENT_IDS = _env_client_ids("NETRECON_CF_REST_API_CLIENT_IDS")
+
 # Optional read-only Cloudflare API token for the Health page's drift check, and
 # the host port its tunnel ingress rule should name.
 NETRECON_CF_API_TOKEN = os.environ.get("NETRECON_CF_API_TOKEN", "").strip()
@@ -439,6 +445,27 @@ STATIC_URL = "static/"
 # sets NETRECON_STATIC_ROOT and runs collectstatic into it at build time;
 # elsewhere WhiteNoise serves from the apps' static directories while DEBUG is on.
 STATIC_ROOT = os.environ.get("NETRECON_STATIC_ROOT")
+
+
+def _storages(static_root: str | None) -> dict[str, dict[str, str]]:
+    """Name collected static files by their contents' hash, so a new release's files have new URLs.
+
+    Otherwise a browser goes on using an old script for as long as a cache in front, such as
+    Cloudflare's Browser Cache TTL, tells it to, whatever whitenoise's own Cache-Control says.
+    Without collectstatic there's no manifest to name them from, so Django's default stays.
+    """
+    static = (
+        "whitenoise.storage.CompressedManifestStaticFilesStorage"
+        if static_root
+        else "django.contrib.staticfiles.storage.StaticFilesStorage"
+    )
+    return {
+        "default": {"BACKEND": "django.core.files.storage.FileSystemStorage"},
+        "staticfiles": {"BACKEND": static},
+    }
+
+
+STORAGES = _storages(STATIC_ROOT)
 
 # Send Django's and the app's logs to stderr, where Docker (and so journald)
 # collects them. Docker's journald driver timestamps every line, so the

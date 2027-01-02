@@ -167,8 +167,7 @@
   color: var(--body-fg);
 }
 
-.aiu-pace-under,
-.aiu-pace-early {
+.aiu-pace-under {
   background: var(--message-info-bg, var(--darkened-bg));
   border-color: var(--hairline-color);
   color: var(--body-fg);

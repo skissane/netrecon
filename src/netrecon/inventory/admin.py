@@ -91,6 +91,8 @@ from netrecon.inventory.models import (
     heartbeat_is_fresh,
     online_devices_q,
 )
+from netrecon.inventory.shared import can_mark_shared, is_home_appearance
+from netrecon.inventory.shared_hints import shared_mac_hints
 
 # How many address sightings and facts the device page shows.
 DEVICE_PAGE_ROWS = 50
@@ -474,8 +476,9 @@ class DeviceAdmin(admin.ModelAdmin[Device]):
         if self.has_change_permission(request) and self.has_delete_permission(request):
             # Dismissed suggestions keep the link so they can be restored.
             suggestions = suggest_merges(include_dismissed=True)
-            context["show_merge_suggestions"] = bool(suggestions)
-            context["merge_suggestion_count"] = sum(not s.dismissed_at for s in suggestions)
+            hints = shared_mac_hints()
+            context["show_merge_suggestions"] = bool(suggestions or hints)
+            context["merge_suggestion_count"] = sum(not s.dismissed_at for s in suggestions) + len(hints)
         return super().changelist_view(request, extra_context=context)
 
     @admin.action(description="Merge selected devices into one")
@@ -626,6 +629,7 @@ class DeviceAdmin(admin.ModelAdmin[Device]):
             "title": "Merge suggestions",
             "suggestions": [row for row in suggestion_rows if not row["dismissed_at"]],
             "dismissed": [row for row in suggestion_rows if row["dismissed_at"]],
+            "shared_hints": shared_mac_hints(),
             "can_merge": can_merge,
         }
         return TemplateResponse(request, "admin/inventory/device/merge_suggestions.html", context)
@@ -654,6 +658,14 @@ class DeviceAdmin(admin.ModelAdmin[Device]):
             for f in facts
         )
         return _table(("Source", "Key", "Value", "MAC", "First seen", "Last seen"), rows)
+
+
+# An entry of a ModelAdmin's fields, as django-stubs types it.
+type _FieldGroup = str | list[str] | tuple[str, ...] | tuple[()]
+
+
+def _new_tab_link(url: str, text: str) -> SafeString:
+    return format_html('<a href="{}" target="_blank" rel="noopener noreferrer">{}</a>', url, text)
 
 
 class ReadOnlyAdmin[M: Model](admin.ModelAdmin[M]):
@@ -695,8 +707,17 @@ class InterfaceAdmin(ReadOnlyAdmin[Interface]):
     list_filter = ("locally_administered", "is_self", "vendor")
     list_select_related = ("device",)
     search_fields = ("mac", "vendor", "device__friendly_name", "address_sightings__address")
-    readonly_fields = ("split_action",)
+    readonly_fields = ("split_action", "share_action")
     inlines = (AddressSightingInline, FactInline)
+
+    @admin.display(description="shared")
+    def share_action(self, interface: Interface) -> str:
+        if interface.shared_mac_id is not None:
+            role = "home device" if is_home_appearance(interface) else "shared"
+            return f"yes ({role})"
+        if not can_mark_shared(interface):
+            return "—"
+        return format_html('<a href="{}">Mark as shared</a>', reverse("interface_share", args=[interface.pk]))
 
     @admin.display(description="split")
     def split_action(self, interface: Interface) -> str:
@@ -1007,7 +1028,8 @@ class ActivityAdmin(ReadOnlyAdmin[Activity]):
     list_display_links = ("start",)
     list_filter = ("source", ActivityStateFilter, ActivityAttributionFilter, "attributed_to", "attributed_by")
     list_select_related = ("device", "attributed_to")
-    search_fields = ("device__friendly_name", "subject", "attributed_to__name")
+    # data__title and data__app are what the detail column shows.
+    search_fields = ("device__friendly_name", "subject", "attributed_to__name", "data__title", "data__app")
     date_hierarchy = "start"
     ordering = ("-start", "-pk")
 
@@ -1157,9 +1179,33 @@ class ActivityAdmin(ReadOnlyAdmin[Activity]):
     def state_display(self, activity: Activity) -> str:
         return activity.state_label()
 
+    @override
+    def get_readonly_fields(self, request: HttpRequest, obj: Activity | None = None) -> tuple[str, ...]:
+        fields = tuple(super().get_readonly_fields(request, obj))
+        if obj is not None and obj.youtube_url() is not None:
+            fields += ("youtube_link",)
+        return fields
+
+    # The YouTube link goes after the data it comes from, not at the end.
+    @override
+    def get_fields(self, request: HttpRequest, obj: Activity | None = None) -> list[_FieldGroup]:
+        fields: list[_FieldGroup] = list(super().get_fields(request, obj))
+        if "youtube_link" in fields and "data" in fields:
+            fields.remove("youtube_link")
+            fields.insert(fields.index("data") + 1, "youtube_link")
+        return fields
+
     @admin.display(description="detail")
     def detail_display(self, activity: Activity) -> str:
-        return activity.detail()
+        url = activity.youtube_url()
+        if url is None:
+            return activity.detail()
+        return _new_tab_link(url, activity.detail() or url)
+
+    @admin.display(description="YouTube video")
+    def youtube_link(self, activity: Activity) -> str:
+        url = activity.youtube_url()
+        return _new_tab_link(url, url) if url is not None else "—"
 
     # Unattributed first, then owners by name, then unknown.
     @admin.display(description="attribution", ordering=Concat("attribution", "attributed_to__name"))

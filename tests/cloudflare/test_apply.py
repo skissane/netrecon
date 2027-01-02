@@ -520,6 +520,8 @@ def test_deploy_needs_own_hostname(tmp_path: Path, capsys: pytest.CaptureFixture
     api = WritableAPI()
     assert cli.main(["apply", "--apps", str(apps), "--deploy", "--yes"], system(), api, send=api.send) == 1
     assert "--deploy needs netrecon's own hostname" in capsys.readouterr().err
+    assert cli.main(["apply", "--apps", str(apps), "--rest-api", "--yes"], system(), api, send=api.send) == 1
+    assert "--rest-api needs netrecon's own hostname" in capsys.readouterr().err
 
 
 def test_deploy_apply_refuses_ambiguous_or_secretless(
