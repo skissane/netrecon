@@ -208,11 +208,11 @@ def refresh_bounds(interfaces: Iterable[Interface], devices: Iterable[int] = ())
         interface.save(update_fields=["first_seen", "last_seen"])
         device_ids.add(interface.device_id)
     for device in Device.objects.filter(pk__in=device_ids):
+        # Each device here has an interface: one of ``interfaces``, or the caller's.
         bounds = device.interfaces.aggregate(first=Min("first_seen"), last=Max("last_seen"))
-        if bounds["first"] is not None:
-            device.first_seen = bounds["first"]
-            device.last_seen = bounds["last"]
-            device.save(update_fields=["first_seen", "last_seen"])
+        device.first_seen = bounds["first"]
+        device.last_seen = bounds["last"]
+        device.save(update_fields=["first_seen", "last_seen"])
 
 
 def appearance_on(shared: SharedMac, device: Device, *, seen: datetime) -> Interface:
@@ -354,8 +354,8 @@ def unmark_shared(shared: SharedMac, *, actor: str = "", now: datetime | None = 
         raise ValueError(f"Cannot unmark {shared.mac}: it's on {len(others)} devices besides its home device.")
     home = next((a for a in appearances if a.device_id == shared.home_device_id), None)
     keep = others[0] if others else home
-    if keep is None:
-        raise ValueError(f"{shared.mac} has no appearances.")
+    # A shared MAC always keeps its home appearance.
+    assert keep is not None
     if home is not None and home.pk != keep.pk:
         move_rows(home, keep)
         home.delete()

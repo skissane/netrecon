@@ -105,10 +105,8 @@ def _starts_session(observation: Observation) -> bool:
     return observation.source == _DHCP_SOURCE and observation.address is None and bool(observation.facts)
 
 
-def _shared_appearance(observation: Observation) -> Interface | None:
-    shared_mac = SharedMac.objects.select_related("active").filter(mac=observation.mac).first()
-    if shared_mac is None:
-        return None
+def _shared_appearance(observation: Observation) -> Interface:
+    shared_mac = SharedMac.objects.select_related("active").get(mac=observation.mac)
     return shared.session_appearance(
         shared_mac,
         seen=observation.seen,
@@ -126,6 +124,7 @@ def _interface(
 ) -> tuple[Interface, bool]:
     seen = observation.seen
     is_self = observation.mac in self_macs
+    interface: Interface | None
     if observation.mac in shared_macs:
         interface = _shared_appearance(observation)
     else:
