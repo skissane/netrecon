@@ -30,7 +30,7 @@ class SharedMacHint:
 
 def _fold_netbios_names(names: _Rows) -> None:
     """Count a name NetBIOS cut to 15 characters as the longer name it starts."""
-    for (_kind, short), (_full_kind, full) in full_hostnames((HOSTNAME, name) for name in list(names)).items():
+    for (_kind, short), (_full_kind, full) in full_hostnames((HOSTNAME, name) for name in names).items():
         names[full].extend(names.pop(short))
 
 
