@@ -102,6 +102,7 @@ def test_device(admin_client: Client, now: datetime) -> None:
                 "vendor": "Example",
                 "locally_administered": True,
                 "is_self": False,
+                "shared": False,
                 "first_seen": _iso(wifi.first_seen),
                 "last_seen": _iso(now),
                 "addresses": [
@@ -129,6 +130,7 @@ def test_device(admin_client: Client, now: datetime) -> None:
                 "vendor": "",
                 "locally_administered": True,
                 "is_self": False,
+                "shared": False,
                 "first_seen": _iso(wired.first_seen),
                 "last_seen": _iso(wired.last_seen),
                 "addresses": [],

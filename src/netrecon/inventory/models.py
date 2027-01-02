@@ -132,11 +132,17 @@ class Device(models.Model):
 
 
 class Interface(models.Model):
-    """A MAC address. Every new MAC gets a Device of its own."""
+    """A MAC address. Every new MAC gets a Device of its own.
+
+    A shared MAC (``SharedMac``) has one row, an appearance, on each device
+    it has been seen with, and one on its home device."""
 
     # Six lowercase, colon-separated octets (see addresses.normalize_mac).
-    mac = models.CharField(max_length=17, unique=True)
+    mac = models.CharField(max_length=17, db_index=True)
     device = models.ForeignKey(Device, on_delete=models.CASCADE, related_name="interfaces")
+    shared_mac = models.ForeignKey(
+        "SharedMac", on_delete=models.PROTECT, null=True, blank=True, related_name="appearances"
+    )
     vendor = models.CharField(max_length=200, blank=True)
     # Set means the MAC is probably randomised.
     locally_administered = models.BooleanField(default=False)
@@ -144,6 +150,38 @@ class Interface(models.Model):
     is_self = models.BooleanField(default=False)
     first_seen = models.DateTimeField()
     last_seen = models.DateTimeField(db_index=True)
+
+    class Meta:
+        constraints = [
+            models.UniqueConstraint(
+                fields=["mac"], condition=models.Q(shared_mac__isnull=True), name="unique_unshared_interface_mac"
+            ),
+            models.UniqueConstraint(fields=["mac", "device"], name="unique_interface_mac_per_device"),
+        ]
+
+    @override
+    def __str__(self) -> str:
+        return self.mac
+
+
+class SharedMac(models.Model):
+    """A MAC that moves between devices, such as a USB-Ethernet dongle's.
+
+    Ingest splits its observations into sessions and puts each session on the
+    appearance of the device it identifies, or on the home device's until
+    evidence arrives. ``active`` is the current session's appearance."""
+
+    mac = models.CharField(max_length=17, unique=True)
+    home_device = models.ForeignKey(Device, on_delete=models.PROTECT, related_name="home_of_shared_macs")
+    active = models.ForeignKey(Interface, on_delete=models.SET_NULL, null=True, blank=True, related_name="+")
+    session_start = models.DateTimeField(null=True, blank=True)
+    session_last_seen = models.DateTimeField(null=True, blank=True)
+    # The identity evidence seen in the current session, as [kind, value] pairs.
+    session_evidence = models.JSONField(default=list, blank=True)
+    marked_at = models.DateTimeField()
+
+    class Meta:
+        verbose_name = "shared MAC"
 
     @override
     def __str__(self) -> str:

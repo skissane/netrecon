@@ -17,12 +17,16 @@ from django.db.models import Count, Max, Min, QuerySet
 from django.utils import timezone
 
 from netrecon.collector import oui
+from netrecon.inventory import shared
 from netrecon.inventory.addresses import IPAddress, Scope, address_scope, is_locally_administered, normalize_mac
-from netrecon.inventory.merge import auto_merge_hostkeys, is_hostkey_fingerprint
-from netrecon.inventory.models import AddressSighting, Device, Event, Fact, Interface, ScanRequest
+from netrecon.inventory.identity import is_hostkey_fingerprint
+from netrecon.inventory.merge import auto_merge_hostkeys
+from netrecon.inventory.models import AddressSighting, Device, Event, Fact, Interface, ScanRequest, SharedMac
 
 # Source name recorded on AddressSightings seeded from NETRECON_HOST_IPS.
 HOST_SOURCE = "host"
+# packets.DHCP_SOURCE, which can't be imported here: packets imports this module.
+_DHCP_SOURCE = "dhcp"
 
 
 @dataclasses.dataclass(frozen=True, kw_only=True)
@@ -96,12 +100,35 @@ def _refresh_interface(
     return changed
 
 
+def _starts_session(observation: Observation) -> bool:
+    """A DHCP request from no address: a client that has just been plugged in."""
+    return observation.source == _DHCP_SOURCE and observation.address is None and bool(observation.facts)
+
+
+def _shared_appearance(observation: Observation) -> Interface:
+    shared_mac = SharedMac.objects.select_related("active").get(mac=observation.mac)
+    return shared.session_appearance(
+        shared_mac,
+        seen=observation.seen,
+        tokens=shared.observation_tokens(observation.source, observation.facts),
+        starts_session=_starts_session(observation),
+        gap=shared.session_gap(),
+    )
+
+
 def _interface(
-    observation: Observation, self_macs: Collection[str], vendor_lookup: Callable[[str], str]
+    observation: Observation,
+    self_macs: Collection[str],
+    vendor_lookup: Callable[[str], str],
+    shared_macs: Collection[str] = (),
 ) -> tuple[Interface, bool]:
     seen = observation.seen
-    interface = Interface.objects.select_related("device").filter(mac=observation.mac).first()
     is_self = observation.mac in self_macs
+    interface: Interface | None
+    if observation.mac in shared_macs:
+        interface = _shared_appearance(observation)
+    else:
+        interface = Interface.objects.select_related("device").filter(mac=observation.mac).first()
     if interface is None:
         device = Device.objects.create(first_seen=seen, last_seen=seen)
         interface = _create_interface(observation.mac, device, seen, vendor_lookup, is_self=is_self)
@@ -265,8 +292,9 @@ def _devices_with_hostkeys() -> set[int]:
     return {device_id for device_id, value in rows if is_hostkey_fingerprint(value.strip())}
 
 
-def _hostkeys(observation: Observation) -> set[str]:
-    if observation.source != "ssh" or not settings.NETRECON_AUTO_MERGE_HOSTKEY:
+def _hostkeys(observation: Observation, shared_macs: Collection[str]) -> set[str]:
+    """Host keys that may auto-merge devices. A shared MAC's are attributed by session instead."""
+    if observation.source != "ssh" or not settings.NETRECON_AUTO_MERGE_HOSTKEY or observation.mac in shared_macs:
         return set()
     return {
         value.strip()
@@ -289,15 +317,21 @@ def ingest(
     first_keys: dict[int, set[str]] = {}
     keyed_devices: set[int] | None = None
     seen_interfaces: set[int] = set()
+    # A shared MAC's session can move mid-batch, so only its last appearance counts.
+    shared_interfaces: dict[str, int] = {}
     with transaction.atomic():
+        shared_macs = frozenset(SharedMac.objects.values_list("mac", flat=True))
         for observation in observations:
             count += 1
-            interface, created = _interface(observation, self_macs, lookup)
+            interface, created = _interface(observation, self_macs, lookup, shared_macs)
             new_interfaces += created
-            seen_interfaces.add(interface.pk)
+            if observation.mac in shared_macs:
+                shared_interfaces[observation.mac] = interface.pk
+            else:
+                seen_interfaces.add(interface.pk)
             if observation.address is not None:
                 _address(interface, observation, observation.address, gap)
-            if fingerprints := _hostkeys(observation):
+            if fingerprints := _hostkeys(observation, shared_macs):
                 # Snapshot before writing keys. Probing a second interface must respect a manual split.
                 if keyed_devices is None:
                     keyed_devices = _devices_with_hostkeys()
@@ -310,7 +344,7 @@ def ingest(
     return IngestResult(
         observations=count,
         new_interfaces=new_interfaces,
-        interface_ids=frozenset(seen_interfaces),
+        interface_ids=frozenset(seen_interfaces | set(shared_interfaces.values())),
     )
 
 

@@ -35,6 +35,12 @@ This machine is excluded.
 If cloned machines share keys, follow the event to the device page and use Split.
 Set `NETRECON_AUTO_MERGE_HOSTKEY=0` to keep these matches as suggestions.
 
+A USB-Ethernet dongle moved between laptops keeps one MAC.
+Mark such a MAC as shared from its device page, or from Merge suggestions, which lists MACs that reported two identities at different times.
+The preview shows one row per session of the MAC's history, with the device its hostnames and SSH host keys point to, and you can change each before confirming.
+From then on, each new session stays on the dongle's own home device until evidence names a laptop, and then moves to that laptop.
+A shared MAC can be unmarked while it has at most one device besides its home device.
+
 ## Installing
 
 You need a Linux host with a wired connection to the LAN, Docker with the Compose plugin, Python 3.12 or later, and an address on the LAN, outside the router's DHCP pool, for the collector.

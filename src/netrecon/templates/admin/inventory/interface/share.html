@@ -1,0 +1,75 @@
+{% extends "admin/base_site.html" %}
+
+{% load static tz %}
+
+{% block extrahead %}
+  {{ block.super }}
+  <script src="{% static 'core/local_times.js' %}" defer></script>
+{% endblock extrahead %}
+{% block breadcrumbs %}
+  <ol class="breadcrumbs">
+    <li><a href="{% url 'admin:index' %}">Home</a></li>
+    <li><a href="{% url 'admin:inventory_device_changelist' %}">Devices</a></li>
+    <li><a href="{{ device.get_absolute_url }}">{{ device }}</a></li>
+    <li aria-current="page">Mark as shared</li>
+  </ol>
+{% endblock breadcrumbs %}
+{% block content %}
+  <div id="content-main">
+    <p>
+      <code>{{ interface.mac }}</code> moves between devices.
+      Each session below goes to the device shown.
+      {% if reuse_device_as_home %}
+        {{ device }} becomes its home device.
+      {% else %}
+        A new home device holds sessions with no evidence.
+      {% endif %}
+    </p>
+    <form method="post">
+      {% csrf_token %}
+      {% for key in session_keys %}<input type="hidden" name="session-key" value="{{ key }}">{% endfor %}
+      {% if rows %}
+        <table>
+          <thead>
+            <tr>
+              <th scope="col">Start</th>
+              <th scope="col">End</th>
+              <th scope="col">Addresses</th>
+              <th scope="col">Evidence</th>
+              <th scope="col">Device</th>
+            </tr>
+          </thead>
+          <tbody>
+            {% for row in rows %}
+              <tr>
+                <td>
+                  <time data-lt-local datetime="{{ row.start_iso }}">{{ row.start|utc|date:"Y-m-d H:i" }} UTC</time>
+                </td>
+                <td>
+                  <time data-lt-local datetime="{{ row.end_iso }}">{{ row.end|utc|date:"Y-m-d H:i" }} UTC</time>
+                </td>
+                <td>{{ row.addresses|join:", "|default:"—" }}</td>
+                <td>{{ row.evidence|join:" · "|default:"—" }}</td>
+                <td>
+                  <label class="visually-hidden"
+                         for="session-{{ row.number }}">Device for session {{ row.number|add:1 }}</label>
+                  <select name="session-{{ row.number }}" id="session-{{ row.number }}">
+                    {% for value, label in choices %}
+                      <option value="{{ value }}" {% if value == row.choice %}selected{% endif %}>{{ label }}</option>
+                    {% endfor %}
+                  </select>
+                </td>
+              </tr>
+            {% endfor %}
+          </tbody>
+        </table>
+      {% else %}
+        <p>No history.</p>
+      {% endif %}
+      <div class="submit-row">
+        <input type="submit" value="Mark as shared" class="default">
+        <a href="{{ device.get_absolute_url }}" class="button cancel-link">Cancel</a>
+      </div>
+    </form>
+  </div>
+{% endblock content %}

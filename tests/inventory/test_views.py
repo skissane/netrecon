@@ -751,8 +751,8 @@ def test_device_detail_bounded_queries(admin_client: Client, django_assert_num_q
         )
 
     # Constant query count: session/user (2) + device + interfaces + sightings
-    # + facts + activities + scan runs + heartbeat + nmap requests + ai usage targets.
-    with django_assert_num_queries(11):
+    # + facts + shared MAC hints + activities + scan runs + heartbeat + nmap requests + ai usage targets.
+    with django_assert_num_queries(12):
         response = admin_client.get(reverse("device_detail", args=[device.pk]))
     assert response.status_code == 200
 

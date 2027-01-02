@@ -39,6 +39,7 @@ from pychromecast.models import CastInfo, HostServiceInfo
 from netrecon.collector import events, ingest, lan
 from netrecon.collector.sources import neigh
 from netrecon.collector.tools import ToolError
+from netrecon.inventory import shared
 from netrecon.inventory.activity_rules import apply_owner_rules
 from netrecon.inventory.addresses import IPAddress
 from netrecon.inventory.models import Activity, AddressSighting, CastStatus, Interface, ScanRun, online_since
@@ -580,9 +581,7 @@ def run(
             result = (
                 ingest.ingest(observations, gap=gap, self_macs=self_macs) if observations else ingest.IngestResult(0, 0)
             )
-            interfaces_by_mac = {
-                iface.mac: iface for iface in Interface.objects.filter(mac__in=[update.mac for update in updates])
-            }
+            interfaces_by_mac = shared.interfaces_by_mac([update.mac for update in updates])
             snapshots_by_device: dict[int, list[CastSnapshot]] = {}
             for update in updates:
                 iface = interfaces_by_mac.get(update.mac)
