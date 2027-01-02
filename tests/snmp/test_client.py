@@ -229,6 +229,40 @@ def test_udp_transport_port_unreachable() -> None:
             transport.receive(5)
 
 
+def test_udp_transport_falls_back_to_the_next_address(monkeypatch: pytest.MonkeyPatch) -> None:
+    with (
+        socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as unused,
+        socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as server,
+    ):
+        unused.bind(("127.0.0.1", 0))
+        closed_port = unused.getsockname()[1]
+        unused.close()
+        server.bind(("127.0.0.1", 0))
+        port = server.getsockname()[1]
+        addresses = [
+            (socket.AF_INET, socket.SOCK_DGRAM, 17, "", ("127.0.0.1", closed_port)),
+            (socket.AF_INET, socket.SOCK_DGRAM, 17, "", ("127.0.0.1", port)),
+        ]
+        monkeypatch.setattr(socket, "getaddrinfo", lambda *_args, **_kwargs: list(addresses))
+
+        def echo() -> None:
+            data, address = server.recvfrom(1024)
+            server.sendto(data[::-1], address)
+
+        thread = threading.Thread(target=echo, daemon=True)
+        thread.start()
+        with UdpTransport("agent.example") as transport:
+            transport.send(b"ping")
+            assert transport.receive(5) == b"gnip"
+        thread.join(5)
+
+
+def test_udp_transport_without_addresses(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(socket, "getaddrinfo", lambda *_args, **_kwargs: [])
+    with pytest.raises(SnmpError, match="has no address"):
+        UdpTransport("agent.example")
+
+
 def test_udp_transport_closes_the_socket_if_connect_fails(monkeypatch: pytest.MonkeyPatch) -> None:
     closed = []
 

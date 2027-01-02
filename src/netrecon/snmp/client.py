@@ -67,21 +67,43 @@ class Transport(Protocol):
 
 
 class UdpTransport:
-    """A UDP socket connected to one agent, so only its datagrams are received."""
+    """A UDP socket connected to one agent, so only its datagrams are received.
+
+    If the agent refuses a datagram at one of the host's addresses, the
+    transport resends it to the next: localhost resolves to ::1 first, for
+    example, while macOS's snmpd listens only on IPv4."""
+
+    # Why the last address tried wouldn't take a connection.
+    _error: OSError | None = None
 
     def __init__(self, host: str, port: int = DEFAULT_PORT) -> None:
         try:
-            family, sock_type, proto, _, address = socket.getaddrinfo(host, port, type=socket.SOCK_DGRAM)[0]
+            self._addresses = socket.getaddrinfo(host, port, type=socket.SOCK_DGRAM)
         except socket.gaierror as error:
             raise SnmpError(f"can't resolve {host}: {error.strerror}") from None
-        self.sock = socket.socket(family, sock_type, proto)
-        try:
-            self.sock.connect(address)
-        except OSError:
-            self.sock.close()
-            raise
+        # A refusal answers a datagram already sent, so this is always set by then.
+        self._sent = b""
+        sock = self._connect_next()
+        if sock is None:
+            raise self._error or SnmpError(f"{host} has no address")
+        self.sock = sock
+
+    def _connect_next(self) -> socket.socket | None:
+        """A socket connected to the next address that takes a connection, or None if none is left."""
+        while self._addresses:
+            family, sock_type, proto, _, address = self._addresses.pop(0)
+            sock = socket.socket(family, sock_type, proto)
+            try:
+                sock.connect(address)
+            except OSError as error:
+                sock.close()
+                self._error = error
+                continue
+            return sock
+        return None
 
     def send(self, data: bytes) -> None:
+        self._sent = data
         self.sock.send(data)
 
     def receive(self, timeout: float) -> bytes | None:
@@ -92,7 +114,14 @@ class UdpTransport:
             return None
         except ConnectionRefusedError:
             # An ICMP port unreachable for an earlier datagram.
-            raise SnmpError("nothing is listening on the agent's port") from None
+            pass
+        sock = self._connect_next()
+        if sock is None:
+            raise SnmpError("nothing is listening on the agent's port")
+        self.sock.close()
+        self.sock = sock
+        self.sock.send(self._sent)
+        return self.receive(timeout)
 
     def close(self) -> None:
         self.sock.close()
