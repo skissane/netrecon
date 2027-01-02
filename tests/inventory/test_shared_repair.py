@@ -235,3 +235,16 @@ def test_interface_admin_page_shows_shared_state(admin_client: Client) -> None:
     home = Interface.objects.get(mac=DONGLE, device=SharedMac.objects.get().home_device)
     home_change = reverse("admin:inventory_interface_change", args=[home.pk])
     assert b"yes (home device)" in admin_client.get(home_change).content
+
+
+def test_a_netbios_name_cut_short_keeps_one_session() -> None:
+    work = laptop("02:00:5e:00:00:a1", "alex-macbook-pro-m3")
+    dongle = make_interface(DONGLE)
+    make_sighting(dongle, "192.0.2.50", first_seen=T0, duration=HOUR)
+    make_fact(dongle, "mdns", "hostname", "alex-macbook-pro-m3.local", first_seen=T0)
+    make_fact(dongle, "netbios", "hostname", "ALEX-MACBOOK-PR", first_seen=T0 + timedelta(minutes=30))
+    make_fact(dongle, "mdns", "hostname", "alex-macbook-pro-m3.local", first_seen=T0 + timedelta(minutes=50))
+
+    plan = plan_sharing(dongle)
+
+    assert plan.defaults == (f"device:{work.pk}",)

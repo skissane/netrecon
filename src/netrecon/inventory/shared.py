@@ -21,12 +21,14 @@ from django.utils import timezone
 from netrecon.inventory.identity import (
     HOSTNAME,
     HOSTNAME_FACTS,
+    NETBIOS_NAME_LENGTH,
     Token,
     append_note,
     describe,
     device_label,
     facts_q,
     is_strong,
+    same_hostname,
     token,
 )
 from netrecon.inventory.models import (
@@ -89,7 +91,12 @@ def _evidence_q(tokens: Iterable[Token]) -> Q:
     q = Q(pk__in=[])
     for kind, value in tokens:
         if kind == HOSTNAME:
-            q |= hostname_q & (Q(value__iexact=value) | Q(value__istartswith=f"{value}."))
+            names = Q(value__iexact=value) | Q(value__istartswith=f"{value}.")
+            if len(value) == NETBIOS_NAME_LENGTH:
+                names |= Q(value__istartswith=value)
+            elif len(value) > NETBIOS_NAME_LENGTH:
+                names |= Q(source="netbios", value__iexact=value[:NETBIOS_NAME_LENGTH])
+            q |= hostname_q & names
         else:
             q |= Q(key=kind, value=value)
     return q
@@ -107,8 +114,13 @@ def devices_with(tokens: Collection[Token], *, exclude_interfaces: Collection[in
     found: dict[Token, set[int]] = defaultdict(set)
     for source, key, value, device_id in rows:
         fact_token = token(source, key, value)
-        if fact_token is not None and fact_token in tokens:
-            found[fact_token].add(device_id)
+        if fact_token is None:
+            continue
+        for wanted in tokens:
+            if wanted == fact_token or (
+                wanted[0] == fact_token[0] == HOSTNAME and same_hostname(wanted[1], fact_token[1])
+            ):
+                found[wanted].add(device_id)
     return found
 
 

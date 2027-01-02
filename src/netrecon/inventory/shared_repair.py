@@ -17,7 +17,15 @@ from datetime import datetime
 from django.db import transaction
 from django.utils import timezone
 
-from netrecon.inventory.identity import Token, append_note, describe, device_label, is_strong, token
+from netrecon.inventory.identity import (
+    Token,
+    append_note,
+    describe,
+    device_label,
+    full_hostnames,
+    is_strong,
+    token,
+)
 from netrecon.inventory.models import AddressSighting, Device, Event, Fact, Interface, ScanRequest, ScanRun, SharedMac
 from netrecon.inventory.shared import (
     TICK,
@@ -175,9 +183,12 @@ def plan_sharing(interface: Interface) -> SharingPlan:
     spans = [(started, started) for started in runs]
     spans += [(row.first_seen, row.last_seen) for row in sightings]
     spans += [(row.first_seen, row.last_seen) for row in facts]
+    tokens = {t: t for fact in facts if (t := token(fact.source, fact.key, fact.value)) is not None}
+    tokens |= full_hostnames(tokens)
     events: list[_Event] = []
     for fact in facts:
-        fact_token = token(fact.source, fact.key, fact.value)
+        raw = token(fact.source, fact.key, fact.value)
+        fact_token = tokens.get(raw) if raw is not None else None
         if fact_token is not None:
             supporting = not is_strong(fact_token)
             events += [(fact.first_seen, supporting, fact_token), (fact.last_seen, supporting, fact_token)]

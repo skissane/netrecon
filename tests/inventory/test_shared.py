@@ -285,3 +285,32 @@ def test_no_hint_for_a_shared_mac() -> None:
     _fact(interface, "ssh", "hostkey_ed25519", KEY_A, 0)
     _fact(interface, "ssh", "hostkey_ed25519", KEY_B, 2)
     assert shared_mac_hints() == []
+
+
+def test_a_netbios_name_cut_short_finds_the_laptop() -> None:
+    laptop(WIFI_A, "alex-macbook-pro-m3")
+    shared = shared_dongle()
+    ingest_one(seen_at(T0, source="netbios", facts=(("hostname", "ALEX-MACBOOK-PR"),)))
+
+    assert active().device_id != shared.home_device_id
+    assert Device.objects.count() == 2
+
+
+def test_a_laptop_found_by_its_netbios_name() -> None:
+    interface = make_interface(WIFI_A)
+    make_fact(interface, "netbios", "hostname", "ALEX-MACBOOK-PR")
+    shared_dongle()
+    ingest_one(seen_at(T0, source="mdns", facts=(("hostname", "alex-macbook-pro-m3.local"),)))
+
+    assert active().device == interface.device
+
+
+def test_no_hint_for_one_name_and_its_netbios_form() -> None:
+    interface = _hint_interface()
+    _fact(interface, "mdns", "hostname", "alex-macbook-pro-m3.local", 0)
+    _fact(interface, "netbios", "hostname", "ALEX-MACBOOK-PR", 2)
+    _fact(interface, "dhcp", "hostname", "alex-macbook-pro-m3", 0)
+    _fact(interface, "dhcp", "dhcp_fingerprint", "1,3,6", 0)
+    _fact(interface, "dhcp", "hostname", "ALEX-MACBOOK-PR", 4)
+    _fact(interface, "dhcp", "dhcp_fingerprint", "1,3,15", 4)
+    assert shared_mac_hints() == []

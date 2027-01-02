@@ -8,6 +8,7 @@ fingerprint and an SSH client's hassh only support it.
 import contextlib
 import ipaddress
 import re
+from collections.abc import Iterable
 from datetime import UTC, datetime
 
 from django.db.models import Q
@@ -51,6 +52,8 @@ HOSTNAME_FACTS = frozenset(
 SUPPORTING_FACTS = frozenset({("mdns", "model"), ("dhcp", "dhcp_fingerprint"), ("ssh", "hassh")})
 
 HOSTNAME = "hostname"
+# NetBIOS cuts a name to 15 characters, so ALEX-MACBOOK-PR is alex-macbook-pro-m3.
+NETBIOS_NAME_LENGTH = 15
 
 # (kind, value): kind is "hostname", an SSH host key's fact key
 # ("hostkey_ed25519"), or a supporting fact's key.
@@ -72,6 +75,28 @@ def normalize_hostname(value: str) -> str:
 def is_ignored_hostname(name: str) -> bool:
     """Whether a normalised hostname is a default or throwaway name that says nothing."""
     return not name or re.sub(r"[\s_]+", "-", name) in IGNORED_HOSTNAMES or _UUID.fullmatch(name) is not None
+
+
+def same_hostname(first: str, second: str) -> bool:
+    """Whether two normalised hostnames name one machine, one perhaps cut short by NetBIOS."""
+    if first == second:
+        return True
+    short, long = sorted((first, second), key=len)
+    return len(short) == NETBIOS_NAME_LENGTH and long.startswith(short)
+
+
+def full_hostnames(tokens: Iterable[Token]) -> dict[Token, Token]:
+    """Each 15-character hostname token mapped to the one longer hostname among
+    ``tokens`` that it's the start of, if there is exactly one."""
+    names = {value for kind, value in tokens if kind == HOSTNAME}
+    mapping: dict[Token, Token] = {}
+    for name in names:
+        if len(name) != NETBIOS_NAME_LENGTH:
+            continue
+        longer = [other for other in names if len(other) > len(name) and other.startswith(name)]
+        if len(longer) == 1:
+            mapping[HOSTNAME, name] = (HOSTNAME, longer[0])
+    return mapping
 
 
 def is_hostkey_fingerprint(value: str) -> bool:

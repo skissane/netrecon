@@ -12,7 +12,7 @@ from collections.abc import Iterable
 
 from django.db.models import Q
 
-from netrecon.inventory.identity import HOSTNAME, facts_q, token
+from netrecon.inventory.identity import HOSTNAME, facts_q, full_hostnames, token
 from netrecon.inventory.models import Device, Fact, Interface
 
 # Vendors of common USB-Ethernet chips: shown beside a hint, never a signal.
@@ -26,6 +26,12 @@ class SharedMacHint:
     interface: Interface
     signals: tuple[str, ...]
     usb_vendor: bool
+
+
+def _fold_netbios_names(names: _Rows) -> None:
+    """Count a name NetBIOS cut to 15 characters as the longer name it starts."""
+    for (_kind, short), (_full_kind, full) in full_hostnames((HOSTNAME, name) for name in list(names)).items():
+        names[full].extend(names.pop(short))
 
 
 def _apart(rows: _Rows) -> list[str]:
@@ -94,6 +100,9 @@ def shared_mac_hints(devices: Iterable[Device] | None = None) -> list[SharedMacH
         rows_by_interface[interface_id][fact_token[0]][fact_token[1]].append(span)
         if source == "dhcp" and fact_token[0] == HOSTNAME:
             dhcp_names[interface_id][fact_token[1]].append(span)
+    for pk, rows in rows_by_interface.items():
+        _fold_netbios_names(rows[HOSTNAME])
+        _fold_netbios_names(dhcp_names[pk])
     signals = {pk: found for pk, rows in rows_by_interface.items() if (found := _signals(rows, dhcp_names[pk]))}
     interfaces = Interface.objects.filter(pk__in=signals).select_related("device").order_by("mac")
     return [
