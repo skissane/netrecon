@@ -1,3 +1,4 @@
+import plistlib
 import shlex
 import subprocess
 from collections.abc import Callable
@@ -41,7 +42,7 @@ def remote_script(run: FakeRun) -> str:
 
 @pytest.mark.parametrize(
     ("uname", "marker"),
-    [("Linux\n", "systemctl enable --now snmpd"), ("Darwin\n", "launchctl load -w")],
+    [("Linux\n", "systemctl enable --now snmpd"), ("Darwin\n", "launchctl bootstrap system")],
 )
 def test_configures_detected_os(uname: str, marker: str) -> None:
     run = FakeRun(uname)
@@ -96,3 +97,36 @@ def test_strict_prelude_names_the_failing_command() -> None:
     assert result.returncode == 1
     assert result.stderr == "[!] Failed: false --flag\n"
     assert "unreachable" not in result.stdout
+
+
+def heredoc(script: str, target: str) -> str:
+    """The text a script pipes into ``sudo tee TARGET`` from a quoted heredoc."""
+    start = script.index(f"cat << 'EOF' | sudo tee {target} >/dev/null\n")
+    body = script[script.index("\n", start) + 1 :]
+    return body[: body.index("\nEOF\n")]
+
+
+def test_ubuntu_view_leaves_out_the_excluded_subtrees() -> None:
+    conf = heredoc(setup.build_ubuntu_script("netrecon", AUTH, PRIV), "/etc/snmp/snmpd.conf")
+    lines = conf.splitlines()
+    excluded = [line.split()[3] for line in lines if line.startswith("view netrecon excluded ")]
+    assert excluded == [f".{oid}" for oid, _ in setup.EXCLUDED_SUBTREES]
+    assert "view netrecon included .1" in lines
+    assert lines[-1] == "rouser netrecon priv -V netrecon"
+    # snmpd.conf reads anything after the OID as a mask, not a comment.
+    assert all(len(line.split()) == 4 for line in lines if line.startswith("view "))
+
+
+def test_macos_daemon_runs_snmpd_without_the_excluded_modules() -> None:
+    script = setup.build_macos_script("netrecon", AUTH, PRIV)
+    plist = plistlib.loads(heredoc(script, setup.MACOS_PLIST).encode())
+    assert plist["Label"] == setup.MACOS_DAEMON
+    assert plist["ProgramArguments"] == [
+        "snmpd",
+        "-f",
+        "-I",
+        "-hrSWRunTable,swrun,hrSWRunPerfTable,hr_filesys,hr_storage",
+    ]
+    # Apple's daemon would run snmpd with every module, alongside ours.
+    assert f"sudo launchctl disable system/{setup.MACOS_SYSTEM_DAEMON}" in script
+    assert script.index(f"bootout system/{setup.MACOS_DAEMON}") < script.index("bootstrap system")

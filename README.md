@@ -401,6 +401,11 @@ The admin page shows them under **Path AUDs**.
 It adds a read-only SNMPv3 user (`netrecon` unless `--user` says otherwise) that needs SHA authentication and AES privacy, and restarts snmpd.
 It installs snmpd first on Ubuntu if it's missing, and asks for the machine's sudo password when it needs it.
 Both passphrases need at least 8 characters, and can't contain double quotes, backslashes or line breaks.
+It hides what the machine's user is doing: running processes and their command lines (`hrSWRunTable` and `hrSWRunPerfTable`) and mount points (`hrFSTable` and `hrStorageDescr`).
+On Ubuntu a view in `snmpd.conf` leaves those subtrees out.
+macOS's snmpd is built without view-based access control, so it ignores views and lets any SNMPv3 user it knows read everything, with or without privacy.
+There `setup` runs snmpd from its own launchd daemon (`/Library/LaunchDaemons/netrecon.snmpd.plist`) without the MIB modules that serve those subtrees, and disables Apple's.
+That leaves out the whole storage table, but `memTotalReal` still gives the RAM size.
 
 `uv run netrecon-snmp check HOST --authpass AUTH --privpass PRIV` checks that the user can authenticate to the agent on `HOST`.
 It discovers the agent's engine, reads the system group (`sysName`, `sysDescr`, `sysObjectID` and `sysUpTime`) with authPriv, and prints it.
@@ -409,7 +414,7 @@ net-snmp drops a request it can't decrypt without replying, so a timeout after d
 `--port`, `--timeout` and `--retries` change the UDP port (161), the wait for each reply (2 seconds) and how many times a request is resent (once).
 The client is netrecon's own, built on `cryptography`, so it needs no net-snmp tools.
 
-`uv run netrecon-snmp dump HOST --authpass AUTH --privpass PRIV` walks everything the agent exposes, to see what it gives away before deciding what to block in snmpd's views.
+`uv run netrecon-snmp dump HOST --authpass AUTH --privpass PRIV` walks everything the agent exposes, to see what it gives away.
 It takes the same options as `check`, plus a subtree to walk instead of all of `1.3`, such as `1.3.6.1.2.1.25.4` for the process table.
 It prints one tab-separated line per variable: the numeric OID, its name, its type and its value.
 `--show names` leaves the values out, and `--show summary` prints each scalar and table column once, with how many instances it has.
