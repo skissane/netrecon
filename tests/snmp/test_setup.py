@@ -1,5 +1,6 @@
 import shlex
 import subprocess
+from collections.abc import Callable
 from typing import Any
 
 import pytest
@@ -78,3 +79,20 @@ def test_rejects_arguments_snmpd_conf_cant_hold(
     assert run_setup(extra, run) == 2
     assert message in capsys.readouterr().err
     assert run.calls == []
+
+
+@pytest.mark.parametrize("build", [setup.build_macos_script, setup.build_ubuntu_script])
+def test_scripts_name_a_failing_command_and_rerun(build: Callable[[str, str, str], str]) -> None:
+    script = build("netrecon", AUTH, PRIV)
+    assert script.lstrip().startswith(setup.STRICT)
+    assert setup.BACKUP_CONF in script
+    # cp -n exits 1 on macOS when the backup exists, which failed every rerun.
+    assert "cp -n" not in script
+
+
+def test_strict_prelude_names_the_failing_command() -> None:
+    script = f"{setup.STRICT}\ntrue\nfalse --flag\necho unreachable\n"
+    result = subprocess.run(["bash", "-c", script], capture_output=True, text=True, check=False)
+    assert result.returncode == 1
+    assert result.stderr == "[!] Failed: false --flag\n"
+    assert "unreachable" not in result.stdout

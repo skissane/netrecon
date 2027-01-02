@@ -14,6 +14,15 @@ USER_PATTERN = re.compile(r"[A-Za-z0-9_.-]+")
 # snmpd.conf quotes passphrases with double quotes and has no escapes.
 FORBIDDEN_IN_PASSPHRASE = frozenset('"\\\n\r')
 
+# set -e exits without saying why, so name the command that failed.
+STRICT = """set -e
+trap 'echo "[!] Failed: $BASH_COMMAND" >&2' ERR"""
+# Test for the backup rather than use cp -n, which exits 1 on macOS when the
+# backup already exists, so only the first run would have succeeded.
+BACKUP_CONF = """if [ -f /etc/snmp/snmpd.conf ] && [ ! -e /etc/snmp/snmpd.conf.bak ]; then
+    sudo cp /etc/snmp/snmpd.conf /etc/snmp/snmpd.conf.bak
+fi"""
+
 Run = Callable[..., subprocess.CompletedProcess[str]]
 
 
@@ -35,7 +44,7 @@ def create_user_line(user: str, auth_pass: str, priv_pass: str) -> str:
 
 def build_macos_script(user: str, auth_pass: str, priv_pass: str) -> str:
     return f"""
-set -e
+{STRICT}
 echo "[*] Stopping snmpd..."
 sudo launchctl bootout system /System/Library/LaunchDaemons/org.net-snmp.snmpd.plist 2>/dev/null || true
 
@@ -46,7 +55,7 @@ sudo sed -i '' '/^createUser {user} /d; /^usmUser .* "{user}"/d' /var/db/net-snm
 echo {create_user_line(user, auth_pass, priv_pass)} | sudo tee -a /var/db/net-snmp/snmpd.conf >/dev/null
 sudo chmod 600 /var/db/net-snmp/snmpd.conf
 
-[ -f /etc/snmp/snmpd.conf ] && sudo cp -n /etc/snmp/snmpd.conf /etc/snmp/snmpd.conf.bak
+{BACKUP_CONF}
 printf "rouser {user} priv\\n" | sudo tee /etc/snmp/snmpd.conf >/dev/null
 sudo chmod 600 /etc/snmp/snmpd.conf
 
@@ -58,7 +67,7 @@ echo "[+] macOS SNMPv3 configuration complete."
 
 def build_ubuntu_script(user: str, auth_pass: str, priv_pass: str) -> str:
     return f"""
-set -e
+{STRICT}
 if ! command -v snmpd >/dev/null 2>&1; then
     echo "[*] Installing snmpd..."
     sudo apt-get update -qq && sudo apt-get install -y -qq snmpd snmp
@@ -74,7 +83,7 @@ sudo sed -i '/^createUser {user} /d; /^usmUser .* "{user}"/d' /var/lib/snmp/snmp
 echo {create_user_line(user, auth_pass, priv_pass)} | sudo tee -a /var/lib/snmp/snmpd.conf >/dev/null
 sudo chmod 600 /var/lib/snmp/snmpd.conf
 
-[ -f /etc/snmp/snmpd.conf ] && sudo cp -n /etc/snmp/snmpd.conf /etc/snmp/snmpd.conf.bak
+{BACKUP_CONF}
 cat << 'EOF' | sudo tee /etc/snmp/snmpd.conf >/dev/null
 agentaddress  udp:161,udp6:161
 rouser {user} priv
