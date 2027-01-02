@@ -393,6 +393,13 @@ The tunnel route's Access check accepts each path's AUD too.
 The admin page shows them under **Path AUDs**.
 `check` and the Health page flag a path whose application is missing, has another policy, lets in other tokens or whose AUD has changed.
 
+## SNMPv3 agents
+
+`uv run netrecon-snmp TARGET --authpass AUTH --privpass PRIV`, from a checkout on your workstation, sets up snmpd on a macOS or Ubuntu machine over SSH.
+It adds a read-only SNMPv3 user (`netrecon` unless `--user` says otherwise) that needs SHA authentication and AES privacy, and restarts snmpd.
+It installs snmpd first on Ubuntu if it's missing, and asks for the machine's sudo password when it needs it.
+Both passphrases need at least 8 characters, and can't contain double quotes, backslashes or line breaks.
+
 ## Development
 
 You need [uv](https://docs.astral.sh/uv/) and [just](https://just.systems/), plus Docker for the image recipes.

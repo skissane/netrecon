@@ -26,6 +26,7 @@ dependencies = [
 
 [project.scripts]
 netrecon-cf = "netrecon.cloudflare.cli:main"
+netrecon-snmp = "netrecon.snmp.cli:main"
 
 [project.urls]
 Repository = "https://github.com/skissane/netrecon"
